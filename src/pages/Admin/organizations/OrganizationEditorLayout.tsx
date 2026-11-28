@@ -1,4 +1,5 @@
 import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import {MaonoSelect} from '../../../components/selection/MaonoSelect';
 import AdminIcon from '../components/AdminIcon';
 
 import {organizationSection, sections} from './organization-sections';
@@ -13,10 +14,12 @@ export function OrganizationNavigation({current, onChange, disabled}: {
         <AdminIcon name={section.icon}/><span>{section.label}</span>
       </button>)}
     </div>
-    <select className="aog-section-select" aria-label="Seção da organização"
-      value={current} disabled={disabled} onChange={event => onChange(event.target.value)}>
-      {sections.map(section => <option key={section.key} value={section.key}>{section.label}</option>)}
-    </select>
+    <div className="aog-section-select">
+      <MaonoSelect aria-label="Seção da organização" value={current} disabled={disabled}
+        onChange={event => onChange(event.target.value)}>
+        {sections.map(section => <option key={section.key} value={section.key}>{section.label}</option>)}
+      </MaonoSelect>
+    </div>
   </nav>;
 }
 

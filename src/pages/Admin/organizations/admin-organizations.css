@@ -135,7 +135,7 @@
   .is-editor .aog-dialog-controls { grid-template: 'nav' auto 'body' minmax(0, 1fr) 'foot' auto / minmax(0, 1fr); }
   .aog-editor-navigation { padding: 7px 14px; border: 0; border-bottom: 1px solid var(--aog-border); overflow: visible; }
   .aog-section-links { display: none; }
-  .aog-section-select { display: block; width: 100%; min-height: 38px; padding: 6px 10px; border: 1px solid var(--aog-border); border-radius: 6px; background: #101820; color: var(--aog-gold); font: inherit; }
+  .aog-section-select { display: block; }
   .is-editor .aog-dialog-body { padding: 14px; }
   .is-editor > header { padding: 11px 14px; }
   .aog-editor-footer { padding: 7px 14px; }
