@@ -1,3 +1,4 @@
+import {openOrganizationSection} from './organization-workspace-navigation';
 import {test as base,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {getDropboxClient} from '../../functions/_lib/dropbox-client.js';
@@ -111,9 +112,11 @@ test('conflito real preserva rascunho e consulta a versão atual sem apagá-lo',
   await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Meu rascunho');
   expect(backend.db.prepare('SELECT name FROM organizations WHERE id=1').get().name).toBe('Edição concorrente');
   page.once('dialog',async d=>d.accept());
+  await openOrganizationSection(page, 'Administração');
   await dialog.getByRole('button',{name:'Consultar versão atual'}).click();
   const currentVersion=backend.db.prepare('SELECT management_version FROM organizations WHERE id=1').get().management_version;
   await expect(dialog.getByText(`Versão de edição: ${currentVersion}.`,{exact:false})).toBeVisible();
+  await openOrganizationSection(page, 'Dados gerais');
   await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Meu rascunho');
   await expect(dialog.getByLabel('Justificativa',{exact:true})).toHaveValue('Correção cadastral');
 });
@@ -124,6 +127,7 @@ test('pausa e reativação pela interface preservam vínculos',async({page,backe
   page.on('dialog',async d=>d.accept());
   await page.getByRole('button',{name:'Offline A',exact:true}).click();
   const dialog=page.getByRole('dialog'),node=await page.getByRole('dialog').elementHandle();
+  await openOrganizationSection(page, 'Administração');
   await dialog.getByRole('button',{name:'Pausar organização',exact:true}).click();
   await expect(page.getByText('Organização pausada',{exact:true})).toBeVisible();
   await expect(dialog).toBeVisible();
@@ -181,6 +185,7 @@ test('exclusão compilada usa sessão, ACL, handler e D1 reais com Dropbox sint�
   };
   await page.goto('/admin?section=organizations');
   await page.getByRole('button',{name:'Exclusão sintética',exact:true}).click();
+  await openOrganizationSection(page, 'Administração');
   await page.getByRole('button',{name:'Excluir permanentemente organização',exact:true}).click();
   await page.getByRole('textbox',{name:'Digite EXCLUIR PERMANENTEMENTE'}).fill('EXCLUIR PERMANENTEMENTE');
   await page.getByRole('button',{name:'Confirmar exclusão permanente',exact:true}).click();

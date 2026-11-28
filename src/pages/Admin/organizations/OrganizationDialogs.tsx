@@ -1,20 +1,24 @@
 import {useEffect,useId,useLayoutEffect,useRef,useState,type ReactNode,type KeyboardEvent} from 'react';
+import {OrganizationEditorFooter} from './OrganizationEditorLayout';
+import {organizationSection} from './organization-sections';
 import {createPortal} from 'react-dom';
 import {MaonoSelect} from '../../../components/selection/MaonoSelect';
 import {StaticLoadingText} from '../../../components/loading/Skeleton';
 import {UniversalLoader} from '../../../components/loading/UniversalLoader';
-import {api,dateLabel,errorText,denied,storageLabel} from './organizations-api';
+import {api,dateLabel,errorText,denied} from './organizations-api';
 import {PLAN_LABELS,type Detail,type EventRow,type FileRow,type LimitRequest,type Operation,type OperationInput,type Person,type Plan} from './organizations-types';
 import {createOrganizationDraft,organizationDraftIsDirty,reconcileOrganizationDraft,type OrganizationDraftConfirmation,type OrganizationDraftSection,type OrganizationDraftValues} from './organization-drafts';
 
 type DialogProps={
+  organization?:Detail["organization"];navigation?:ReactNode;footerRef?:(node:HTMLElement|null)=>void;
   title:string;children:ReactNode;onClose:()=>void;dirty?:boolean;busy?:boolean;wide?:boolean;
   loadingOnly?:boolean;loading?:boolean;loadingLabel?:string;notifications?:ReactNode;viewKey?:string;
 };
 
 /** Loading changes interactivity, never the mounted form or its layout. */
-export function Dialog({title,children,onClose,dirty=false,busy=false,wide=false,loadingOnly=false,loading=false,loadingLabel='Atualizando organização',notifications,viewKey}:DialogProps){
+export function Dialog({title,children,onClose,dirty=false,busy=false,wide=false,loadingOnly=false,loading=false,loadingLabel='Atualizando organização',notifications,viewKey,organization,navigation,footerRef}:DialogProps){
   const ref=useRef<HTMLDialogElement>(null),body=useRef<HTMLDivElement>(null),contentFrame=useRef<HTMLDivElement>(null),titleRef=useRef<HTMLHeadingElement>(null),heading=useId();
+  const controlsFrame=useRef<HTMLDivElement>(null);
   const previous=useRef({loading:false,viewKey}),lastIdleHeight=useRef<number|null>(null),returnFocus=useRef<HTMLElement|null>(null),lastBodyFocus=useRef<HTMLElement|null>(null);
   useLayoutEffect(()=>{
     const before=document.activeElement as HTMLElement|null,dialog=ref.current;
@@ -27,15 +31,17 @@ export function Dialog({title,children,onClose,dirty=false,busy=false,wide=false
     const focusTitle=()=>{(loadingOnly?contentFrame.current:titleRef.current)?.focus({preventScroll:true});};
     if(loading&&!prior.loading){
       const active=document.activeElement;
-      returnFocus.current=active instanceof HTMLElement&&content.contains(active)?active:lastBodyFocus.current?.isConnected&&content.contains(lastBodyFocus.current)?lastBodyFocus.current:null;
+      returnFocus.current=active instanceof HTMLElement&&controlsFrame.current?.contains(active)?active:lastBodyFocus.current?.isConnected&&controlsFrame.current?.contains(lastBodyFocus.current)?lastBodyFocus.current:null;
       // Use the last rendered origin, before asynchronous data can affect its height.
       if(lastIdleHeight.current!==null)dialog.style.height=`${lastIdleHeight.current}px`;
     }
     if(loading){
       content.setAttribute('inert','');
+      controlsFrame.current?.setAttribute('inert','');
       if(!prior.loading||changedView)focusTitle();
     }else{
       content.removeAttribute('inert');
+      controlsFrame.current?.removeAttribute('inert');
       dialog.style.removeProperty('height');
       if(changedView){content.scrollTop=0;lastBodyFocus.current=null;focusTitle();}
       else if(prior.loading){
@@ -94,10 +100,24 @@ export function Dialog({title,children,onClose,dirty=false,busy=false,wide=false
     else if(!event.shiftKey&&(active===last||atTitle)){event.preventDefault();first.focus();}
   }
 
-  return createPortal(<dialog ref={ref} onKeyDown={handleKeyDown} data-loading={loading||undefined} className={`admin-organizations-dialog${wide?' is-wide':''}${loadingOnly?' is-processing':''}`} aria-labelledby={heading} onCancel={e=>{e.preventDefault();close();}}>
-    <header hidden={loadingOnly}><div><small>ADMINISTRAÇÃO MAÕNO</small><h2 ref={titleRef} tabIndex={-1} id={heading}>{title}</h2></div><button type="button" onClick={close} disabled={busy} aria-label="Fechar painel">×</button></header>
+  return createPortal(<dialog ref={ref} onKeyDown={handleKeyDown} data-loading={loading||undefined} className={`admin-organizations-dialog${organization?' is-editor':''}${wide?' is-wide':''}${loadingOnly?' is-processing':''}`} aria-labelledby={heading} onCancel={e=>{e.preventDefault();close();}}>
+    <header hidden={loadingOnly}>
+      <div className="aog-heading">
+        <small>{organization ? 'ORGANIZAÇÃO' : 'ADMINISTRAÇÃO MAÕNO'}</small>
+        <div className="aog-heading-line">
+          <h2 ref={titleRef} tabIndex={-1} id={heading}>{title}</h2>
+          {organization && <span className={`aog-state ${organization.active ? 'is-active' : 'is-paused'}`}>{organization.active ? 'Ativa' : 'Pausada'}</span>}
+        </div>
+        {organization && <div className="aog-identity"><span aria-label="Identificador">{organization.slug}</span><span>{PLAN_LABELS[organization.plan]}</span></div>}
+      </div>
+      <button type="button" onClick={close} disabled={busy} aria-label="Fechar painel">×</button>
+    </header>
     <div ref={contentFrame} tabIndex={-1} className="aog-dialog-content-frame">
-      <div ref={body} className="aog-dialog-body" aria-busy={loading} onFocusCapture={event=>{lastBodyFocus.current=event.target;}}>{children}</div>
+      <div ref={controlsFrame} className="aog-dialog-controls" onFocusCapture={event=>{lastBodyFocus.current=event.target;}}>
+        {navigation}
+        <div ref={body} className="aog-dialog-body" aria-busy={loading}>{children}</div>
+        {organization && <footer ref={footerRef} className="aog-editor-footer"/>}
+      </div>
       {loading&&<div className="aog-dialog-loading-overlay"><UniversalLoader size="page" accessibleLabel={loadingLabel}/></div>}
     </div>
     <div className="aog-dialog-notifications">{notifications}</div>
@@ -121,9 +141,18 @@ export function OperationRecoveryControls({operation,busy,onConsult,onAudit,onCo
     </>}
   </div>;
 }
-export function OrganizationEditor({detail,tab,onTab,onSubmit,onPeople,onDocuments,busy,onDenied,onError,cleanReports=false,onAudit,onDirtyChange,confirmedChange,dialogLoading=false}:{detail:Detail;tab:string;onTab:(v:string)=>void;onSubmit:(input:OperationInput)=>void;onPeople:()=>void;onDocuments:()=>void;busy:boolean;onDenied:()=>void;onError?:(message:string)=>void;cleanReports?:boolean;onAudit?:()=>void;onDirtyChange?:(dirty:boolean)=>void;confirmedChange?:OrganizationDraftConfirmation;dialogLoading?:boolean}){
+export function OrganizationEditor({detail,tab,footerHost,onRefresh,onSubmit,onPeople,onDocuments,busy,onDenied,onError,cleanReports=false,onAudit,onDirtyChange,confirmedChange,dialogLoading=false}:{detail:Detail;tab:string;footerHost:HTMLElement|null;onRefresh:()=>void;onSubmit:(input:OperationInput)=>void;onPeople:()=>void;onDocuments:()=>void;busy:boolean;onDenied:()=>void;onError?:(message:string)=>void;cleanReports?:boolean;onAudit?:()=>void;onDirtyChange?:(dirty:boolean)=>void;confirmedChange?:OrganizationDraftConfirmation;dialogLoading?:boolean}){
   const org=detail.organization;
-  const descriptionLabel=useId();
+  const descriptionLabel=useId(), formId=useId();
+  const [showReason, setShowReason] = useState(false);
+  const reasonInput = useRef<HTMLInputElement>(null);
+  const focusReason = useRef(false);
+  useLayoutEffect(() => {
+    if (showReason && focusReason.current) {
+      focusReason.current = false;
+      reasonInput.current?.focus();
+    }
+  }, [showReason]);
   const [draft,setDraft]=useState(()=>createOrganizationDraft(detail));
   const {name,description,plan,limit,customLimit,owner}=draft.values;
   const section:OrganizationDraftSection=tab==='people'?'people':tab==='policy'?'policy':'general';
@@ -163,15 +192,73 @@ export function OrganizationEditor({detail,tab,onTab,onSubmit,onPeople,onDocumen
   const policyChanged=plan!==org.plan||quotaChanged;
   const quotaSource={organization:'Override da organização',legacy:'Configuração legada',environment:'Configuração do ambiente',plan:'Padrão do plano'}[detail.policy.projectSource||'plan'];
   function change(payload:Record<string,unknown>){onSubmit({kind:'change',items:[{id:org.id,version:org.version,reason,...payload}]});}
-  return <><nav className="aog-tabs" aria-label="Gestão da organização">{[['general','Dados gerais'],['people','Pessoas'],['policy','Plano e limites'],['documents','Documentos'],['activity','Histórico']].map(([key,label])=><button type="button" key={key} className={tab===key?'is-active':''} aria-current={tab===key?'page':undefined} disabled={busy} onClick={()=>onTab(key)}>{label}</button>)}</nav>
-    <p><strong>{org.name}</strong> · {org.active?'Ativa':'Pausada'} · Armazenamento: {storageLabel(org.storageStatus)}</p><Notice message={onError?'':error}/>{loading&&<p role="status">Carregando dados da organização…</p>}
-    {tab==='general'&&<form className="aog-form" onSubmit={e=>{e.preventDefault();change({name,description});}}><label>Nome<input required maxLength={160} value={name} disabled={busy} onChange={e=>edit('name',e.target.value)}/></label><label>Identificador<input readOnly value={org.slug}/></label><label><span id={descriptionLabel}>Descrição</span><textarea aria-labelledby={descriptionLabel} value={description} maxLength={3000} disabled={busy} onChange={e=>edit('description',e.target.value)}/></label><label>Justificativa<input required minLength={5} maxLength={500} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><small>Renomear não move arquivos.{!cleanReports&&` Versão de edição: ${org.version}.`}</small><button type="submit" className="aog-primary" disabled={busy}>Salvar dados</button></form>}
-    {tab==='people'&&<><p>O responsável deve ser um proprietário ativo desta organização.</p><ul className="aog-records">{people.map(p=><li key={p.id}><strong>{p.name||p.email}</strong><span>{p.email} · {cleanReports?({owner:'Proprietário',admin:'Administrador',editor:'Editor',viewer:'Visualizador'} as Record<string,string>)[p.accessLevel]||'Vínculo personalizado':p.accessLevel} · {p.active?'Ativo':'Inativo'}</span></li>)}</ul><form className="aog-form" onSubmit={e=>{e.preventDefault();change({ownerId:Number(owner)});}}><label>Responsável principal<MaonoSelect value={owner} onChange={e=>edit('owner',e.target.value)} disabled={busy||loading}><option value="">Selecione um proprietário</option>{people.filter(p=>p.active&&p.accessLevel==='owner').map(p=><option key={p.id} value={p.id}>{p.name||p.email}</option>)}</MaonoSelect></label><label>Justificativa<input required minLength={5} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label><button type="submit" disabled={busy||!owner}>Designar responsável</button></form><button type="button" onClick={onPeople} disabled={busy}>Gerenciar vínculos e permissões</button></>}
-    {tab==='policy'&&<form className="aog-form" onSubmit={e=>{e.preventDefault();change({...(plan!==org.plan?{plan}:{}),...(quotaChanged?{projectLimit:customLimit?Number(limit):null}:{})});}}><div className="aog-policy-summary"><span>Projetos em uso <strong>{detail.policy.used}</strong></span><span>Reservas ativas <strong>{detail.policy.reserved}</strong></span><span>Restantes <strong>{detail.policy.remaining}</strong></span></div>
-      <p>A quota de projetos é operacional quando habilitada. Armazenamento, usuários e exportações não são editáveis aqui; não há cobrança automática.</p><label>Plano<MaonoSelect value={plan} onChange={e=>edit('plan',e.target.value as Plan)} disabled={busy||!detail.policy.projectQuotaEnforced}>{Object.entries(PLAN_LABELS).map(([key,label])=><option value={key} key={key}>{label}</option>)}</MaonoSelect></label><p>Quota atual: {detail.policy.projects} projetos. Origem: {quotaSource}.</p><label className="aog-check"><input type="checkbox" checked={customLimit} disabled={busy||!detail.policy.projectQuotaEnforced} onChange={e=>edit('customLimit',e.target.checked)}/>Definir limite específico para esta organização</label><label>Limite específico de projetos<input type="number" min={1} max={1000000} required={customLimit} value={limit} onChange={e=>edit('limit',e.target.value)} disabled={busy||!detail.policy.projectQuotaEnforced||!customLimit}/></label><small>Sem limite específico, segue a política herdada do plano, ambiente ou configuração legada. Trocar o plano preserva overrides existentes. Reduções abaixo do uso e reservas são bloqueadas.</small><label>Justificativa<input minLength={5} maxLength={500} required value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label><button type="submit" disabled={busy||!detail.policy.projectQuotaEnforced||!policyChanged}>Salvar plano e quota</button>{!detail.policy.projectQuotaEnforced&&<p role="status">Quota de projetos não habilitada neste ambiente.</p>}<p>Armazenamento informativo: {detail.policy.storageUsedMb.toFixed(1)} / {detail.policy.storageMb} MiB.</p></form>}
-    {tab==='documents'&&<><p>Consulta por organização, sem alterar a organização ativa da sua sessão.</p><ul className="aog-records">{files.map(f=><li key={f.id}><strong>{f.name}</strong><span>{f.fileType} · {(f.sizeBytes/1024).toFixed(1)} KiB {f.isProject?'· configuração de projeto':''}</span></li>)}</ul>{!loading&&!files.length&&<p>Nenhum arquivo ativo.</p>}{more&&<button type="button" disabled={loading} onClick={()=>void moreRows()}>Carregar mais documentos</button>}<button type="button" disabled={busy||!org.active} onClick={onDocuments}>Abrir esta organização em Projetos</button><small>Uma confirmação precede a mudança de contexto. Em Projetos, use Arquivos e Documentos para pastas, envio e lixeira.</small></>}
-    {tab==='activity'&&cleanReports&&<><p>Consulte as operações registradas e seus detalhes na Auditoria.</p><button type="button" disabled={busy} onClick={onAudit}>Abrir Auditoria da organização</button></>}
-    {tab==='activity'&&!cleanReports&&<><p>Eventos reais desta gestão. Ações anteriores ao módulo permanecem na auditoria legada e não são inventadas aqui.</p><ul className="aog-records">{events.map(e=><li key={e.id}><strong>{e.action}</strong>{e.reason&&<p>{e.reason}</p>}<span>{dateLabel(e.createdAt)} · {e.actorName||'Operação legada'} · versão {e.version}</span></li>)}</ul>{!loading&&!events.length&&<p>Sem registro nesta gestão.</p>}{cursor&&<button type="button" disabled={loading} onClick={()=>void moreRows()}>Carregar mais eventos</button>}</>}
+  let action: ReactNode;
+  if (tab === 'general' || tab === 'people' || tab === 'policy') {
+    const label = {general: 'Salvar dados', people: 'Designar responsável', policy: 'Salvar plano e quota'}[tab];
+    const unavailable = busy || (tab === 'people' && (!owner || loading)) ||
+      (tab === 'policy' && (!detail.policy.projectQuotaEnforced || !policyChanged));
+    action = <button type="submit" form={formId} className="aog-primary" disabled={unavailable}>{label}</button>;
+  } else if (tab === 'documents') {
+    action = <button type="button" disabled={busy || !org.active} onClick={onDocuments}>Abrir esta organização em Projetos</button>;
+  } else if (tab === 'activity' && cleanReports) {
+    action = <button type="button" disabled={busy} onClick={onAudit}>Abrir Auditoria da organização</button>;
+  } else if (tab === 'admin') {
+    action = <button type="button" disabled={dialogLoading} onClick={onRefresh}>{cleanReports ? 'Atualizar dados' : 'Consultar versão atual'}</button>;
+  }
+  const justification = <label>Justificativa<input ref={reasonInput} required minLength={5} maxLength={500}
+    value={reason} disabled={busy} onChange={event => setReason(event.target.value)}/></label>;
+  const showGeneralReason = showReason || Boolean(reason) || name !== draft.baseline.name || description !== draft.baseline.description;
+  return <>
+    <h3 className="aog-section-title">{organizationSection(tab).label}</h3>
+    <Notice message={onError?'':error}/>
+    {loading && <p role="status">Carregando dados da organização…</p>}
+    {tab === 'general' && <form id={formId} className="aog-form" onSubmit={event => {
+      event.preventDefault();
+      if (!showGeneralReason) {
+        focusReason.current = true;
+        setShowReason(true);
+        return;
+      }
+      change({name,description});
+    }}>
+      <label>Nome<input required maxLength={160} value={name} disabled={busy}
+        onChange={event => {setShowReason(true); edit('name', event.target.value);}}/></label>
+      <label><span id={descriptionLabel}>Descrição</span><textarea aria-labelledby={descriptionLabel}
+        value={description} maxLength={3000} disabled={busy} onChange={event => {setShowReason(true); edit('description', event.target.value);}}/></label>
+      {showGeneralReason && justification}
+    </form>}
+    {tab === 'people' && <>
+      <ul className="aog-records">{people.map(p=><li key={p.id}><strong>{p.name||p.email}</strong><span>{p.email} · {cleanReports?({owner:'Proprietário',admin:'Administrador',editor:'Editor',viewer:'Visualizador'} as Record<string,string>)[p.accessLevel]||'Vínculo personalizado':p.accessLevel} · {p.active?'Ativo':'Inativo'}</span></li>)}</ul>
+      <form id={formId} className="aog-form" onSubmit={event => {event.preventDefault(); change({ownerId:Number(owner)});}}>
+        <label>Responsável principal<MaonoSelect value={owner} onChange={e=>edit('owner',e.target.value)} disabled={busy||loading}><option value="">Selecione um proprietário</option>{people.filter(p=>p.active&&p.accessLevel==='owner').map(p=><option key={p.id} value={p.id}>{p.name||p.email}</option>)}</MaonoSelect></label>
+        {justification}
+      </form>
+      <button type="button" onClick={onPeople} disabled={busy}>Gerenciar vínculos e permissões</button>
+    </>}
+    {tab === 'policy' && <form id={formId} className="aog-form" onSubmit={event => {
+      event.preventDefault(); change({...(plan!==org.plan?{plan}:{}),...(quotaChanged?{projectLimit:customLimit?Number(limit):null}:{})});
+    }}>
+      <div className="aog-policy-summary"><span>Projetos em uso <strong>{detail.policy.used}</strong></span><span>Reservas ativas <strong>{detail.policy.reserved}</strong></span><span>Restantes <strong>{detail.policy.remaining}</strong></span></div>
+      <label>Plano<MaonoSelect value={plan} onChange={e=>edit('plan',e.target.value as Plan)} disabled={busy||!detail.policy.projectQuotaEnforced}>{Object.entries(PLAN_LABELS).map(([key,label])=><option value={key} key={key}>{label}</option>)}</MaonoSelect></label>
+      <p>Quota atual: {detail.policy.projects} projetos. Origem: {quotaSource}.</p>
+      <label className="aog-check"><input type="checkbox" checked={customLimit} disabled={busy||!detail.policy.projectQuotaEnforced} onChange={e=>edit('customLimit',e.target.checked)}/>Definir limite específico para esta organização</label>
+      <label>Limite específico de projetos<input type="number" min={1} max={1000000} required={customLimit} value={limit} onChange={e=>edit('limit',e.target.value)} disabled={busy||!detail.policy.projectQuotaEnforced||!customLimit}/></label>
+      {justification}
+      {!detail.policy.projectQuotaEnforced&&<p role="status">Quota de projetos não habilitada neste ambiente.</p>}
+      <p>Armazenamento informativo: {detail.policy.storageUsedMb.toFixed(1)} / {detail.policy.storageMb} MiB.</p>
+    </form>}
+    {tab === 'documents' && <>
+      <ul className="aog-records">{files.map(f=><li key={f.id}><strong>{f.name}</strong><span>{f.fileType} · {(f.sizeBytes/1024).toFixed(1)} KiB {f.isProject?'· configuração de projeto':''}</span></li>)}</ul>
+      {!loading&&!files.length&&<p>Nenhum arquivo ativo.</p>}
+      {more&&<button type="button" disabled={loading} onClick={()=>void moreRows()}>Carregar mais documentos</button>}
+    </>}
+    {tab === 'activity' && cleanReports && <p>Histórico disponível na Auditoria da organização.</p>}
+    {tab === 'activity' && !cleanReports && <>
+      <ul className="aog-records">{events.map(e=><li key={e.id}><strong>{e.action}</strong>{e.reason&&<p>{e.reason}</p>}<span>{dateLabel(e.createdAt)} · {e.actorName||'Operação legada'} · versão {e.version}</span></li>)}</ul>
+      {!loading&&!events.length&&<p>Sem registro nesta gestão.</p>}
+      {cursor&&<button type="button" disabled={loading} onClick={()=>void moreRows()}>Carregar mais eventos</button>}
+    </>}
+    {footerHost && createPortal(<OrganizationEditorFooter key={tab} tab={tab} disabled={busy || dialogLoading}>{action}</OrganizationEditorFooter>,footerHost)}
   </>;
 }
 function requestedLimits(value:unknown){
