@@ -3,7 +3,7 @@ import test from 'node:test';
 import { account, cloudflareSandbox, fixtures, rehearse } from '../scripts/acceptance/organization-cloudflare-sandbox.mjs';
 
 const sha = 'a'.repeat(40);
-function sandbox() {
+function sandbox({ pause = async () => {}, onRecord = async () => {} } = {}) {
   const live = fixtures.map(f => f.a);
   const posts = [];
   const events = [];
@@ -18,7 +18,7 @@ function sandbox() {
       const index = fixtures.findIndex(f => hostname.startsWith(f.name + '.'));
       assert.ok(index >= 0);
       const marker = live[index] === fixtures[index].a ? 'B1-A' : 'B1-B';
-      if (marker === 'B1-B' && index === badMarker) return new Response('bad');
+      if (index === badMarker?.index && marker === badMarker.marker) return new Response('bad');
       return new Response(index === 0 ? '<title>' + marker + '</title><p>' + marker + '</p>' : marker);
     }
     assert.equal(options.headers.Authorization, 'Bearer fixture');
@@ -65,8 +65,12 @@ function sandbox() {
       script_runtime: { compatibility_date: '2026-11-26' } } });
   };
   const invoke = (mode, expectedDigest, commit = sha) => rehearse({ mode, sha: commit, expectedDigest,
-    transport: cloudflareSandbox('fixture', fake), record: async e => { events.push(e); }, pause: async () => {} });
-  return { live, posts, events, overrides, invoke, loseReply: i => { failAfterSelect = i; }, wrongMarker: i => { badMarker = i; } };
+    transport: cloudflareSandbox('fixture', fake), record: async event => {
+      events.push(event);
+      await onRecord(event);
+    }, pause });
+  return { live, posts, events, overrides, invoke, loseReply: i => { failAfterSelect = i; },
+    wrongMarker: (index, marker = 'B1-B') => { badMarker = { index, marker }; } };
 }
 
 test('protected preflight reads A, then the same SHA/configuration exercises all three B and restores A', async () => {
@@ -143,4 +147,44 @@ test('changed effective configuration on the same versions invalidates a previou
     { enabled: true, previews_enabled: true });
   await assert.rejects(s.invoke('run', digest), /UNAPPROVED_DIGEST/);
   assert.equal(s.posts.length,0);
+});
+
+test('interruption wait observes B/A/A, expires and restores Pages without staging either Worker', async () => {
+  const waits = [];
+  const s = sandbox({ pause: async ms => {
+    waits.push(ms);
+    const ids = [fixtures[0].b, fixtures[1].a, fixtures[2].a];
+    assert.deepEqual(s.live, ids);
+    assert.deepEqual(s.posts, [[0, fixtures[0].b]]);
+    assert.deepEqual(s.events.at(-1), {
+      phase: 'interruptionCheckpoint', digest,
+      observations: fixtures.map((f, i) => ({ name: f.name, id: ids[i], ok: true })),
+    });
+  } });
+  const digest = await s.invoke('preflight');
+  await assert.rejects(s.invoke('run-interrupt-pages', '0'.repeat(64)), /UNAPPROVED_DIGEST/);
+  assert.equal(s.posts.length, 0);
+  await assert.rejects(s.invoke('run-interrupt-pages', digest), /B1_INTERRUPTION_WINDOW_EXPIRED/);
+  assert.deepEqual(waits, [180_000]);
+  assert.deepEqual(s.posts, [[0, fixtures[0].b], [0, fixtures[0].a]]);
+  assert.deepEqual(s.live, fixtures.map(f => f.a));
+  assert.ok(s.events.at(-1).observations.every(o => o.ok));
+});
+
+test('incomplete public read or failed checkpoint record prevents the interruption wait', async () => {
+  for (const fault of ['read', 'record']) {
+    const waits = [];
+    const s = sandbox({ pause: async ms => { waits.push(ms); }, onRecord: async event => {
+      if (event.phase === 'interruptionCheckpoint' && fault === 'record') throw Error('checkpoint write failed');
+      if (event.phase === 'intent' && event.to === fixtures[0].b && fault === 'read') {
+        s.wrongMarker(1, 'B1-A');
+      }
+      if (event.phase === 'interruptionCheckpoint' && fault === 'read') s.wrongMarker(1, 'B1-B');
+    } });
+    const digest = await s.invoke('preflight');
+    await assert.rejects(s.invoke('run-interrupt-pages', digest),
+      fault === 'read' ? /B1_PHASE_interruptionCheckpoint/ : /checkpoint write failed/);
+    assert.ok(!waits.includes(180_000));
+    assert.deepEqual(s.posts, [[0, fixtures[0].b], [0, fixtures[0].a]]);
+  }
 });

@@ -196,6 +196,40 @@ o SHA com a PR aberta depois da aprovação do Environment.
    da revisão original. O GitHub limita reexecuções a 30 dias. Fora desse
    prazo, registrar o estado e preparar uma recuperação específica revisada.
 
+#### B1-REV-03 — interrupção após a troca de Pages
+
+Reserve os três alvos da conta de ensaio até o fechamento. A autorização
+da janela deve cobrir a troca de Pages, o cancelamento e a retomada.
+Se a prova incluir avanço ou fechamento da PR entre as tentativas, combine
+essa ação separadamente. Preserve o SHA e o digest do preflight aprovado.
+
+Na primeira tentativa, escolha a mesma suíte, escopo `sandbox` e modo
+`run`. Para esta variante, use a confirmação `B1-run-interrupt-pages-`
+seguida do SHA completo, e informe o digest em `b1_baseline`. A confirmação
+habitual continua executando o ciclo completo. Aprove o Environment e
+acompanhe o log ao vivo de `b1-cloudflare`.
+
+1. Aguarde a linha **B1_CHECKPOINT_READY**. Ela aparece após o registro da
+   releitura dos IDs e marcadores públicos dos três alvos. Confira o run,
+   a tentativa 1, o SHA, o digest e a sequência Pages B, exclusão A e
+   recuperação A. A espera dura três minutos. Cancele a execução apenas
+   dentro desse intervalo, antes do `expiresAt` UTC da linha. Até expirar,
+   o operador aguarda sem emitir escritas. Na expiração, passa diretamente
+   à restauração, verifica A/A/A e sinaliza `B1_INTERRUPTION_WINDOW_EXPIRED`
+   se a restauração foi confirmada. Registre esse resultado como janela expirada.
+2. Após a interrupção, confira o estado terminal do job e das operações na
+   Cloudflare. Guarde a linha do log e o relatório da tentativa, se publicado.
+   Reconfirme a exclusividade e siga o passo 3 acima na execução original,
+   com nova revisão humana. A repetição entra diretamente em `closure`.
+3. Para aceitar a prova, confira que `initialRecovery` leu os IDs B/A/A,
+   a intenção de restauração corresponde a Pages B → A, e `final` confirmou
+   os três IDs A e os três marcadores públicos B1-A. Os dois Workers devem
+   servir A com 100% do tráfego. Correlacione ambos os relatórios ou o log
+   original pelo mesmo run, SHA e digest, em tentativas distintas. Para
+   comprovar recuperação após mudança da PR, registre também a revisão ou
+   o estado da PR entre as tentativas. Se a retomada encontrar A/A/A,
+   registre o estado seguro e mantenha a prova de interrupção pendente.
+
 A prova externa só vale com o run protegido e seu relatório. Um teste offline
 ou o CI de contratos prova o caminho simulado. Autoria de uma sessão Admin,
 efeito de negócio e B2/T16/G16 seguem seus gates próprios.

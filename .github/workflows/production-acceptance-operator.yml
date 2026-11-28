@@ -73,8 +73,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'organization-b1-cloudflare-test'
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    outputs:
+      mode: ${{ steps.request.outputs.mode }}
     steps:
       - name: Bind explicit sandbox request to owner, branch and SHA
+        id: request
         env:
           MODE: ${{ inputs.mode }}
           BASELINE: ${{ inputs.b1_baseline }}
@@ -88,12 +91,17 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = "matheusapc22"
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then test "$MODE" != preflight; fi
           test "$SCOPE" = sandbox
-          test "$CONFIRMATION" = "B1-$MODE-$GITHUB_SHA"
           case "$MODE" in
             preflight) test -z "$BASELINE" ;;
             run|closure) [[ "$BASELINE" =~ ^[a-f0-9]{64}$ ]] ;;
             *) exit 2 ;;
           esac
+          if [[ "$MODE" == run && "$CONFIRMATION" == "B1-run-interrupt-pages-$GITHUB_SHA" ]]; then
+            MODE=run-interrupt-pages
+          else
+            test "$CONFIRMATION" = "B1-$MODE-$GITHUB_SHA"
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
   b1-cloudflare:
     needs: b1-validate
@@ -131,7 +139,7 @@ jobs:
       - name: Observe or restore the three B1 sandbox fixtures
         env:
           B1_CF_TOKEN: ${{ secrets.MAONO_B1_CF_TOKEN }}
-          B1_MODE: ${{ github.run_attempt != 1 && 'closure' || inputs.mode }}
+          B1_MODE: ${{ github.run_attempt != 1 && 'closure' || needs.b1-validate.outputs.mode }}
           B1_BASELINE: ${{ inputs.b1_baseline }}
           B1_REPORT: ${{ runner.temp }}/b1-cloudflare.json
         run: node scripts/acceptance/organization-cloudflare-sandbox.mjs

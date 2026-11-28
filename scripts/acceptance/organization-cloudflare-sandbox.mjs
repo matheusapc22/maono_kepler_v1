@@ -9,6 +9,7 @@ import { EXECUTORS } from './organization-window.mjs';
 
 export const account = '1988481e4c75c760516161104b7e1e50';
 const root = '/client/v4/accounts/' + account;
+const interruptionWaitMs = 180_000;
 export const fixtures = Object.freeze([
   { name: 'maono-ac01-test-pages', type: 'pages', a: '31daab70-9b9f-4b53-b757-36b66edf4b41', b: '178a6c23-8f11-459b-957c-7f8af3c95497' },
   { name: 'maono-ac01-test-deletion', type: 'worker', a: '46a021cc-8b95-4f5d-b19e-fba42b951fbe', b: 'd1c82c78-3b7e-404e-9213-a97ae57d4d0f' },
@@ -131,7 +132,7 @@ export function cloudflareSandbox(token, fetchImpl = fetch) {
 }
 
 export async function rehearse({ mode, sha, expectedDigest, transport, record, pause = sleep }) {
-  requireEvidence(['preflight', 'run', 'closure'].includes(mode) && /^[a-f0-9]{40}$/.test(sha), 'INVOCATION');
+  requireEvidence(['preflight', 'run', 'run-interrupt-pages', 'closure'].includes(mode) && /^[a-f0-9]{40}$/.test(sha), 'INVOCATION');
   await transport.isolate();
   const initial = await Promise.all(fixtures.map(f => transport.observe(f)));
   const targets = Object.fromEntries(fixtures.map((f, i) => [EXECUTORS[i], {
@@ -190,6 +191,13 @@ export async function rehearse({ mode, sha, expectedDigest, transport, record, p
     async restore({ name, from, to }) { await change(lookup(name), from.deployment, to.deployment); },
   });
   try {
+    if (mode === 'run-interrupt-pages') {
+      const pages = lookup('maono-ac01-test-pages');
+      await change(pages, pages.a, pages.b);
+      await observePhase('interruptionCheckpoint', fixtures.map(f => f === pages ? f.b : f.a));
+      await pause(interruptionWaitMs);
+      throw new Error('B1_INTERRUPTION_WINDOW_EXPIRED');
+    }
     if (mode === 'run') {
       for (const f of fixtures) await change(f, f.a, f.b);
       await observePhase('staged', fixtures.map(f => f.b));
@@ -216,10 +224,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     await save();
     report.digest = await rehearse({ mode, sha, expectedDigest, transport: cloudflareSandbox(process.env.B1_CF_TOKEN),
-      record(event) {
+      async record(event) {
         report.events.push({ ...event, at: new Date().toISOString() });
-        pending = pending.then(save);
-        return pending;
+        pending = pending.then(save, save);
+        await pending;
+        if (event.phase === 'interruptionCheckpoint' && event.observations.every(o => o.ok)) {
+          console.log('B1_CHECKPOINT_READY ' + JSON.stringify({
+            run: report.run, attempt: report.attempt, sha, digest: event.digest,
+            observations: event.observations, expiresAt: new Date(Date.now() + interruptionWaitMs).toISOString(),
+          }));
+        }
       } });
     report.status = 'verified';
     console.log('B1 configuration digest: ' + report.digest);
