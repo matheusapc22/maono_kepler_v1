@@ -233,3 +233,18 @@ acompanhe o log ao vivo de `b1-cloudflare`.
 A prova externa só vale com o run protegido e seu relatório. Um teste offline
 ou o CI de contratos prova o caminho simulado. Autoria de uma sessão Admin,
 efeito de negócio e B2/T16/G16 seguem seus gates próprios.
+
+#### Resultado de referência em 28/11/2026
+
+O preflight #137 confirmou A/A/A no SHA `62091c48640fde6e76896d522ab0f6c7c062f233`.
+Na primeira tentativa da #138, o checkpoint confirmou Pages em B e ambos os
+Workers em A às 16h06min33s de Brasília. A tentativa terminou cancelada.
+A segunda tentativa do mesmo run usou `closure`, o SHA original e o digest
+`36e9d2895d3a97f356a1bf6a45db8a34a69f7f5dec8dfc6be924272e437304ea`.
+A leitura inicial encontrou B/A/A. O operador restaurou apenas Pages e
+confirmou A/A/A às 16h20min42s, com B1-A nos três endereços públicos.
+A PR #306 permaneceu aberta no mesmo HEAD entre essas tentativas.
+
+- [Preflight #137](https://github.com/matheusapc22/maono_kepler_v1/actions/runs/46178247346)
+- [Checkpoint e cancelamento da tentativa 1](https://github.com/matheusapc22/maono_kepler_v1/actions/runs/46179159847/job/141084588430)
+- [Recuperação na tentativa 2](https://github.com/matheusapc22/maono_kepler_v1/actions/runs/46179159847/job/141088871861)
