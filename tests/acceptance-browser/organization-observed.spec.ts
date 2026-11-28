@@ -69,11 +69,21 @@ async function observe(browser:Browser, assets:string, edit:boolean, success:boo
     await page.goto(server.origin+'/admin?section=organizations');
     await page.getByRole('button',{name,exact:true}).click();
     const dialog=page.getByRole('dialog'),description=dialog.getByLabel('Descrição',{exact:true});
+    await expect(dialog.getByRole('button',{name:'Dados gerais',exact:true})).toHaveAttribute('aria-current','page');
     await expect(description).toHaveValue('Estado inicial');
+    const submit=dialog.getByRole('button',{name:edit?'Salvar dados':'Pausar organização',exact:true});
     if(edit) {
       await description.fill(proposed);
       await dialog.getByLabel('Justificativa',{exact:true}).fill('Ensaio descartável');
+    } else {
+      // The earlier editor exposes pause directly in Dados gerais.
+      const administration=dialog.getByRole('button',{name:'Administração',exact:true});
+      if(await administration.isVisible()) {
+        await administration.click();
+        await expect(administration).toHaveAttribute('aria-current','page');
+      }
     }
+    await expect(submit).toBeVisible();
     if(!success) db.prepare('UPDATE organizations SET management_version=management_version+1 WHERE id=?').run(id);
     await page.addScriptTag({content:await readFile(new URL('../../scripts/acceptance/organization-functional-evidence.js',import.meta.url),'utf8')});
     const collect=(method:CollectorMethod,arg?:unknown)=>page.evaluate(async({method,arg})=>{
@@ -82,7 +92,6 @@ async function observe(browser:Browser, assets:string, edit:boolean, success:boo
     },{method,arg});
     await collect('start',{runId:scope,organizationId:id,expectedCommit:binding.sha,expectedDeploymentId:randomUUID(),mode:'functional',requestedCases:[caseId]});
     await collect('begin',caseId);
-    const submit=dialog.getByRole('button',{name:edit?'Salvar dados':'Pausar organização',exact:true});
     const originalButton = await submit.elementHandle();
     await submit.click();
     await expect.poll(()=>Boolean(http.terminalOperation),{timeout:10000}).toBe(true);
