@@ -1,3 +1,4 @@
+import { isTicketConversationsEnabled } from "./ticket-collaboration-rollout.js";
 import { can } from "./permissions.js";
 import { knowledgeProvenance } from "./ticket-knowledge-provenance.js";
 import { requireTicketAccess } from "./ticket-access.js";
@@ -115,9 +116,7 @@ async function columnsInclude(env, table, expected) {
   }
 }
 
-export function isTicketConversationsEnabled(env) {
-  return String(env?.MAONO_TICKET_CONVERSATIONS_ENABLED || "").trim().toLowerCase() === "true";
-}
+export { isTicketConversationsEnabled };
 
 export async function getTicketConversationReadShape(env) {
   const [attachmentScoped, eventScoped] = await Promise.all([
@@ -127,7 +126,7 @@ export async function getTicketConversationReadShape(env) {
   return { attachmentScoped, eventScoped };
 }
 
-export async function getTicketConversationCapability(env) {
+export async function getTicketConversationCapability(env, organizationId) {
   const tableResults = await Promise.all(REQUIRED_TABLES.map((table) => tableExists(env, table).catch(() => false)));
   const tablesReady = tableResults.every(Boolean);
   const [messagesReady, draftsReady, attachmentsReady, eventsReady] = await Promise.all([
@@ -150,15 +149,16 @@ export async function getTicketConversationCapability(env) {
     }
   }
   const schemaReady = tablesReady && messagesReady && draftsReady && attachmentsReady && eventsReady && triggersReady;
+  const configured = isTicketConversationsEnabled(env, organizationId);
   return {
-    configured: isTicketConversationsEnabled(env),
+    configured,
     schemaReady,
-    enabled: isTicketConversationsEnabled(env) && schemaReady,
+    enabled: configured && schemaReady,
   };
 }
 
-export async function assertTicketConversationReady(env) {
-  const capability = await getTicketConversationCapability(env);
+export async function assertTicketConversationReady(env, organizationId) {
+  const capability = await getTicketConversationCapability(env, organizationId);
   if (!capability.configured) {
     throw conversationError(
       "As conversas da Central de Chamados ainda não estão habilitadas neste ambiente.",
@@ -339,7 +339,7 @@ export async function listTicketMessages(env, context, {
   limit = null,
   cursor = null,
 } = {}) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   if (!context?.ticketView) throw conversationError("Chamado não encontrado.", 404, "TICKET_NOT_FOUND");
   const pageSize = parseConversationPageSize(limit == null ? null : String(limit));
   const before = decodeCursor(cursor);
@@ -382,7 +382,7 @@ async function activeDraftRows(env, context) {
 }
 
 export async function listTicketDrafts(env, context) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const output = [];
   for (const row of await activeDraftRows(env, context)) {
     if (!canReadDraft(context, row)) continue;
@@ -395,7 +395,7 @@ export async function listTicketDrafts(env, context) {
 }
 
 export async function readTicketConversationBundle(env, context, { limit = 30 } = {}) {
-  const capability = await getTicketConversationCapability(env);
+  const capability = await getTicketConversationCapability(env, context.organizationId);
   const permissions = {
     comment: Boolean(context.ticketComment),
     noteView: Boolean(context.noteView),
@@ -420,7 +420,7 @@ export async function readTicketConversationBundle(env, context, { limit = 30 } 
 }
 
 export async function createTicketDraft(env, context, payload = {}) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const kind = payload.kind === "internal" ? "internal" : payload.kind === "response" ? "response" : null;
   if (!kind) throw conversationError("Escolha resposta ou nota interna.", 400, "TICKET_CONVERSATION_KIND_INVALID");
   const audience = kind === "internal" ? "internal" : "ticket";
@@ -466,13 +466,13 @@ async function draftOrThrow(env, context, draftId) {
 }
 
 export async function getTicketDraft(env, context, draftId) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const row = await draftOrThrow(env, context, draftId);
   return publicDraft(row, await attachmentsForDraft(env, context.organizationId, context.ticketId, row.id, context.userId));
 }
 
 export async function updateTicketDraft(env, context, draftId, payload, ifMatch) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const current = await draftOrThrow(env, context, draftId);
   if (!canWriteConversation(context, current.audience)) throw conversationError("Você não pode alterar este rascunho.", 403, "TICKET_DRAFT_WRITE_FORBIDDEN");
   const expectedVersion = requireConversationVersion(ifMatch, current.id);
@@ -490,7 +490,7 @@ export async function updateTicketDraft(env, context, draftId, payload, ifMatch)
 }
 
 export async function discardTicketDraft(env, context, draftId, ifMatch) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const current = await draftOrThrow(env, context, draftId);
   const expectedVersion = requireConversationVersion(ifMatch, current.id);
   if (expectedVersion !== Number(current.version)) throw conversationError("O rascunho mudou. Recarregue antes de descartá-lo.", 412, "TICKET_DRAFT_VERSION_CONFLICT");
@@ -574,7 +574,7 @@ function auditDetails({ context, action, resourceId, commandId, audience, versio
 }
 
 export async function createTicketMessage(env, context, payload, request, { beforeWrite = [], afterWrite = [], fingerprintContext = null } = {}) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const input = normalizeConversationInput(payload);
   if (!canWriteConversation(context, input.audience)) {
     throw conversationError("Você não pode publicar esta mensagem.", 403, "TICKET_CONVERSATION_WRITE_FORBIDDEN");
@@ -682,7 +682,7 @@ export async function createTicketMessage(env, context, payload, request, { befo
 }
 
 export async function editTicketMessage(env, context, messageId, payload, request) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const current = await messageRow(env, context, messageId);
   if (!canEditConversation(context, current)) throw conversationError("Você não pode editar esta mensagem.", 403, "TICKET_MESSAGE_EDIT_FORBIDDEN");
   const expectedVersion = requireConversationVersion(request?.headers?.get("If-Match"), current.id);
@@ -763,7 +763,7 @@ export async function editTicketMessage(env, context, messageId, payload, reques
 }
 
 export async function listTicketMessageRevisions(env, context, messageId) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const current = await messageRow(env, context, messageId);
   const result = await getDb(env)
     .prepare(`SELECT r.*, editor.id AS editor_id, editor.name AS editor_name, editor.email AS editor_email
@@ -801,7 +801,7 @@ export async function assertConversationAttachmentRead(env, context, attachment)
 }
 
 export async function assertConversationDraftAttachmentWrite(env, context, draftId) {
-  await assertTicketConversationReady(env);
+  await assertTicketConversationReady(env, context.organizationId);
   const draft = await draftOrThrow(env, context, draftId);
   if (!canWriteConversation(context, draft.audience)) {
     throw conversationError("Você não pode anexar arquivos a este rascunho.", 403, "TICKET_DRAFT_ATTACHMENT_FORBIDDEN");

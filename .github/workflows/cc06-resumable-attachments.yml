@@ -6,6 +6,7 @@ on:
       - mano_kepler_v1
     paths:
       - 'functions/_lib/ticket-attachment-uploads.js'
+      - 'functions/_lib/ticket-collaboration-rollout.js'
       - 'functions/_lib/ticket-center.js'
       - 'functions/_lib/organization-files.js'
       - 'functions/_lib/dropbox.js'

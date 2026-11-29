@@ -1,3 +1,4 @@
+import { isTicketResumableUploadsEnabled } from "./ticket-collaboration-rollout.js";
 import {
   appendOrganizationBinaryUpload,
   buildStoredFileName,
@@ -155,9 +156,7 @@ function publicSession(row, attachment = null) {
   };
 }
 
-export function isTicketResumableUploadsEnabled(env) {
-  return String(env?.MAONO_TICKET_RESUMABLE_UPLOADS_ENABLED || "").trim().toLowerCase() === "true";
-}
+export { isTicketResumableUploadsEnabled };
 
 async function columnsInclude(env, table, expected) {
   try {
@@ -168,8 +167,8 @@ async function columnsInclude(env, table, expected) {
   }
 }
 
-export async function getTicketResumableUploadCapability(env) {
-  const configured = isTicketResumableUploadsEnabled(env);
+export async function getTicketResumableUploadCapability(env, organizationId) {
+  const configured = isTicketResumableUploadsEnabled(env, organizationId);
   if (!configured) return { configured: false, schemaReady: false, enabled: false };
   const tableReady = await tableExists(env, "ticket_attachment_upload_sessions").catch(() => false);
   const [sessionColumns, attachmentColumns] = await Promise.all([
@@ -193,8 +192,8 @@ export async function getTicketResumableUploadCapability(env) {
   return { configured, schemaReady, enabled: configured && schemaReady };
 }
 
-export async function assertTicketResumableUploadReady(env) {
-  const capability = await getTicketResumableUploadCapability(env);
+export async function assertTicketResumableUploadReady(env, organizationId) {
+  const capability = await getTicketResumableUploadCapability(env, organizationId);
   if (!capability.configured) {
     throw uploadError("Uploads retomáveis ainda não estão habilitados neste ambiente.", 503, "TICKET_RESUMABLE_UPLOADS_DISABLED");
   }
@@ -273,7 +272,7 @@ export async function initiateResumableTicketAttachmentUpload(
   payload,
   { draft = null } = {},
 ) {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, organizationId);
   const ticket = await getTicketOrThrow(env, organizationId, ticketId);
   if (ticket.status === "closed") throw uploadError("Não é possível anexar arquivos a um chamado concluído.", 409, "TICKET_CLOSED");
   await enforceTicketAttachmentRateLimit(env, organizationId, user.id);
@@ -362,7 +361,7 @@ export async function initiateResumableTicketAttachmentUpload(
 }
 
 export async function listTicketAttachmentUploadSessions(env, context) {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, context.organizationId);
   const now = Date.now();
   const result = await getDb(env).prepare(`SELECT s.*, a.id AS attachment_id, a.original_name, a.mime_type,
       d.state AS draft_state, d.user_id AS draft_user_id, d.audience AS draft_audience
@@ -385,7 +384,7 @@ export async function listTicketAttachmentUploadSessions(env, context) {
 }
 
 export async function getTicketAttachmentUploadSession(env, context, uploadId) {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, context.organizationId);
   const row = assertSessionContext(
     await loadSession(env, context.organizationId, context.ticketId, uploadId),
     context,
@@ -572,7 +571,7 @@ async function publishCompleted(env, row, metadata, user, request) {
 }
 
 export async function uploadTicketAttachmentSessionChunk(env, context, uploadId, user, request) {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, context.organizationId);
   let row = assertSessionContext(
     await loadSession(env, context.organizationId, context.ticketId, uploadId),
     context,
@@ -640,7 +639,7 @@ export async function uploadTicketAttachmentSessionChunk(env, context, uploadId,
 }
 
 export async function reconcileTicketAttachmentUpload(env, context, uploadId, user, request) {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, context.organizationId);
   let row = assertSessionContext(
     await loadSession(env, context.organizationId, context.ticketId, uploadId),
     context,
@@ -655,7 +654,7 @@ export async function reconcileTicketAttachmentUpload(env, context, uploadId, us
 }
 
 export async function cancelTicketAttachmentUpload(env, context, uploadId, reason = "Upload cancelado pelo usuário.") {
-  await assertTicketResumableUploadReady(env);
+  await assertTicketResumableUploadReady(env, context.organizationId);
   const row = assertSessionContext(
     await loadSession(env, context.organizationId, context.ticketId, uploadId),
     context,

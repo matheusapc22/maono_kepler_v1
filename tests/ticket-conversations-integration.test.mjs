@@ -76,13 +76,13 @@ test("CC-05 capability requires the flag and the complete 0028 schema", async (t
   const db = await createTicketCommandDb(t, { marker: false });
   markCommandReady(db);
   db.env.MAONO_TICKET_CONVERSATIONS_ENABLED = "true";
-  assert.deepEqual(await getTicketConversationCapability(db.env), {
+  assert.deepEqual(await getTicketConversationCapability(db.env, 1), {
     configured: true,
     schemaReady: false,
     enabled: false,
   });
   db.sqlite.exec(source("../migrations/0028_ticket_conversations.sql"));
-  assert.deepEqual(await getTicketConversationCapability(db.env), {
+  assert.deepEqual(await getTicketConversationCapability(db.env, 1), {
     configured: true,
     schemaReady: true,
     enabled: true,

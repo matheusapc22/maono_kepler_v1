@@ -123,7 +123,8 @@ export async function createTicketCommandDb(t, {
     },
   };
   const env = {
-    DB, MAONO_TICKET_TRIAGE_ENABLED: String(triageEnabled),
+    DB, MAONO_TICKET_COLLABORATION_ORGANIZATION_IDS: "1,2",
+    MAONO_TICKET_TRIAGE_ENABLED: String(triageEnabled),
     MAONO_TICKET_COMMANDS_ENABLED: String(commandsEnabled),
   };
   const fixture = {
