@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 const workflow = await readFile(new URL('../.github/workflows/production-acceptance-operator.yml', import.meta.url), 'utf8');
 
 test('protected main bootstrap reserves bounded operator, cleanup and reporting time', () => {
-  const job = workflow.slice(workflow.indexOf('  protected:'));
+  const job = workflow.split(/^  protected:\r?$/m)[1]
+    .split(/^  [\w-]+:/m, 1)[0];
   const limits = [...job.matchAll(/timeout-minutes: (\d+)/g)].map(match => Number(match[1]));
   assert.deepEqual(limits, [210, 3, 1, 2, 5, 192, 1, 2]);
   assert.equal(limits.slice(1).reduce((sum, value) => sum + value, 0), 206);
