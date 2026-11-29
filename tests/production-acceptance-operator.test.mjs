@@ -47,12 +47,21 @@ test("dispatch requires repository owner, main ref and explicit mode confirmatio
   assert.match(workflow, /RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE/);
 });
 
-test("protected secrets are only injected into the operator step", () => {
-  const cloudflare = workflow.match(/MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN \}\}/g) || [];
-  const credentials = workflow.match(/MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON:/g) || [];
-  assert.equal(cloudflare.length, 1);
-  assert.equal(credentials.length, 1);
-  assert.doesNotMatch(workflow, /env:\s*\n(?:.*\n)*?\s+MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN:[\s\S]*?steps:/);
+test("protected tokens are selected by fixed name inside the operator step only", () => {
+  const start = workflow.indexOf("      - name: Execute protected Production acceptance operation");
+  const end = workflow.indexOf("      - name: Summarize sanitized acceptance result", start);
+  assert.ok(start >= 0 && end > start);
+  const execution = workflow.slice(start, end);
+  const rest = workflow.slice(0, start) + workflow.slice(end);
+  const readToken = "MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN";
+  const generalToken = "MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN";
+  const selector = "${{ secrets[(inputs.mode == 'preflight' && inputs.suite == 'organization-management-readiness')" +
+    " && '" + readToken + "' || '" + generalToken + "'] }}";
+  assert.ok(execution.replace(/\s+/g, " ").includes(generalToken + ": >- " + selector));
+  assert.equal(execution.split(readToken).length - 1, 1);
+  assert.equal(execution.split(generalToken).length - 1, 2);
+  assert.equal(execution.split("MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON:").length - 1, 1);
+  assert.doesNotMatch(rest, /MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
 });
 
 test("official actions in protected workflow are immutable-SHA pinned and package cache is disabled", () => {
@@ -65,6 +74,8 @@ test("official actions in protected workflow are immutable-SHA pinned and packag
 
 test("workflow pins mano_kepler_v1 and refuses drift before protected access", () => {
   assert.match(workflow, /PRODUCT_BRANCH: mano_kepler_v1/);
+  assert.match(workflow, /EXPECTED_PRODUCT_SHA: \$\{\{ inputs\.expected_product_sha \}\}/);
+  assert.match(workflow, /-n "\$EXPECTED_PRODUCT_SHA" && "\$sha" != "\$EXPECTED_PRODUCT_SHA"[\s\S]*?exit 1/);
   assert.match(workflow, /release_sha: \$\{\{ steps\.pin\.outputs\.sha \}\}/);
   assert.match(workflow, /ref: \$\{\{ needs\.validate\.outputs\.release_sha \}\}/);
   assert.match(workflow, /git ls-remote origin/);
