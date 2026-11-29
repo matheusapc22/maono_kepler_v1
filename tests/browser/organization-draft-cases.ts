@@ -1,3 +1,4 @@
+import {openOrganizationSection} from './organization-workspace-navigation';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 
 const BASE = '/api/admin/organization-management';
@@ -142,7 +143,7 @@ export function organizationDraftCases(audit: boolean) {
 
     test('AU-UX01 pristine reading closes every tab without discard confirmation', async ({ page }) => {
       const state = await setupDrafts(page, audit), prompts = confirmations(page);
-      for (const tab of ['Dados gerais', 'Pessoas', 'Plano e limites', 'Documentos', 'Histórico']) {
+      for (const tab of ['Dados gerais', 'Pessoas', 'Plano e limites', 'Documentos', 'Histórico', 'Administração']) {
         const dialog = await openEditor(page);
         await dialog.getByRole('button', { name: tab, exact: true }).click();
         await closeClean(dialog, prompts);
@@ -224,6 +225,7 @@ export function organizationDraftCases(audit: boolean) {
       await setupDrafts(page, audit);
       const prompts = confirmations(page), dialog = await openEditor(page);
       const reason = dialog.getByLabel('Justificativa', { exact: true });
+      await dialog.getByRole('button', {name:'Salvar dados', exact:true}).click();
       await reason.fill('Justificativa preservada ao cancelar');
       await reason.scrollIntoViewIfNeeded();
       await reason.focus();
@@ -278,7 +280,9 @@ export function organizationDraftCases(audit: boolean) {
       await dialog.getByLabel('Nome', { exact: true }).fill('Nome local');
       await dialog.getByLabel('Justificativa', { exact: true }).fill('Motivo local');
       state.org.description = 'Descrição nova no servidor'; state.org.owner = owners[1]; state.org.version++;
+      await openOrganizationSection(page, 'Administração');
       await dialog.getByRole('button', { name: audit ? 'Atualizar dados' : 'Consultar versão atual', exact: true }).click();
+      await openOrganizationSection(page, 'Dados gerais');
       await expect(dialog.getByLabel('Descrição', { exact: true })).toHaveValue('Descrição nova no servidor');
       await expect(dialog.getByLabel('Nome', { exact: true })).toHaveValue('Nome local');
       await expect(dialog.getByLabel('Justificativa', { exact: true })).toHaveValue('Motivo local');
@@ -355,7 +359,9 @@ export function organizationDraftCases(audit: boolean) {
         }
         if (failure === 'invalid-detail' || failure === 'network-timeout') {
           state.failure = 'none';
+          await openOrganizationSection(page, 'Administração');
           await dialog.getByRole('button', { name: audit ? 'Atualizar dados' : 'Consultar versão atual', exact: true }).click();
+          await openOrganizationSection(page, 'Dados gerais');
           await expect(dialog.getByLabel('Justificativa', { exact: true })).toHaveValue('');
           await closeClean(dialog, prompts);
           expect(state.starts).toBe(1);
@@ -403,6 +409,7 @@ export function organizationDraftCases(audit: boolean) {
       await expect(dialog.getByLabel('Nome', { exact: true })).toHaveValue('Outra organização');
       await dialog.getByLabel('Nome', { exact: true }).fill('Rascunho com acesso revogado');
       state.denied = true;
+      await openOrganizationSection(page, 'Administração');
       await dialog.getByRole('button', { name: audit ? 'Atualizar dados' : 'Consultar versão atual', exact: true }).click();
       await expect(page.getByRole('link', { name: 'Entrar novamente', exact: true })).toBeVisible();
       await expect(dialog).toHaveCount(0);

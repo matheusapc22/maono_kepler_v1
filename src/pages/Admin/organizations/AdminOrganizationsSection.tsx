@@ -11,6 +11,8 @@ import {isDeletionPreview,type DeletionPreview,type DeletionBlockerAction} from 
 import {OrganizationBlockerResolver} from './OrganizationBlockerResolver';
 import {CreateForm} from './CreateOrganizationForm';
 import {UniversalLoader} from '../../../components/loading/UniversalLoader';
+import {OrganizationNavigation} from './OrganizationEditorLayout';
+import {organizationSection} from './organization-sections';
 import {Dialog,Notice,OperationStatus,OperationRecoveryControls,OrganizationEditor,RequestList} from './OrganizationDialogs';
 import {PLAN_LABELS,type Detail,type Operation,type OperationInput,type Organization,type Query,type Workspace} from './organizations-types';
 import {isOrganizationDraftDetail,organizationChangeMatchesDetail,type OrganizationDraftConfirmation} from './organization-drafts';
@@ -42,6 +44,7 @@ export default function AdminOrganizationsSection(){
   const onDeletionLoading=useCallback((active:boolean,label:string)=>setDeletionLoading(previous=>previous.active===active&&previous.label===label?previous:{active,label}),[]);
   const [lifecyclePending,setLifecyclePending]=useState(false),[lifecycleToast,setLifecycleToast]=useState('');
   useEffect(()=>{if(!lifecycleToast)return;const timer=setTimeout(()=>setLifecycleToast(''),3000);return()=>clearTimeout(timer);},[lifecycleToast]);
+  const [editorFooter, setEditorFooter] = useState<HTMLElement|null>(null);
   const [creationPending,setCreationPending]=useState(false),[success,setSuccess]=useState('');
   const [deletionToast,setDeletionToast]=useState(false),[deletionSessionError,setDeletionSessionError]=useState('');
   useEffect(()=>{if(health==='healthy')setDeletionSessionError('');},[health]);
@@ -55,7 +58,7 @@ export default function AdminOrganizationsSection(){
   },[location,navigate,user,health,authenticated]);
   const createAttempt=useRef<{input:OperationInput;key:string}|null>(null),submitting=useRef(false),createButton=useRef<HTMLButtonElement|null>(null);
   const mounted=useRef(true),sequence=useRef(0),detailSequence=useRef(0),action=useRef<AbortController|null>(null),detailReload=useRef<AbortController|null>(null),keys=useRef(new Map<string,string>());
-  const id=params.get('org_id'),tab=params.get('org_tab')||'general',mode=params.get('org_mode')==='import'?'':params.get('org_mode')||'',operationId=params.get('org_operation');
+  const id=params.get('org_id'),tab=organizationSection(params.get('org_tab')).key,mode=params.get('org_mode')==='import'?'':params.get('org_mode')||'',operationId=params.get('org_operation');
   const actorKey=authenticated&&user?`${user.id}:${user.role}`:'';
   const editorDraftKey=`${actorKey}:organization:${id||''}`,creationDraftKey=`${actorKey}:create`;
   const [dirtyForms,setDirtyForms]=useState<Record<string,boolean>>({});
@@ -361,6 +364,7 @@ export default function AdminOrganizationsSection(){
     finally{if(!c.signal.aborted&&mounted.current)setActivity('idle');}
   }
   const dialogOpen=Boolean(id||mode);
+  const editorOrganization = id && detail?.organization.id === Number(id) && mode !== 'delete' && mode !== 'continue' ? detail.organization : undefined;
   const notices=<>
     {flowError&&dismissedFlowError!==flowError&&<div role="alert" className="aog-deletion-error-toast"><span>{flowError}</span><button type="button" aria-label="Fechar aviso de erro" onClick={()=>setDismissedFlowError(flowError)}>×</button></div>}
     {(deletionToast||lifecycleToast)&&<div role="status" aria-live="polite" className="aog-deletion-toast">{deletionToast?'Organização Excluída':lifecycleToast}</div>}
@@ -386,6 +390,9 @@ export default function AdminOrganizationsSection(){
     <footer className="aog-pagination"><span>{workspace?`${workspace.pagination.total} organizações encontradas · página ${workspace.pagination.page}/${workspace.pagination.pages}`:'Consulta não concluída'}</span><label>Itens por página<MaonoSelect value={query.size} onChange={e=>apply({...query,size:Number(e.target.value),page:1})}>{[10,20,50].map(n=><option value={n} key={n}>{n}</option>)}</MaonoSelect></label><button type="button" disabled={!workspace||workspace.pagination.page===1||loading} onClick={()=>apply({...query,page:(workspace?.pagination.page||1)-1})} aria-label="Página anterior">‹</button><span>{workspace?.pagination.page||1}</span><button type="button" disabled={!workspace||workspace.pagination.page>=workspace.pagination.pages||loading} onClick={()=>apply({...query,page:(workspace?.pagination.page||1)+1})} aria-label="Próxima página">›</button></footer>
     {dialogOpen&&<Dialog
       title={mode==='continue'?'Continuar gestão':mode==='delete'?'Excluir permanentemente organização':id?(detail?.organization.id===Number(id)?detail.organization.name:'Organização'):(dialogTitles[mode]||'Operação')}
+      organization={editorOrganization} footerRef={setEditorFooter}
+      navigation={editorOrganization && <OrganizationNavigation current={tab} disabled={busy || dialogLoading}
+        onChange={value=>{setEditorError('');url({org_tab:value});}}/>}
       onClose={close} busy={busy||['preparing-deletion','completing-deletion','opening-organization'].includes(activity)}
       loading={dialogLoading} loadingLabel={loadingLabel} notifications={resolverOpen?undefined:notices} viewKey={`${id||''}:${mode}:${tab}`}
       loadingOnly={(!auditEnabled&&mode==='create'&&busy)||compactLifecycle}
@@ -394,18 +401,27 @@ export default function AdminOrganizationsSection(){
       <div hidden={compactLifecycle}>
       {!auditEnabled&&!id&&mode!=='continue'&&<Notice message={mode==='create'&&busy?'':operationError}/>}
       {shown.detailError&&id&&mode!=='delete'&&<button type="button" onClick={reloadDetail}>Consultar organização</button>}
-      {!auditEnabled&&shown.readinessEnabled&&id&&mode!=='delete'&&<>
-        {shown.readinessError?<button type="button" onClick={readiness.refresh}>Consultar liberação para exclusão</button>:shown.preview&&!shown.preview.eligible&&<><p role="status">Organização pausada. A exclusão ainda está indisponível:</p><ul>{shown.preview.blockers.map((blocker,index)=><li key={`${blocker.code}:${index}`}>{readinessBlocker(blocker.code)}{blocker.count>1?` (${blocker.count})`:''}</li>)}</ul><button type="button" onClick={readiness.refresh}>Consultar liberação para exclusão</button></>}
-      </>}
-      {id&&detail?.organization.id===Number(id)&&mode!=='delete'&&<>
-        <OrganizationEditor key={editorDraftKey} detail={detail} tab={tab} onTab={value=>{setEditorError('');url({org_tab:value});}} onSubmit={input=>void submit(input)} onPeople={peopleLink} onDocuments={()=>void projectDocuments()} busy={busy||requiresDetailRefresh} onDenied={invalidate} onError={setEditorError} cleanReports={auditEnabled} onAudit={()=>openAudit()} onDirtyChange={onEditorDirty} confirmedChange={confirmedChange} dialogLoading={dialogLoading}/>
-        <div className="aog-danger-zone">
-          <button type="button" disabled={busy||requiresDetailRefresh} onClick={()=>{if(window.confirm(`${detail.organization.active?'Pausar':'Reativar'} ${detail.organization.name}? Pausar preserva pessoas, arquivos e projetos. Reativar verifica o armazenamento.`))void submit({kind:detail.organization.active?'pause':'resume',items:[{id:detail.organization.id,version:detail.organization.version,reason:detail.organization.active?'Pausa confirmada no painel':'Reativação confirmada no painel'}]});}}>{detail.organization.active?'Pausar organização':'Reativar / verificar armazenamento'}</button>
-          {detail.organization.active&&!['READY','ACTIVE','CONFIGURED'].includes(detail.organization.storageStatus)&&<button type="button" disabled={busy||requiresDetailRefresh} onClick={()=>{if(window.confirm('Verificar o armazenamento desta organização?'))void submit({kind:'resume',items:[{id:detail.organization.id,version:detail.organization.version,reason:'Verificação de armazenamento confirmada'}]});}}>Verificar armazenamento</button>}
-          <button type="button" disabled={busy} onClick={reloadDetail}>{auditEnabled?'Atualizar dados':'Consultar versão atual'}</button>
-          {auditEnabled&&workspace?.capabilities.permanentDelete===true&&<button type="button" disabled={busy||dialogLoading} onClick={()=>url({org_resolver:'1'},true)}>Resolver impedimentos ({shown.preview?.blockers.length||0})</button>}
-          {user?.role==='super_admin'&&workspace?.capabilities.permanentDelete===true&&<button type="button" className="aog-destructive" disabled={busy||requiresDetailRefresh||!readinessEnabled||readiness.checking||Boolean(readiness.error)||readiness.preview?.eligible!==true} onClick={()=>void prepareDeletion()}>Excluir permanentemente organização</button>}
-        </div>
+      {editorOrganization && detail && <>
+        <OrganizationEditor key={editorDraftKey} detail={detail} tab={tab} footerHost={editorFooter} onRefresh={reloadDetail} onSubmit={input=>void submit(input)} onPeople={peopleLink} onDocuments={()=>void projectDocuments()} busy={busy||requiresDetailRefresh} onDenied={invalidate} onError={setEditorError} cleanReports={auditEnabled} onAudit={()=>openAudit()} onDirtyChange={onEditorDirty} confirmedChange={confirmedChange} dialogLoading={dialogLoading}/>
+        {tab === 'admin' && <form className="aog-form aog-admin-controls" onSubmit={event=>event.preventDefault()} aria-label="Ações administrativas">
+          <p>Armazenamento: {storageLabel(detail.organization.storageStatus)}</p>
+          {!auditEnabled && <small>Versão de edição: {detail.organization.version}.</small>}
+          {!auditEnabled && shown.readinessEnabled && <>
+            {shown.readinessError
+              ? <button type="button" onClick={readiness.refresh}>Consultar liberação para exclusão</button>
+              : shown.preview && !shown.preview.eligible && <>
+                <p role="status">Organização pausada. A exclusão ainda está indisponível:</p>
+                <ul>{shown.preview.blockers.map((blocker,index)=><li key={`${blocker.code}:${index}`}>{readinessBlocker(blocker.code)}{blocker.count>1?` (${blocker.count})`:''}</li>)}</ul>
+                <button type="button" onClick={readiness.refresh}>Consultar liberação para exclusão</button>
+              </>}
+          </>}
+          <div className="aog-danger-zone">
+            <button type="button" disabled={busy||requiresDetailRefresh} onClick={()=>{if(window.confirm(`${detail.organization.active?'Pausar':'Reativar'} ${detail.organization.name}? Pausar preserva pessoas, arquivos e projetos. Reativar verifica o armazenamento.`))void submit({kind:detail.organization.active?'pause':'resume',items:[{id:detail.organization.id,version:detail.organization.version,reason:detail.organization.active?'Pausa confirmada no painel':'Reativação confirmada no painel'}]});}}>{detail.organization.active?'Pausar organização':'Reativar / verificar armazenamento'}</button>
+            {detail.organization.active&&!['READY','ACTIVE','CONFIGURED'].includes(detail.organization.storageStatus)&&<button type="button" disabled={busy||requiresDetailRefresh} onClick={()=>{if(window.confirm('Verificar o armazenamento desta organização?'))void submit({kind:'resume',items:[{id:detail.organization.id,version:detail.organization.version,reason:'Verificação de armazenamento confirmada'}]});}}>Verificar armazenamento</button>}
+            {auditEnabled&&workspace?.capabilities.permanentDelete===true&&<button type="button" disabled={busy||dialogLoading} onClick={()=>url({org_resolver:'1'},true)}>Resolver impedimentos ({shown.preview?.blockers.length||0})</button>}
+            {user?.role==='super_admin'&&workspace?.capabilities.permanentDelete===true&&<button type="button" className="aog-destructive" disabled={busy||requiresDetailRefresh||!readinessEnabled||readiness.checking||Boolean(readiness.error)||readiness.preview?.eligible!==true} onClick={()=>void prepareDeletion()}>Excluir permanentemente organização</button>}
+          </div>
+        </form>}
       </>}
       {id&&mode==='delete'&&(user?.role==='super_admin'&&workspace?.capabilities.permanentDelete===true?
         <OrganizationDeletionPanel key={id} organizationId={Number(id)} initialPreview={preparedPreview} cleanReports={auditEnabled} onAudit={value=>openAudit(value,undefined,true)} onResolverAction={handleBlockerAction} onCancel={close} onBusy={setBusy} onLoading={onDeletionLoading} onError={setPanelError} onDenied={invalidate} onComplete={()=>void completeDeletion()}/>

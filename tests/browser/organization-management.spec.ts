@@ -1,3 +1,4 @@
+import {openOrganizationSection} from './organization-workspace-navigation';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import { organizationDraftCases } from './organization-draft-cases';
 
@@ -204,6 +205,7 @@ async function deletionSetup(page:Page, options:{eligible?:boolean;enabled?:bool
   await page.reload();
   if(options.role&&options.role!=='super_admin')return {...state,mutations,managementReads,deletedDetailReads:()=>deletedDetailReads,completeDeletion:undefined};
   await page.getByRole('button',{name:'Organização Sintética Alfa',exact:true}).click();
+  await openOrganizationSection(page, 'Administração');
   return {...state,mutations,managementReads,deletedDetailReads:()=>deletedDetailReads,completeDeletion:()=>{if(deletion)deletion={...deletion,state:'completed'};}};
 }
 
@@ -303,7 +305,7 @@ test('duplo clique na confirmação produz uma única exclusão',async({page})=>
 for(const status of [401,403])test(`acesso ${status} ao abrir exclusão remove dados e impede confirmação`,async({page})=>{
   const state=await deletionSetup(page);
   await expect(page.getByRole('button',{name:'Excluir permanentemente organização',exact:true})).toBeEnabled();
-  await expect(page.getByRole('dialog').getByLabel('Nome',{exact:true})).toHaveValue('Organização Sintética Alfa');
+  await expect(page.getByRole('dialog').getByRole('heading',{name:'Organização Sintética Alfa',exact:true})).toBeVisible();
   await page.route('**/api/admin/organization-management/organizations/1/deletion-preview',route=>route.fulfill({status,json:{ok:false,error:{code:status===401?'UNAUTHORIZED':'MANAGEMENT_SUPER_ADMIN_REQUIRED',message:'Acesso negado'}}}));
   await page.getByRole('button',{name:'Excluir permanentemente organização',exact:true}).click();
   await expect(page.getByRole('link',{name:'Entrar novamente'})).toBeVisible();
@@ -330,7 +332,7 @@ test('entrar em exclusão não mantém controles de uma operação anterior',asy
   await page.route('**/api/admin/organization-management/operations/previous-pause',route=>route.fulfill({json:{ok:true,id:'previous-pause',kind:'pause',createdAt:'2026-01-01',done:false,items:[{index:0,label:'Pausa anterior',state:'pending',attempts:0,result:null,error:null,code:null,retryable:true}]}}));
   let recoverySteps=0;
   await page.route('**/api/admin/organization-management/operations/previous-pause/step',route=>{recoverySteps++;return route.fulfill({json:{ok:true,id:'previous-pause',kind:'pause',createdAt:'2026-01-01',done:true,items:[{index:0,label:'Pausa anterior',state:'succeeded',attempts:1,result:{id:1},error:null,code:null,retryable:false}]}});});
-  await page.goto('/admin?section=organizations&org_id=1&org_operation=previous-pause');
+  await page.goto('/admin?section=organizations&org_id=1&org_tab=admin&org_operation=previous-pause');
   await expect(page.getByRole('button',{name:'Continuar pendências',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Excluir permanentemente organização',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Continuar pendências',exact:true}).click();
@@ -542,6 +544,7 @@ test('falha de sessão após exclusão mantém sucesso e recupera continuidade n
 test('toast de exclusão sobrevive refresh lento e troca do contexto ativo da sessão',async({page},info)=>{
   const state=await deletionSetup(page,{automatic:true});
   await page.goto('/admin?section=organizations&org_q=QA%20Exclus%C3%A3o%20Autom%C3%A1tica%2020261117&org_id=1');
+  await openOrganizationSection(page, 'Administração');
   await page.getByRole('button',{name:'Excluir permanentemente organização',exact:true}).click();
   let release!:()=>void,entered!:()=>void;
   const pending=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
@@ -598,6 +601,8 @@ for(const outcome of ['succeeded','failed','partial','pending'] as const){
     await page.getByRole('button',{name:'Organização Sintética Alfa',exact:true}).click();
     await page.getByLabel('Nome',{exact:true}).fill('Rascunho de gestão');
     await page.getByLabel('Justificativa',{exact:true}).fill('Comentário preservado');
+    await openOrganizationSection(page, 'Administração');
+    const originForm = await page.getByRole('form', {name:'Ações administrativas'}).elementHandle();
     page.once('dialog',dialog=>dialog.accept());
     await page.getByRole('button',{name:'Pausar organização',exact:true}).click();
     await started;
@@ -606,8 +611,8 @@ for(const outcome of ['succeeded','failed','partial','pending'] as const){
     await expect(dialog.getByText('pause-synthetic',{exact:true})).toBeHidden();
     await expect(dialog.getByText('A execução avança',{exact:false})).toBeHidden();
     await expect(dialog.getByRole('button',{name:'Pausar organização',exact:true,includeHidden:true})).toBeVisible();
-    await expect(dialog.getByLabel('Nome',{exact:true})).toBeVisible();
-    await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho de gestão');
+    await expect(dialog.locator('form.aog-admin-controls')).toBeVisible();
+    expect(await originForm!.evaluate(node => node.isConnected)).toBe(true);
     await expect(dialog.locator('.aog-dialog-body')).toHaveAttribute('inert','');
     if(outcome==='succeeded'){
       await freezeClock(page);
@@ -621,13 +626,11 @@ for(const outcome of ['succeeded','failed','partial','pending'] as const){
       await expect(dialog.locator('.aog-dialog-loading-overlay')).toBeVisible();
       // The same form is still loading: only the toast has appeared, so focus must not move.
       await expect(dialog.getByRole('heading',{name:'Organização Sintética Alfa',exact:true})).toBeFocused();
-      await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho de gestão');
+      expect(await originForm!.evaluate(node => node.isConnected)).toBe(true);
       await page.screenshot({path:info.outputPath('success-toast-with-overlay.png'),fullPage:true});
       releaseDetail();
       await expect(dialog).toBeVisible();
       await expect(dialog.locator('.mm-universal-loader')).toHaveCount(0);
-      await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho de gestão');
-      await expect(dialog.getByLabel('Justificativa',{exact:true})).toHaveValue('Comentário preservado');
       await expect(page.getByRole('button',{name:'Reativar / verificar armazenamento',exact:true})).toBeVisible();
       await expect(page.getByText('Organização pausada',{exact:true})).toBeVisible();
       await page.screenshot({path:info.outputPath('pause-success.png'),fullPage:true});
@@ -638,11 +641,12 @@ for(const outcome of ['succeeded','failed','partial','pending'] as const){
       await expect(dialog.getByRole('button',{name:outcome==='pending'?'Continuar pendências':'Retomar próximo item recuperável',exact:true})).toBeVisible();
       await expectToastAboveDialog(page,page.locator('.aog-deletion-error-toast'));
       await expect(page.locator('.aog-deletion-error-toast')).toContainText(outcome==='failed'?'Falha sintética recuperável':'A conclusão ainda não foi confirmada');
-      await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho de gestão');
-      await expect(dialog.getByLabel('Justificativa',{exact:true})).toHaveValue('Comentário preservado');
       await page.getByRole('button',{name:'Fechar aviso de erro',exact:true}).click();
       await expect(dialog.getByRole('button',{name:outcome==='pending'?'Continuar pendências':'Retomar próximo item recuperável',exact:true})).toBeVisible();
     }
+    await openOrganizationSection(page, 'Dados gerais');
+    await expect(dialog.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho de gestão');
+    await expect(dialog.getByLabel('Justificativa',{exact:true})).toHaveValue('Comentário preservado');
   });
 }
 
@@ -671,6 +675,7 @@ async function pauseDrainSetup(page:Page,enabled=true){
     return route.fallback();
   });
   await page.reload();await page.getByRole('button',{name:org.name,exact:true}).click();
+  await openOrganizationSection(page, 'Administração');
   await page.clock.install();
   return {posts,reads:()=>previewReads,release:()=>{draining=false;},block:()=>{otherBlocker=true;},status:(value:number)=>{previewStatus=value;}};
 }
@@ -791,7 +796,7 @@ test('pausa sem capability de exclusão mantém conclusão sem consultar drenage
 test('voltar durante drenagem cancela leitura sem repetir pausa',async({page})=>{
   const state=await pauseDrainSetup(page);await confirmPause(page);
   await expect.poll(state.reads).toBeGreaterThan(0);
-  await page.goBack();await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.goBack();await page.goBack();await expect(page.getByRole('dialog')).toHaveCount(0);
   const reads=state.reads();await page.waitForTimeout(5500);expect(state.reads()).toBe(reads);
   expect(state.posts).toEqual(['/operations','/operations/pause-drain/step']);
 });
@@ -883,9 +888,11 @@ test('prévia lenta mantém editor e rascunho até a troca única para confirma�
   const trigger=page.getByRole('button',{name:'Excluir permanentemente organização',exact:true});
   await expect(trigger).toBeEnabled();
   const name=page.getByLabel('Nome',{exact:true}),description=page.getByLabel('Descrição',{exact:true});
+  await openOrganizationSection(page, 'Dados gerais');
   await name.fill('Rascunho local ainda não salvo');await description.fill('Texto preservado durante a preparação.');
+  await openOrganizationSection(page, 'Administração');
   await trigger.scrollIntoViewIfNeeded();
-  const dialog=page.getByRole('dialog'),origin=await dialogBounds(dialog),node=await name.elementHandle();
+  const dialog=page.getByRole('dialog'),origin=await dialogBounds(dialog),node=await trigger.elementHandle();
   let release!:()=>void,entered!:()=>void;
   const pending=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
   await page.route('**/api/admin/organization-management/organizations/1/deletion-preview',async route=>{
@@ -895,8 +902,8 @@ test('prévia lenta mantém editor e rascunho até a troca única para confirma�
   page.once('dialog',async confirmation=>{expect(confirmation.message()).toBe('Descartar as alterações não salvas?');await confirmation.accept();});
   await trigger.click();await started;
   await expect(dialog.locator('.mm-universal-loader')).toBeVisible();
-  await expect(name).toBeVisible();await expect(name).toHaveValue('Rascunho local ainda não salvo');
-  await expect(description).toHaveValue('Texto preservado durante a preparação.');
+  await expect(dialog.locator('form.aog-admin-controls')).toBeVisible();
+  await expect(dialog.locator('.aog-dialog-body')).toHaveAttribute('inert','');
   await expectSameBounds(dialog,origin);expect(await node!.evaluate(element=>element.isConnected)).toBe(true);
   await expect(page).not.toHaveURL(/org_mode=delete/);
   await expect(page.getByLabel('Digite EXCLUIR PERMANENTEMENTE')).toHaveCount(0);
@@ -913,18 +920,22 @@ test('falha na prévia mantém rascunho e erro utilizável no topo do modal aber
   page.on('dialog',async confirmation=>{confirmations.push(confirmation.message());expect(confirmation.message()).toBe('Descartar as alterações não salvas?');await confirmation.accept();});
   const trigger=page.getByRole('button',{name:'Excluir permanentemente organização',exact:true});
   await expect(trigger).toBeEnabled();
+  await openOrganizationSection(page, 'Dados gerais');
   const name=page.getByLabel('Nome',{exact:true});await name.fill('Rascunho preservado na falha');
+  await openOrganizationSection(page, 'Administração');
   await page.route('**/api/admin/organization-management/organizations/1/deletion-preview',route=>route.fulfill({status:503,json:{ok:false,error:{code:'UNAVAILABLE',message:'Indisponível'}}}));
   await trigger.click();
   const dialog=page.getByRole('dialog');
   await expectToastAboveDialog(page,page.locator('.aog-deletion-error-toast'));
   await expect(dialog).toBeVisible();await expect(dialog.locator('.mm-universal-loader')).toHaveCount(0);
+  await openOrganizationSection(page, 'Dados gerais');
   await expect(name).toHaveValue('Rascunho preservado na falha');
   await expect(page).not.toHaveURL(/org_mode=delete/);
   await page.getByRole('button',{name:'Fechar aviso de erro',exact:true}).click();
   await expect(page.locator('.aog-deletion-error-toast')).toHaveCount(0);
   await expect(name).toHaveValue('Rascunho preservado na falha');await expect(dialog).toBeVisible();
   await page.unroute('**/api/admin/organization-management/organizations/1/deletion-preview');
+  await openOrganizationSection(page, 'Administração');
   await trigger.click();await expect(page.getByLabel('Digite EXCLUIR PERMANENTEMENTE')).toBeVisible();
   expect(confirmations).toEqual(['Descartar as alterações não salvas?','Descartar as alterações não salvas?']);
   expect(state.mutations).toEqual([]);expect(state.errors).toEqual([]);
@@ -1021,10 +1032,12 @@ test('conflito de versão conserva rascunhos e consulta explícita não os apaga
     detailReads++;
     return route.fulfill({json:{ok:true,organization:{id:1,name:'Nome atualizado no servidor',slug:'qa-alfa',description:'Descrição atualizada no servidor',active:true,version:1,plan:'free',owner:null,projectCount:2,userCount:2,fileCount:1,storageStatus:'READY'},policy:{plan:'free',projects:5,storageMb:500,projectOverride:null,used:2,reserved:0,remaining:3,storageUsedMb:1,projectQuotaEnforced:true,informational:[]}}});
   });
+  await openOrganizationSection(page, 'Administração');
   await expect(page.getByRole('button',{name:'Consultar versão atual',exact:true})).toBeEnabled();expect(detailReads).toBe(0);
   page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Consultar versão atual',exact:true}).click();
   await expect(page.getByText('Versão de edição: 1.',{exact:false})).toBeVisible();
+  await openOrganizationSection(page, 'Dados gerais');
   await expect(name).toHaveValue('Meu rascunho local');await expect(reason).toHaveValue('Justificativa que deve continuar');
   await expect(page.getByLabel('Descrição',{exact:true})).toHaveValue('Descrição atualizada no servidor');
   expect(detailReads).toBe(1);expect(writes).toBe(1);await expect(page.getByRole('dialog')).toBeVisible();
@@ -1035,7 +1048,9 @@ for(const invalid of ['identity','contradiction','confirmation','version'] as co
     const state=await deletionSetup(page);
     const trigger=page.getByRole('button',{name:'Excluir permanentemente organização',exact:true});
     await expect(trigger).toBeEnabled();
+    await openOrganizationSection(page, 'Dados gerais');
     await page.getByLabel('Nome',{exact:true}).fill('Rascunho não descartado');
+    await openOrganizationSection(page, 'Administração');
     await page.route('**/api/admin/organization-management/organizations/1/deletion-preview',route=>route.fulfill({json:{ok:true,organizationId:invalid==='identity'?2:1,name:'Organização Sintética Alfa',version:invalid==='version'?-1:3,eligible:true,blockers:invalid==='contradiction'?[{code:'LINKED_DATA',count:1}]:[],confirmation:invalid==='confirmation'?'EXCLUIR':'EXCLUIR PERMANENTEMENTE'}}));
     page.once('dialog',async confirmation=>{
       expect(confirmation.message()).toBe('Descartar as alterações não salvas?');
@@ -1043,6 +1058,7 @@ for(const invalid of ['identity','contradiction','confirmation','version'] as co
     });
     await trigger.click();
     await expect(page.locator('.aog-deletion-error-toast')).toBeVisible();
+    await openOrganizationSection(page, 'Dados gerais');
     await expect(page.getByLabel('Nome',{exact:true})).toHaveValue('Rascunho não descartado');
     await expect(page.getByLabel('Digite EXCLUIR PERMANENTEMENTE')).toHaveCount(0);
     await expect(page).not.toHaveURL(/org_mode=delete/);
@@ -1102,4 +1118,36 @@ for(const width of [1280,390]){
       expect(state.writes).toEqual([]);expect(state.errors).toEqual([]);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  test(`AU-UX02 navegação, ajuda e validação do rodapé a ${width}px`, async ({page}, info) => {
+    await page.setViewportSize({width, height: 840});
+    const state = await setup(page);
+    await page.getByRole('button', {name: 'Organização Sintética Alfa', exact: true}).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', {name: 'Dados gerais'})).toBeVisible();
+    await expect(dialog.getByLabel('Justificativa', {exact: true})).toHaveCount(0);
+    await expect(dialog.getByRole('button', {name: 'Pausar organização'})).toHaveCount(0);
+    await page.screenshot({path: info.outputPath(`janela-organizacao-${width}.png`)});
+    const help = dialog.getByRole('button', {name: 'Ajuda de Dados gerais'});
+    await help.click();
+    await expect(dialog.getByRole('region', {name: 'Orientações de Dados gerais'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(help).toBeFocused();
+    await expect(help).toHaveAttribute('aria-expanded', 'false');
+    await dialog.getByRole('button', {name: 'Salvar dados'}).click();
+    await expect(dialog.getByLabel('Justificativa', {exact:true})).toBeFocused();
+    await dialog.getByLabel('Descrição', {exact: true}).fill('Descrição a preservar');
+    for (const section of ['Pessoas', 'Plano e limites', 'Documentos', 'Histórico', 'Administração']) {
+      await openOrganizationSection(page, section);
+      await expect(dialog.getByRole('heading', {name:section, exact:true})).toBeVisible();
+    }
+    await expect(page).toHaveURL(/org_tab=admin/);
+    await expect(dialog.getByRole('button', {name: 'Pausar organização', exact: true})).toBeVisible();
+    await openOrganizationSection(page, 'Dados gerais');
+    await expect(dialog.getByLabel('Descrição', {exact: true})).toHaveValue('Descrição a preservar');
+    expect(state.writes).toEqual([]);
+    expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  });
 }

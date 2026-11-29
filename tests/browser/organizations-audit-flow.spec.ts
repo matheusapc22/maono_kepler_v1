@@ -1,3 +1,4 @@
+import {openOrganizationSection} from './organization-workspace-navigation';
 import { expect, test, type Page } from '@playwright/test';
 import { organizationDraftCases } from './organization-draft-cases';
 
@@ -75,12 +76,14 @@ test('technical blocker report is absent from all tabs and appears only in reque
   await setup(page, { blockers: ['UNRESOLVED_OPERATION', 'LINKED_DATA'] });
   await page.getByRole('button', { name: 'Organização sintética', exact: true }).click();
   const form = page.getByRole('dialog', { name: 'Organização sintética', exact: true });
+  await openOrganizationSection(page, 'Administração');
   await expect(form.getByRole('button', { name: 'Resolver impedimentos (2)' })).toBeEnabled();
   await expect(form).not.toContainText(/UNRESOLVED_OPERATION|Há uma operação pendente|Referência:|Versão de edição/);
   for (const tab of ['Pessoas', 'Plano e limites', 'Documentos', 'Histórico']) {
     await form.getByRole('button', { name: tab, exact: true }).click();
     await expect(form).not.toContainText(/INTERNAL_OPERATION|Operação [a-z0-9-]+|Registro #|UNRESOLVED_OPERATION/);
   }
+  await openOrganizationSection(page, 'Administração');
   await form.getByRole('button', { name: 'Resolver impedimentos (2)' }).click();
   const resolver = page.getByRole('dialog', { name: 'Resolver impedimentos', exact: true });
   await expect(resolver).toContainText('Uma operação anterior precisa ter seu resultado consultado.');
@@ -121,6 +124,7 @@ test('legacy operation consultation creates an observation before opening Audit,
   const state = await setup(page, { fail: true });
   await page.getByRole('button', { name: 'Organização sintética', exact: true }).click();
   let dialog = page.getByRole('dialog', { name: 'Organização sintética', exact: true });
+  await dialog.getByRole('button', {name:'Salvar dados', exact:true}).click();
   await dialog.getByLabel('Justificativa', { exact: true }).fill('Consulta autorizada para teste');
   await dialog.getByRole('button', { name: 'Salvar dados', exact: true }).click();
   page.once('dialog', async confirmation => {
@@ -138,6 +142,7 @@ test('legacy operation consultation creates an observation before opening Audit,
 test('resolver pauses active organization and preserves requested panel until user leaves it', async ({ page }) => {
   const state = await setup(page, { active: true });
   await page.getByRole('button', { name: 'Organização sintética', exact: true }).click();
+  await openOrganizationSection(page, 'Administração');
   await page.getByRole('button', { name: 'Resolver impedimentos (1)' }).click();
   const resolver = page.getByRole('dialog', { name: 'Resolver impedimentos', exact: true });
   page.once('dialog', confirm => confirm.accept());
@@ -181,6 +186,7 @@ test('backend capability OFF preserves legacy recovery instead of hiding it behi
   await setup(page, { audit: false, fail: true });
   await page.getByRole('button', { name: 'Organização sintética', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Organização sintética', exact: true });
+  await dialog.getByRole('button', {name:'Salvar dados', exact:true}).click();
   await dialog.getByLabel('Justificativa', { exact: true }).fill('Fluxo de compatibilidade');
   await dialog.getByRole('button', { name: 'Salvar dados', exact: true }).click();
   await expect(dialog.locator('.aog-operation-items')).toBeVisible();
