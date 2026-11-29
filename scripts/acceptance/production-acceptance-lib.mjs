@@ -19,6 +19,9 @@ export const ORGANIZATION_READINESS_SUITE = "organization-management-readiness";
 export const ORGANIZATION_OBSERVED_FLAGS = Object.freeze([
   "ORGANIZATION_MANAGEMENT_V1", "VITE_ORGANIZATION_MANAGEMENT_V1", "PROJECT_QUOTA_RESERVATION_V1",
 ]);
+export const B2_PREFLIGHT_SUITE = "organization-b2-preflight";
+export const B2_OBSERVED_FLAGS = Object.freeze([...ORGANIZATION_OBSERVED_FLAGS,
+  "ADMIN_AUDIT_OPERATIONS_V1", "VITE_ADMIN_AUDIT_OPERATIONS_V1"]);
 const TERMINAL = new Set(["success", "failure", "canceled"]);
 const BACKEND_CODE = /^[A-Z0-9_]{1,120}$/;
 const CORRELATION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,99}$/;
@@ -166,20 +169,22 @@ export function validateManifest(manifest) {
 }
 
 // Observing these flags grants no permission to transition them. This capability
-// is limited to one registered, preflight-only suite, not arbitrary manifests.
+// is limited to the named, preflight-only suites with their exact allowlists.
 export function observationFlagNames(manifest) {
-  if (manifest.id !== ORGANIZATION_READINESS_SUITE &&
+  const observed = manifest.id === ORGANIZATION_READINESS_SUITE ? ORGANIZATION_OBSERVED_FLAGS :
+    manifest.id === B2_PREFLIGHT_SUITE ? B2_OBSERVED_FLAGS : null;
+  if (!observed &&
       !Object.hasOwn(manifest, "observedFlags") && !Object.hasOwn(manifest, "preflightOnly")) {
     return Object.keys(manifest.managedFlags);
   }
-  if (manifest.id !== ORGANIZATION_READINESS_SUITE || manifest.preflightOnly !== true ||
+  if (!observed || manifest.preflightOnly !== true ||
       manifest.mutationMode !== "read_only" || Object.keys(manifest.managedFlags).length !== 0 ||
       !Array.isArray(manifest.requiredProfiles) || manifest.requiredProfiles.length !== 0 ||
       manifest.requiresBrowser === true || !Array.isArray(manifest.observedFlags) ||
-      JSON.stringify(manifest.observedFlags) !== JSON.stringify(ORGANIZATION_OBSERVED_FLAGS)) {
+      JSON.stringify(manifest.observedFlags) !== JSON.stringify(observed)) {
     fail("MANIFEST_INVALID", "Observação de flags de Organizações exige a suíte de preflight somente leitura registrada.");
   }
-  return [...ORGANIZATION_OBSERVED_FLAGS];
+  return [...observed];
 }
 
 function readFlag(entry) {
@@ -218,14 +223,18 @@ function deploymentSummary(deployment, flagNames) {
   };
 }
 
-async function apiJson(response, code) {
+async function apiJson(response, code, withPageInfo = false) {
   let envelope;
   try { envelope = await response.json(); } catch { fail(code, "Resposta Cloudflare inválida."); }
   if (!response.ok || envelope?.success !== true || envelope?.result == null) fail(code, `Cloudflare recusou a operação (HTTP ${response.status}).`);
+  if (withPageInfo) {
+    if (!Array.isArray(envelope.errors) || envelope.errors.length) fail(code, "Resposta paginada inconsistente.");
+    return {items:envelope.result, info:envelope.result_info};
+  }
   return envelope.result;
 }
 
-export async function cfRequest(token, path, { method = "GET", body = null, fetchImpl = fetch, budget = null } = {}) {
+export async function cfRequest(token, path, { method = "GET", body = null, fetchImpl = fetch, budget = null, withPageInfo = false } = {}) {
   if (!token) fail("CLOUDFLARE_TOKEN_MISSING", "Secret Cloudflare do acceptance ausente.");
   const url = new URL(path, CF_API_ORIGIN);
   if (url.origin !== CF_API_ORIGIN) fail("CLOUDFLARE_URL_INVALID", "Origem Cloudflare inválida.");
@@ -240,7 +249,7 @@ export async function cfRequest(token, path, { method = "GET", body = null, fetc
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const result = await apiJson(response, "CLOUDFLARE_API_FAILED");
+  const result = await apiJson(response, "CLOUDFLARE_API_FAILED", withPageInfo);
   budget?.assertActive();
   return result;
 }
@@ -249,13 +258,43 @@ function projectPath() {
   return `/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects/${CF_PROJECT_NAME}`;
 }
 
+async function readB2DeploymentQueue(token, deps) {
+  const seen = new Set(), deployments = [];
+  let total, pages;
+  for (let page = 1; ; page++) {
+    const path = `${projectPath()}/deployments?env=production&per_page=25&page=${page}`;
+    const {items,info} = await cfRequest(token,path,{...deps,withPageInfo:true});
+    if (!Array.isArray(items) || !info || info.page !== page || info.per_page !== 25 || info.count !== items.length ||
+        items.length>25 || !Number.isSafeInteger(info.total_count) || info.total_count<1 ||
+        !Number.isSafeInteger(info.total_pages) || info.total_pages<page || info.total_pages>200 ||
+        (page>1 && (info.total_pages!==pages || info.total_count!==total))) {
+      fail("B2_DEPLOYMENT_LIST","Metadados da paginação de deployments incompletos ou divergentes.");
+    }
+    total=info.total_count; pages=info.total_pages;
+    for (const item of items) {
+      if (!item?.id || seen.has(item.id) || item.environment!=="production" || !item.latest_stage?.status) {
+        fail("B2_DEPLOYMENT_LIST","Deployment inválido ou repetido entre páginas.");
+      }
+      seen.add(item.id);
+      deployments.push(item);
+    }
+    if (page===pages) break;
+  }
+  if (seen.size!==total) fail("B2_DEPLOYMENT_LIST","Quantidade de deployments diverge do total informado.");
+  return deployments;
+}
+
 export async function readProduction(token, manifest, deps = {}) {
   const names = observationFlagNames(manifest);
   const [project, deployments] = await Promise.all([
     cfRequest(token, projectPath(), deps),
-    cfRequest(token, `${projectPath()}/deployments?env=production&per_page=25`, deps),
+    manifest.id === B2_PREFLIGHT_SUITE ? readB2DeploymentQueue(token,deps) :
+      cfRequest(token, `${projectPath()}/deployments?env=production&per_page=25`, deps),
   ]);
   if (!Array.isArray(deployments)) fail("PRODUCTION_DEPLOYMENTS_INVALID", "Cloudflare não retornou a fila de Produção.");
+  if (manifest.id===B2_PREFLIGHT_SUITE && !deployments.some(d=>d.id===project?.canonical_deployment?.id)) {
+    fail("B2_DEPLOYMENT_LIST","Deployment canônico ausente da lista.");
+  }
   const production = project?.deployment_configs?.production;
   const productionDeployments = deployments.map((value) => deploymentSummary(value, names));
   const pendingProductionDeployments = productionDeployments.filter(

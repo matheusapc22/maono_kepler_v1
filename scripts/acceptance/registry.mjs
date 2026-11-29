@@ -5,9 +5,11 @@ import * as cc03 from "./suites/cc03-command-lifecycle.mjs";
 import * as cc03Recovery from "./suites/cc03-recover-ticket-5.mjs";
 import * as cc07 from "./suites/cc07-notifications.mjs";
 import * as organizationReadiness from "./suites/organization-management-readiness.mjs";
+import * as b2Preflight from "./suites/organization-b2-preflight.mjs";
 import { fail, validateManifest } from "./production-acceptance-lib.mjs";
 
 const suites = new Map([
+  [b2Preflight.manifest.id, b2Preflight],
   [organizationReadiness.manifest.id, organizationReadiness],
   [cc07.manifest.id, cc07],
   [cc03.manifest.id, cc03],

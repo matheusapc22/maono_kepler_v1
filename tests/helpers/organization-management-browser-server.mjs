@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {onRequest as management} from '../../functions/api/admin/organization-management/[[path]].js';
+import {onRequest as auditList} from '../../functions/api/admin/audit/index.js';
+import {onRequest as auditLink} from '../../functions/api/admin/audit/operations/[operationId].js';
+import {onRequest as auditDetail} from '../../functions/api/admin/audit/[eventId].js';
 import {onRequest as session} from '../../functions/api/session.js';
 
 // The persistence fixture replaces global fetch for its synthetic provider.
@@ -34,6 +37,12 @@ export async function organizationManagementBrowserServer(env, assetOrigin) {
         const request=new Request(url,{method:incoming.method,headers,...(body?{body}:{})});
         if(url.pathname==='/api/session'||url.pathname.startsWith('/api/admin/organization-management/')){
           response=await (url.pathname==='/api/session'?session:management)({env,request});
+        }else if(incoming.method==='GET' && url.pathname==='/api/admin/audit'){
+          response=await auditList({env,request});
+        }else if(incoming.method==='GET' && url.pathname.startsWith('/api/admin/audit/operations/')){
+          response=await auditLink({env,request,params:{operationId:url.pathname.split('/').pop()}});
+        }else if(incoming.method==='GET' && /^\/api\/admin\/audit\/(frame|legacy)(:|%3A)\d+$/i.test(url.pathname)){
+          response=await auditDetail({env,request,params:{eventId:decodeURIComponent(url.pathname.split('/').pop())}});
         }else if(incoming.method==='GET'){
           response=Response.json({ok:true,enabled:false,notifications:[],unreadCount:0});
         }else{

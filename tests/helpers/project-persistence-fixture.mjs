@@ -29,7 +29,7 @@ export function waitForPause(entered, running) {
 // Production SQL, repositories, lifecycle and DropboxClient are not mocked.
 // Only the external HTTP provider is simulated. No runtime fetch is reachable.
 export function persistenceFixture(t, hooks = {}) {
-  const db = new DatabaseSync(":memory:");
+  const db = hooks.database ?? new DatabaseSync(":memory:");
   db.exec(hooks.schemaSql ?? readFileSync(new URL("../../schema.sql", import.meta.url), "utf8"));
   if (!db.prepare("SELECT name FROM sqlite_master WHERE name='project_save_operation_schema'").get()) {
     db.exec(readFileSync(new URL("../../migrations/0039_project_save_operations.sql", import.meta.url), "utf8"));
@@ -50,7 +50,7 @@ export function persistenceFixture(t, hooks = {}) {
     db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,?)")
       .run(createHash("sha256").update(`offline-session-${userId}`).digest("hex"), userId, organizationId, "2099-01-01T00:00:00.000Z");
   }
-  t.after(() => db.close());
+  if (!hooks.database) t.after(() => db.close());
   let queue = Promise.resolve();
   const serialize = task => { const pending = queue.then(task); queue = pending.catch(() => {}); return pending; };
   const sqlCalls = [];

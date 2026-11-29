@@ -1,3 +1,4 @@
+import {readApprovedB2Scope} from './organization-b2-scope.mjs';
 import { parseManualBundle, createManualAdministration, manualFunctionalCases, validateBeforeEvidence } from "./manual-evidence.mjs";
 import { createExecutionBudget } from "./execution-budget.mjs";
 import { validateCc03Window } from './cc03-window.mjs';
@@ -10,7 +11,7 @@ import {
   buildProfiles,
   fail,
   initialReport,
-  ORGANIZATION_READINESS_SUITE,
+  ORGANIZATION_READINESS_SUITE, B2_PREFLIGHT_SUITE,
   parseArgs,
   parseCredentials,
   readProduction,
@@ -61,7 +62,7 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
     mode: options.mode,
     suite: manifest.id,
     suiteVersion: manifest.version,
-    organizationId: options.organizationId,
+    organizationId: manifest.id === B2_PREFLIGHT_SUITE ? null : options.organizationId,
     projectSlug: options.projectSlug,
     expectedCommit: options.expectedCommit,
   });
@@ -74,12 +75,17 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
     if (manifest.preflightOnly && options.mode !== "preflight") {
       fail("SUITE_PREFLIGHT_ONLY", "Esta suíte apenas observa readiness; run e closure exigem outro contrato registrado.");
     }
+    if (manifest.id === B2_PREFLIGHT_SUITE) {
+      const organizations = (runtime.readScope ?? readApprovedB2Scope)(env.MAONO_ACCEPTANCE_B2_SCOPE);
+      if (options.organizationId !== organizations[0][0]) fail("B2_TARGET", "Alvo fora do escopo protegido.");
+    }
     budget.enter("preflight");
     if (options.mode === "run" && manifest.requiresApprovedIdentities && !options.qaUserIds) {
       fail("QA_IDENTITIES_REQUIRED", "Defina os IDs QA dedicados aprovados antes de executar a janela.");
     }
     if (options.qaUserIds) report.approvedQaUserIds = options.qaUserIds;
-    const token = String(env.MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN || "");
+    const token = String((manifest.id === B2_PREFLIGHT_SUITE
+      ? env.MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN : env.MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN) || "");
     initialProject = await readProduction(token, manifest, deps);
     report.preflight = publicProject(initialProject);
 
@@ -100,13 +106,17 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
       // Identify a fresh, read-only Organization preflight without granting any
       // functional capability. Older/local reports with no valid runner context
       // remain unbound; never infer a workflow identity from caller arguments.
-      if (manifest.id === ORGANIZATION_READINESS_SUITE) {
+      if (manifest.id === ORGANIZATION_READINESS_SUITE || manifest.id === B2_PREFLIGHT_SUITE) {
         const runId = env.GITHUB_RUN_ID;
         const attempt = env.GITHUB_RUN_ATTEMPT;
         if (typeof runId === "string" && /^[1-9][0-9]{0,19}$/.exec(runId)?.[0] === runId &&
             typeof attempt === "string" && /^[1-9][0-9]{0,5}$/.exec(attempt)?.[0] === attempt) {
           report.workflowRunId = runId;
           report.workflowRunAttempt = Number(attempt);
+        } else if (manifest.id === B2_PREFLIGHT_SUITE) {
+          report.ok = false;
+          report.complete = false;
+          fail("B2_RUN_IDENTITY", "Execução e tentativa do preflight B2 ausentes ou inválidas.");
         }
       }
       return 0;
