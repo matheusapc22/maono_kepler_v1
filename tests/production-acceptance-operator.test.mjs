@@ -47,6 +47,11 @@ test("dispatch requires repository owner, main ref and explicit mode confirmatio
   assert.match(workflow, /RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE/);
 });
 
+test("PR checks use their own concurrency group and protected dispatches keep the shared production group", () => {
+  const concurrency = workflow.split("\nconcurrency:\n")[1].split("\n\n")[0].trim();
+  assert.equal(concurrency, "group: maono-production-acceptance${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}\n  cancel-in-progress: false");
+});
+
 test("protected tokens are selected by fixed name inside the operator step only", () => {
   const start = workflow.indexOf("      - name: Execute protected Production acceptance operation");
   const end = workflow.indexOf("      - name: Summarize sanitized acceptance result", start);
@@ -61,7 +66,25 @@ test("protected tokens are selected by fixed name inside the operator step only"
   assert.equal(execution.split(readToken).length - 1, 1);
   assert.equal(execution.split(generalToken).length - 1, 2);
   assert.equal(execution.split("MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON:").length - 1, 1);
-  assert.doesNotMatch(rest, /MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
+  // B2 has two additional credential-bearing steps. Keep the complete
+  // fixed-name allowlist for each, and reject credentials everywhere else.
+  const stripStep = (text, name, expected) => {
+    const marker = "      - name: " + name + "\n";
+    const index = text.indexOf(marker);
+    const next = text.indexOf("\n      - ", index + marker.length);
+    assert.ok(index >= 0 && next > index);
+    const step = text.slice(index, next);
+    const variables = [...step.matchAll(/^          ([A-Z0-9_]+): (.+)$/gm)].map(m => [m[1],m[2]]);
+    assert.deepEqual(variables, expected);
+    return text.slice(0,index) + text.slice(next);
+  };
+  const pages = [readToken, "${{ secrets." + readToken + " }}"];
+  const d1 = "MAONO_ACCEPTANCE_B2_D1_READ_TOKEN";
+  const privateScope = ["MAONO_ACCEPTANCE_B2_SCOPE", "${{ secrets.MAONO_ACCEPTANCE_B2_SCOPE }}"];
+  const afterIssue = stripStep(rest, "Issue B2 Pages preflight", [privateScope, pages]);
+  const remaining = stripStep(afterIssue, "Collect scoped B2 source evidence",
+    [["B2_ACTIONS_READ_TOKEN", "${{ github.token }}"], privateScope, pages, [d1, "${{ secrets." + d1 + " }}"]]);
+  assert.doesNotMatch(remaining, /secrets[.\[]|github\.token|MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
 });
 
 test("official actions in protected workflow are immutable-SHA pinned and package cache is disabled", () => {

@@ -25,7 +25,7 @@ on:
         required: true
         type: string
       organization_id:
-        description: "Dedicated QA organization id"
+        description: "Dedicated QA organization id, or private for B2"
         required: true
         type: string
       expected_product_sha:
@@ -52,6 +52,10 @@ on:
         required: false
         default: ""
         type: string
+      b2_context:
+        description: "B2 only. Reviewed phase, deployment ID, actor, session digest, case and challenge; collection adds source run, attempt and artifact ID."
+        required: false
+        type: string
       confirmation:
         description: "preflight=PREPARE_PRODUCTION_ACCEPTANCE | run=RUN_PRODUCTION_ACCEPTANCE | closure=RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE"
         required: true
@@ -61,11 +65,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: maono-production-acceptance
+  group: maono-production-acceptance${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
   cancel-in-progress: false
 
 env:
   PRODUCT_BRANCH: mano_kepler_v1
+  B2_OPERATOR_SHA: 91bd4dfd6180102625cc7497670e98364997ee5a
 
 jobs:
   contracts:
@@ -88,6 +93,25 @@ jobs:
           node --check .github/scripts/acceptance-browser/smoke.mjs
       - name: Validate acceptance operator contracts
         run: node --test tests/production-acceptance-operator*.test.mjs
+
+  b2-contracts:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.B2_OPERATOR_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test the pinned operator without protected credentials
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$B2_OPERATOR_SHA"
+          node --test tests/organization-b2-preflight.test.mjs tests/organization-b2-protected.test.mjs
 
   browser-setup-smoke:
     if: github.event_name == 'pull_request'
@@ -115,6 +139,7 @@ jobs:
     timeout-minutes: 8
     outputs:
       release_sha: ${{ steps.pin.outputs.sha }}
+      b2_phase: ${{ steps.b2.outputs.phase }}
       browser_required: ${{ steps.suite.outputs.browser_required }}
     steps:
       - name: Validate owner, default ref and explicit confirmation
@@ -132,7 +157,11 @@ jobs:
           set -euo pipefail
           test "$ACTOR" = "$OWNER"
           test "$DISPATCH_REF" = "main"
-          [[ "$ORG_ID" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$SUITE" == "organization-b2-preflight" ]]; then
+            test "$ORG_ID" = "private"
+          else
+            [[ "$ORG_ID" =~ ^[1-9][0-9]*$ ]]
+          fi
           if [[ "$SUITE" = "organization-management-readiness" ]]; then
             test "$MODE" = "preflight"
           fi
@@ -170,10 +199,42 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 22
+          node-version: ${{ inputs.suite == 'organization-b2-preflight' && '24' || '22' }}
           package-manager-cache: false
 
+      - name: Checkout reviewed B2 operator before approval
+        if: inputs.suite == 'organization-b2-preflight'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.B2_OPERATOR_SHA }}
+          path: b2-operator
+          persist-credentials: false
+
+      - name: Validate B2 dispatch without production secrets
+        id: b2
+        if: inputs.suite == 'organization-b2-preflight'
+        shell: pwsh
+        env:
+          B2_CONTEXT: ${{ inputs.b2_context }}
+          SUITE: ${{ inputs.suite }}
+          MODE: ${{ inputs.mode }}
+          ORG_ID: ${{ inputs.organization_id }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
+          VALIDATED_RELEASE_SHA: ${{ steps.pin.outputs.sha }}
+          PROJECT_SLUG: ${{ inputs.project_slug }}
+          QA_USER_IDS: ${{ inputs.qa_user_ids }}
+          CC03_WINDOW: ${{ inputs.cc03_window }}
+          CC07_PLAN: ${{ inputs.cc07_plan }}
+        run: |
+          $operatorHead = git -C b2-operator rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $operatorHead -cne $env:B2_OPERATOR_SHA) { throw 'B2 operator revision changed' }
+          $phase = node b2-operator/scripts/acceptance/organization-b2-protected.mjs validate
+          if ($LASTEXITCODE -ne 0 -or $phase -cnotin @('issue', 'collect')) { throw 'Invalid B2 dispatch' }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "phase=$phase" -Encoding utf8
+
       - name: Validate suite registration and contracts without production secrets
+        if: inputs.suite != 'organization-b2-preflight'
         id: suite
         shell: bash
         env:
@@ -203,7 +264,7 @@ jobs:
           node --test tests/production-acceptance-operator*.test.mjs
 
   protected:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'organization-b2-preflight'
     needs: validate
     runs-on: ubuntu-24.04
     # Bounded steps: setup11 + operator192 + summary/artifacts3 =206 minutes.
@@ -318,4 +379,89 @@ jobs:
           name: production-acceptance-${{ inputs.mode }}-${{ inputs.suite }}-${{ github.run_id }}
           path: .tmp/production-acceptance/report*.json
           if-no-files-found: ignore
+          retention-days: 14
+
+  b2-protected:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'organization-b2-preflight'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production-acceptance
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SUITE: ${{ inputs.suite }}
+      MODE: ${{ inputs.mode }}
+      ORG_ID: ${{ inputs.organization_id }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      B2_CONTEXT: ${{ inputs.b2_context }}
+      EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
+      VALIDATED_RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+      PROJECT_SLUG: ${{ inputs.project_slug }}
+      QA_USER_IDS: ${{ inputs.qa_user_ids }}
+      CC03_WINDOW: ${{ inputs.cc03_window }}
+      CC07_PLAN: ${{ inputs.cc07_plan }}
+    steps:
+      - name: Read current main workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Read current product revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.PRODUCT_BRANCH }}
+          path: product-check
+          persist-credentials: false
+      - name: Checkout immutable B2 operator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.B2_OPERATOR_SHA }}
+          path: b2-operator
+          persist-credentials: false
+      - name: Verify workflow, product and operator revisions after approval
+        shell: pwsh
+        run: |
+          foreach ($pin in @(
+            @{ dir = '.'; sha = $env:GITHUB_WORKFLOW_SHA },
+            @{ dir = 'product-check'; sha = $env:VALIDATED_RELEASE_SHA },
+            @{ dir = 'b2-operator'; sha = $env:B2_OPERATOR_SHA }
+          )) {
+            $revision = git -C $pin.dir rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $revision -cne $pin.sha) { throw "Revision changed in $($pin.dir)" }
+          }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Issue B2 Pages preflight
+        if: needs.validate.outputs.b2_phase == 'issue'
+        env:
+          MAONO_ACCEPTANCE_B2_SCOPE: ${{ secrets.MAONO_ACCEPTANCE_B2_SCOPE }}
+          MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN }}
+        run: node b2-operator/scripts/acceptance/organization-b2-protected.mjs issue "${RUNNER_TEMP}/report.json"
+      - name: Retain B2 preflight
+        if: success() && needs.validate.outputs.b2_phase == 'issue'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: production-acceptance-preflight-organization-b2-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Collect scoped B2 source evidence
+        if: needs.validate.outputs.b2_phase == 'collect'
+        env:
+          B2_ACTIONS_READ_TOKEN: ${{ github.token }}
+          MAONO_ACCEPTANCE_B2_SCOPE: ${{ secrets.MAONO_ACCEPTANCE_B2_SCOPE }}
+          MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN }}
+          MAONO_ACCEPTANCE_B2_D1_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_B2_D1_READ_TOKEN }}
+        run: node b2-operator/scripts/acceptance/organization-b2-protected.mjs collect "${RUNNER_TEMP}/receipt.json"
+      - name: Retain B2 source receipt
+        if: success() && needs.validate.outputs.b2_phase == 'collect'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: organization-b2-source-read-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
           retention-days: 14
