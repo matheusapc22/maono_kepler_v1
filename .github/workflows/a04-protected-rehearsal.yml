@@ -1,0 +1,79 @@
+name: A-04 protected acceptance rehearsal
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/a04-protected-rehearsal.yml'
+      - 'tests/a04-protected-acceptance.test.mjs'
+      - 'scripts/acceptance/suites/a04-conversations-attachments.mjs'
+      - 'scripts/acceptance/registry.mjs'
+      - 'tests/ticket-conversation-rollout.test.mjs'
+      - 'tests/helpers/a04-isolated-acceptance.mjs'
+      - 'tests/helpers/ticket-command-db.mjs'
+      - 'tests/helpers/ticket-upload-provider.mjs'
+      - 'functions/api/auth/**'
+      - 'functions/api/session/active-organization.js'
+      - 'functions/api/organizations/**/tickets*.js'
+      - 'functions/api/organizations/**/tickets/**'
+      - 'functions/_lib/**'
+      - 'migrations/**'
+      - 'schema.sql'
+      - 'docs/central-chamados/A04-rollout.md'
+  workflow_dispatch:
+    inputs:
+      product_sha:
+        description: SHA completo revisado da branch de produto para o ensaio descartável
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  protected-approval:
+    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.repository == 'matheusapc22/maono_kepler_v1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production-acceptance
+    timeout-minutes: 5
+    steps:
+      - name: Acknowledge disposable rehearsal of the product branch
+        run: echo 'Approved to rehearse with SQLite and simulated Dropbox only.'
+
+  isolated-a04:
+    needs: protected-approval
+    if: always() && !cancelled() && (github.event_name == 'pull_request' || needs.protected-approval.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || 'mano_kepler_v1' }}
+          persist-credentials: false
+      - name: Require the approved product SHA on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          APPROVED_SHA: ${{ inputs.product_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Exercise the application against disposable services
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > "$RUNNER_TEMP/a04-source.txt"
+          node scripts/acceptance/suites/a04-conversations-attachments.mjs | tee "$RUNNER_TEMP/a04-rehearsal.tap"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: a04-disposable-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/a04-source.txt
+            ${{ runner.temp }}/a04-rehearsal.tap
+          retention-days: 7
+          if-no-files-found: error

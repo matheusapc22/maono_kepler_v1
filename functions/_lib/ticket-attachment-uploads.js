@@ -689,7 +689,9 @@ export async function cancelTicketAttachmentUpload(env, context, uploadId, reaso
 
 export async function cancelTicketAttachmentUploadByAttachment(env, context, attachmentId) {
   const row = await loadSessionByAttachment(env, context.organizationId, context.ticketId, attachmentId);
-  if (!row) return false;
+  // The route already checked attachment visibility. A published object must
+  // pass its ordinary deletion permission check, even after its draft was sent.
+  if (!row || (row.state === "COMPLETED" && row.attachment_status === "ACTIVE")) return false;
   await cancelTicketAttachmentUpload(env, context, row.id);
   return true;
 }
