@@ -162,9 +162,17 @@ test("A04 | file, aggregate and count boundaries; cancelled reservations release
   await closeTicket(f, staff, ids);
 });
 
-test("A04 | control outside cohort completes, downloads and removes a legacy upload", async t => {
+async function verifyLegacyUpload(t, organizationId) {
   const f = await isolatedFixture(t);
-  const actor = await f.signIn("other@cc03.test", control);
+  if (organizationId === 19) {
+    f.db.sqlite.exec(`
+      INSERT INTO organizations (id,name,slug,dropbox_root_path,storage_status)
+        VALUES (19,'Synthetic QA control','a04-control-19','/projects/a04-control-19','READY');
+      INSERT INTO organization_users (organization_id,user_id,access_level) VALUES (19,4,'owner');
+    `);
+    await f.db.ready(19);
+  }
+  const actor = await f.signIn("other@cc03.test", organizationId);
   const ids = await ticket(f, actor);
   const view = await json(await f.call(detail, "GET", actor, ids), 200);
   assert.equal(view.conversation.enabled, false);
@@ -183,7 +191,10 @@ test("A04 | control outside cohort completes, downloads and removes a legacy upl
   assert.equal(f.store.objects.size, 0);
   assert.equal(f.store.commits, 1);
   await closeTicket(f, actor, ids);
-});
+}
+
+test("A04 | control outside cohort completes, downloads and removes a legacy upload", t => verifyLegacyUpload(t, control));
+test("A04 | synthetic #19 control completes the legacy attachment lifecycle", t => verifyLegacyUpload(t, 19));
 
 test("A04 | interrupted note cleanup cancels the partial upload and discards its draft", async t => {
   const f = await isolatedFixture(t);

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/a04-protected-rehearsal.yml'
       - 'tests/a04-protected-acceptance.test.mjs'
+      - 'tests/a04-flag-window.test.mjs'
+      - 'scripts/acceptance/a04-flag-window.mjs'
       - 'scripts/acceptance/suites/a04-conversations-attachments.mjs'
       - 'scripts/acceptance/registry.mjs'
       - 'tests/ticket-conversation-rollout.test.mjs'

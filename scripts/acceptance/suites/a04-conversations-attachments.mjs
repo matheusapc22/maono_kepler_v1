@@ -23,7 +23,7 @@ export const manifest = Object.freeze({
 // Fixed input and transport. The rehearsal never reads deployment configuration or QA credentials.
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv.length !== 2) throw new Error("This rehearsal accepts no arguments.");
-  const tests = ["a04-protected-acceptance.test.mjs", "ticket-conversation-rollout.test.mjs"];
+  const tests = ["a04-protected-acceptance.test.mjs", "ticket-conversation-rollout.test.mjs", "a04-flag-window.test.mjs"];
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...tests.map(name =>
     fileURLToPath(new URL("../../../tests/" + name, import.meta.url)))], { stdio: "inherit" });
   if (result.error) throw result.error;

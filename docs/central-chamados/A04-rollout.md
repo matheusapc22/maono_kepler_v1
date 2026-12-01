@@ -19,7 +19,8 @@ O workflow `a04-protected-rehearsal.yml` testa o SHA da revisão e guarda o rela
 | Resposta e nota | Repetir o envio público com a mesma chave mantém uma resposta. A nota e seu arquivo aparecem para o operador. O solicitante recebe 404 no download do anexo da própria fixture, sem leitura no provedor. |
 | Retomada | Uma parte confirmada, saída e novo login, listagem da sessão, HEAD com offset positivo e ETag. A conclusão preserva os bytes e o hash. Repetição após a conclusão não duplica o objeto. |
 | Limites | 80 MiB por arquivo, 150 MiB no total e cinco reservas ativas por chamado. Acima dos limites a operação é recusada, o cancelamento libera capacidade. |
-| Controle sintético #2 | Fora da lista, conversa desabilitada. O arquivo percorre criação, envio legado, download e remoção. Nenhuma sessão retomável é criada. |
+| Controles sintéticos #2 e #19 | Fora da lista, conversa desabilitada. Em cada organização o arquivo percorre criação, envio legado, download e remoção. Nenhuma sessão retomável é criada. |
+| Configuração e reversão em memória | Apenas a #9 recebe as duas capacidades. O adaptador confere configuração e versão servida, exercita gravação parcial, perda de confirmação e fechamento após interrupção. A restauração distingue chave ausente, texto vazio e valor explícito. |
 | Limpeza | Cancelar reservas, remover arquivos autorizados, conferir ausência de bytes, rascunhos ativos e sessões abertas e fechar os chamados com histórico preservado. O SQLite é descartado inclusive em falha. |
 
 ## Antes de autorizar a janela real
@@ -27,9 +28,19 @@ O workflow `a04-protected-rehearsal.yml` testa o SHA da revisão e guarda o rela
 1. **Versão.** A base de produto da PR #309 é `b65708acc08ea9247b80ed095785c0ab8473af1b`. O ensaio identificou nessa versão um 404 ao remover o anexo enviado em uma nota. O alvo real deve conter também a correção desta revisão. Copiar o SHA completo aprovado e seu CI da planilha. Se o merge produzir um SHA diferente, conferir os arquivos integrados, os gates desse SHA e o deployment que o serve. Um Preview bem-sucedido comprova o build.
 2. **Coordenação.** Conciliar a janela de Pages, a publicação e a reversão com Admin #306 e Roadmap. Registrar responsável, início e fim em Brasília, ID/SHA do Pages ativo, valores anteriores das três variáveis (inclusive ausência) e deployment disponível para retorno. Confirmar a publicação canônica no projeto `maono-kepler-v1`, ambiente Production e binding D1 `maono_maps`; 0028 e 0029 constam aplicadas. A revisão utiliza as estruturas existentes.
 3. **Identidades.** Maõno Preview QA **#9** é o piloto. No PC Maõno, preservar os dois perfis do Chrome. O **Teste Viewer Cliente Alfa** cria o chamado com seu próprio login. O **Super Admin** deve selecionar explicitamente a #9 e confirmar o nome exibido antes de usar a seção Conversa. Registrar permissões efetivas, inclusive ausência de leitura de notas internas pelo solicitante. O Super Admin opera em sua sessão humana. Nunca transportar credenciais ou cookies para CI ou para a planilha.
-4. **Controle.** Designar uma segunda organização de QA com chamado, operador e permissão para criar e limpar um arquivo sintético. Registrar nome e ID autorizados antes da janela. O ID **#2 é exclusivo da base descartável**. O controle real deve ser distinto de #9, #10 e #6. As organizações #10 e #6 estão reservadas ao Admin.
+4. **Controle.** Matheus confirmou a **Maõno QA Roadmap #310 (#19)** em 01/12/2026. Conferir acesso, disponibilidade e armazenamento antes de solicitar a janela. Reservar um chamado e um arquivo sintéticos na Central para envio legado, download e remoção. Preservar o Roadmap #4 e sua tarefa. A #2 existe apenas no ensaio descartável. As organizações #10 e #6 estão reservadas ao Admin.
 5. **Storage.** O D1 informa `READY` e raiz `/projects/maono-preview-qa` na #9. Confirmar disponibilidade e escopo com o responsável pelo Dropbox. A prova de escrita exige localizar o objeto sintético final, confirmar tamanho/hash e unicidade, baixar o conteúdo pelo perfil permitido e comprovar a limpeza.
 6. **Operador protegido.** Antes de habilitar execução real, revisar com a #306 o suporte à lista por organização (valor textual), ao operador humano e às etapas de fechamento e restauração. O registro atual recusa execução real. O caminho de produção é o workflow compartilhado via `main`, com preflight, aprovação de janela, execução e encerramento protegidos. O ensaio individual não autoriza uma mudança em Pages.
+
+### Integração do adaptador da A-04
+
+O ensaio invoca `a04-flag-window.mjs` com um Pages em memória. A abertura lê as três variáveis no projeto e no deployment canônico, exige concordância e recusa um piloto anterior ativo. O adaptador grava a lista como texto `9` e só solicita publicação após reler o conjunto completo. O fechamento recupera o estado anterior da mesma janela e SHA, remove entradas originalmente ausentes e relê os dois lados. Uma terceira configuração ou um valor ilegível exige investigação.
+
+Para integrar ao executor compartilhado, a frente da Central e a do Admin precisam revisar estes pontos em conjunto:
+
+- Manter a exclusividade sobre o projeto Pages e validar SHA, deployment canônico, ausência de build em curso e revisão da leitura antes de cada escrita ou publicação. O transporte do ensaio implementa essa proteção por revisão em memória. Uma leitura seguida de escrita sem exclusividade deixa uma disputa entre as duas frentes.
+- Salvar o registro das três variáveis em armazenamento privado antes da primeira alteração. Associá-lo à janela, ao SHA e ao deployment de retorno. O fechamento deve conseguir recuperá-lo em outro processo mesmo após timeout. Reservar tempo para limpeza e restauração. Validar no ambiente de ensaios a remoção efetiva de uma variável e a recuperação do deployment autorizado.
+- Integrar a evidência dos dois perfis humanos e a comprovação da escrita e da remoção no Dropbox. Preservar o bloqueio de execução real até a revisão desse caminho e a autorização específica da janela. A produção não disponibiliza uma suíte real nesta revisão.
 
 ## Somente na janela real aprovada
 
