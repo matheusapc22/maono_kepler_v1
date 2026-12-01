@@ -1,8 +1,9 @@
-// Only the A-04 rehearsal supplies a transport. No credential or network access here.
+// Compare exact Pages values; provider I/O belongs to the protected operator.
 const cohort = "MAONO_TICKET_COLLABORATION_ORGANIZATION_IDS";
 const conversations = "MAONO_TICKET_CONVERSATIONS_ENABLED";
 const uploads = "MAONO_TICKET_RESUMABLE_UPLOADS_ENABLED";
 const names = [cohort, conversations, uploads];
+export const a04FlagNames = Object.freeze([...names]);
 const pilot = { [cohort]: "9", [conversations]: "true", [uploads]: "true" };
 
 function requireState(condition, code) {

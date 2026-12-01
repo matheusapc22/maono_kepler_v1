@@ -19,14 +19,15 @@ import { onRequest as transition } from "../functions/api/organizations/[id]/tic
 
 const pilot = 9, control = 2, MiB = 1024 * 1024;
 const viewer = "viewer@cc03.test", operator = "owner@cc03.test";
-test("A04 | protected catalogue describes the rehearsal and refuses live execution", () => {
+test("A04 | protected catalogue routes Pages separately from the disposable functional rehearsal", () => {
   const id = "a04-conversations-attachments";
   assert.equal(listSuites().filter(s => s.id === id).length, 1);
   const manifest = publicManifest(id);
-  assert.equal(manifest.executionStage, "disposable-only");
+  assert.equal(manifest.executionStage, "protected-pages");
   assert.equal(manifest.requiredOrganization.id, pilot);
   assert.deepEqual(manifest.managedFlags, {});
-  assert.throws(() => getSuite(id), { code: "A04_DISPOSABLE_ONLY" });
+  assert.equal(typeof getSuite(id).runProtected, "function");
+  assert.equal(manifest.pagesFlagNames.length, 3);
 });
 
 async function ticket(f, actor) {

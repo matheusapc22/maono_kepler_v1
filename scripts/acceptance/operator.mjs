@@ -55,6 +55,7 @@ async function main(argv = process.argv.slice(2), env = process.env, runtime = {
   if(options.suite==='cc07-notifications')return runCc07Operator(options,env,runtime);
   const suite = getSuite(options.suite);
   const manifest = suite.manifest;
+  if (suite.runProtected) return suite.runProtected(options, env, runtime, manifest);
   const budget = createExecutionBudget(manifest, { now: runtime.now || Date.now });
   const deps = { ...runtime, budget };
   const report = initialReport({
