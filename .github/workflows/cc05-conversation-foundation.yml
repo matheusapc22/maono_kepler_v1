@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'functions/_lib/ticket-conversation*.js'
+      - 'functions/_lib/ticket-collaboration-rollout.js'
       - 'functions/_lib/ticket-center.js'
       - 'functions/_lib/permissions.js'
       - 'functions/api/organizations/**/tickets*.js'

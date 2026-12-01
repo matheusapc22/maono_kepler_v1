@@ -1976,7 +1976,7 @@
     },
     "/api/organizations/{id}/tickets/{ticketId}/attachments": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/attachments.js",
-      "x-source-sha256": "1ae6e363dfa1e8d4c1b1cfd89d68ad2f70f5304f48ebea4a631e605bba95a84d",
+      "x-source-sha256": "a7069bf6ac87853b15b1050f8f7817fb025bffa462c11fc5d93bc2369f1412fe",
       "parameters": [
         {
           "name": "id",
@@ -2106,7 +2106,8 @@
           },
           "description": "JSON inicia reserva/sessão com metadados e contentHash; multipart é legado e é recusado quando resumível está ativo. Limites:5 arquivos,80MiB por arquivo,150MiB/chamado incluindo reservas."
         }
-      }
+      },
+      "description": "O POST inicia upload retomável quando a funcionalidade está habilitada para a organização da rota. Fora do piloto, novos anexos seguem o fluxo legado."
     },
     "/api/organizations/{id}/tickets/{ticketId}/attachments/{attachmentId}": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/attachments/[attachmentId].js",
@@ -2304,7 +2305,7 @@
     },
     "/api/organizations/{id}/tickets/{ticketId}/attachments/uploads": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/attachments/uploads.js",
-      "x-source-sha256": "758e8f105289d407cddf173f7308657be1cddfc0d06a7160ed93d5b4142abb28",
+      "x-source-sha256": "3f59aeedd34aae0104bb6d59cf49a141fd8727c90d8992171356496dc45ad0a0",
       "parameters": [
         {
           "name": "id",
@@ -2363,7 +2364,8 @@
             }
           }
         }
-      }
+      },
+      "description": "A disponibilidade das sessões retomáveis depende da flag e da inclusão da organização da rota no piloto. Fora do piloto, a listagem informa configured=false."
     },
     "/api/organizations/{id}/tickets/{ticketId}/attachments/uploads/{uploadId}": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/attachments/uploads/[uploadId].js",

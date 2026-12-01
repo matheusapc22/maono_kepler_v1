@@ -1,13 +1,14 @@
 import { getDb, getTableColumns, tableExists } from './organizations.js';
 import { requireTicketAccess } from './ticket-access.js';
 import { assertTicketCommandReady } from './ticket-commands.js';
+import { isTicketConversationsEnabled } from './ticket-collaboration-rollout.js';
 import { projectSla, validatePolicy, slaError } from './ticket-sla-clock.js';
 export const isTicketSlaEnabled = (env, org) => String(env.MAONO_TICKET_SLA_ENABLED).toLowerCase() === 'true' && String(env.MAONO_TICKET_SLA_ORGANIZATION_IDS || '').split(',').map(x => x.trim()).includes(String(org));
 export async function assertSlaReady(env, org) {
     if (!isTicketSlaEnabled(env, org))
         throw slaError('SLA indisponível nesta organização.', 503, 'TICKET_SLA_DISABLED');
     await assertTicketCommandReady(env, org);
-    if (String(env.MAONO_TICKET_SELECTIVE_ACCESS_ENABLED).toLowerCase() !== 'true' || String(env.MAONO_TICKET_CONVERSATIONS_ENABLED).toLowerCase() !== 'true')
+    if (String(env.MAONO_TICKET_SELECTIVE_ACCESS_ENABLED).toLowerCase() !== 'true' || !isTicketConversationsEnabled(env, org))
         throw slaError('SLA aguarda preparação do ambiente.', 503, 'TICKET_SLA_NOT_READY');
     for (const table of ['ticket_sla_policies', 'ticket_sla_assignments', 'ticket_sla_schema', 'ticket_messages'])
         if (!await tableExists(env, table))

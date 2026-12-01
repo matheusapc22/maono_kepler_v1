@@ -121,7 +121,7 @@ export async function onRequestPost({ env, request, params }) {
         const draft = await assertConversationDraftAttachmentWrite(
           env, conversationContext, payload.draftId,
         );
-        const resumable = await getTicketResumableUploadCapability(env);
+        const resumable = await getTicketResumableUploadCapability(env, organizationId);
         const result = resumable.configured
           ? await initiateResumableTicketAttachmentUpload(
               env, organizationId, ticketId, user, payload, { draft },
@@ -140,7 +140,7 @@ export async function onRequestPost({ env, request, params }) {
         error.code = "ATTACHMENT_UPLOAD_FORBIDDEN";
         throw error;
       }
-      const resumable = await getTicketResumableUploadCapability(env);
+      const resumable = await getTicketResumableUploadCapability(env, organizationId);
       const result = resumable.configured
         ? await initiateResumableTicketAttachmentUpload(
             env, organizationId, ticketId, user, payload,
@@ -151,7 +151,7 @@ export async function onRequestPost({ env, request, params }) {
       return jsonResponse({ ok: true, ...result }, { status: 201 });
     }
 
-    const resumable = await getTicketResumableUploadCapability(env);
+    const resumable = await getTicketResumableUploadCapability(env, organizationId);
     if (resumable.configured) {
       const error = new Error("Este ambiente exige o fluxo resumível para novos anexos.");
       error.status = resumable.schemaReady ? 409 : 503;

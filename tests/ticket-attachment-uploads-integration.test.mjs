@@ -86,10 +86,10 @@ async function fixture(t) {
 test("capability fails closed until flag and 0029 schema are both present", async (t) => {
   const db = await createTicketCommandDb(t, { marker: false });
   db.env.MAONO_TICKET_RESUMABLE_UPLOADS_ENABLED = "true";
-  assert.deepEqual(await getTicketResumableUploadCapability(db.env), { configured: true, schemaReady: false, enabled: false });
+  assert.deepEqual(await getTicketResumableUploadCapability(db.env, 1), { configured: true, schemaReady: false, enabled: false });
   db.sqlite.exec(source("../migrations/0028_ticket_conversations.sql"));
   db.sqlite.exec(source("../migrations/0029_ticket_attachment_upload_sessions.sql"));
-  assert.deepEqual(await getTicketResumableUploadCapability(db.env), { configured: true, schemaReady: true, enabled: true });
+  assert.deepEqual(await getTicketResumableUploadCapability(db.env, 1), { configured: true, schemaReady: true, enabled: true });
 });
 
 test("lost append response reconciles Dropbox correct_offset without duplicating bytes", async (t) => {

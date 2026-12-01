@@ -34,7 +34,7 @@ export async function onRequestGet({ env, request, params }) {
     await ensureTicketCenterSchema(env);
     await requireTicketAccess(env, organizationId, ticketId, user, "ticket.comment");
     const context = await resolveTicketConversationContext(env, organizationId, ticketId, user, { ticketView: true });
-    const capability = await getTicketResumableUploadCapability(env);
+    const capability = await getTicketResumableUploadCapability(env, organizationId);
     if (!capability.configured) {
       return jsonResponse(
         { ok: true, configured: false, schemaReady: false, sessions: [] },
