@@ -66,25 +66,7 @@ test("protected tokens are selected by fixed name inside the operator step only"
   assert.equal(execution.split(readToken).length - 1, 1);
   assert.equal(execution.split(generalToken).length - 1, 2);
   assert.equal(execution.split("MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON:").length - 1, 1);
-  // B2 has two additional credential-bearing steps. Keep the complete
-  // fixed-name allowlist for each, and reject credentials everywhere else.
-  const stripStep = (text, name, expected) => {
-    const marker = "      - name: " + name + "\n";
-    const index = text.indexOf(marker);
-    const next = text.indexOf("\n      - ", index + marker.length);
-    assert.ok(index >= 0 && next > index);
-    const step = text.slice(index, next);
-    const variables = [...step.matchAll(/^          ([A-Z0-9_]+): (.+)$/gm)].map(m => [m[1],m[2]]);
-    assert.deepEqual(variables, expected);
-    return text.slice(0,index) + text.slice(next);
-  };
-  const pages = [readToken, "${{ secrets." + readToken + " }}"];
-  const d1 = "MAONO_ACCEPTANCE_B2_D1_READ_TOKEN";
-  const privateScope = ["MAONO_ACCEPTANCE_B2_SCOPE", "${{ secrets.MAONO_ACCEPTANCE_B2_SCOPE }}"];
-  const afterIssue = stripStep(rest, "Issue B2 Pages preflight", [privateScope, pages]);
-  const remaining = stripStep(afterIssue, "Collect scoped B2 source evidence",
-    [["B2_ACTIONS_READ_TOKEN", "${{ github.token }}"], privateScope, pages, [d1, "${{ secrets." + d1 + " }}"]]);
-  assert.doesNotMatch(remaining, /secrets[.\[]|github\.token|MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
+  assert.doesNotMatch(rest, /secrets[.\[]|github\.token|MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
 });
 
 test("official actions in protected workflow are immutable-SHA pinned and package cache is disabled", () => {
@@ -210,4 +192,24 @@ test("workflow never carries D1 migration credentials or generic shell input", (
   assert.doesNotMatch(workflow, /^\s+CLOUDFLARE_API_TOKEN:/m);
   assert.doesNotMatch(workflow, /command:/);
   assert.doesNotMatch(workflow, /script:/);
+});
+
+test("B2 uses public Actions only for pinned synthetic PR contracts", () => {
+  const job = name => workflow.split(new RegExp("^  " + name + ":\\r?$", "m"))[1].split(/^  [\w-]+:/m, 1)[0];
+  const guard = "if: github.event_name == 'workflow_dispatch' && inputs.suite != 'organization-b2-preflight'";
+  for (const name of ["validate", "protected"]) assert.ok(job(name).includes(guard));
+  const validation = job("validate");
+  const pattern = validation.match(/\[\[ "\$SUITE" =~ (\S+) \]\]/)[1];
+  const isCanonical = new RegExp(pattern);
+  for (const alias of [" organization-b2-preflight", "organization-b2-preflight ", "organization-b2-preflight\t"]) {
+    assert.equal(isCanonical.test(alias), false);
+  }
+  assert.ok(isCanonical.test("cc04-selective-access"));
+  assert.ok(validation.indexOf('[[ "$SUITE" != "organization-b2-preflight" ]]') >= 0);
+  assert.doesNotMatch(workflow, /b2_context|b2-protected:|organization-b2-protected\.mjs|MAONO_ACCEPTANCE_B2_|B2_ACTIONS_READ_TOKEN|receipt\.json|runner\.temp \}\}\/report\.json/i);
+  const b2 = job("b2-contracts");
+  assert.match(b2, /if: github\.event_name == 'pull_request'/);
+  assert.match(b2, /tests\/organization-b2-protected\.test\.mjs/);
+  assert.match(b2, /ref: \$\{\{ env\.B2_OPERATOR_SHA \}\}/);
+  assert.doesNotMatch(b2, /secrets|environment:|upload-artifact|GITHUB_(?:OUTPUT|STEP_SUMMARY)/);
 });
