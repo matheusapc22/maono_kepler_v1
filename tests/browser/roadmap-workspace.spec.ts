@@ -224,12 +224,42 @@ test("empty roadmap collection and read-only access preserve permission controls
   await expect(shell(page).locator(".roadmap-pagination")).toHaveCount(0);
 });
 
+test("editing a task toggles its milestone and moves phase without resetting schedule or progress", async ({ page }) => {
+  const task = tasks[1];
+  const { requests } = await setup(page, { dataset: [task] });
+  const row = shell(page).locator(".roadmap-gantt-row").first();
+  const drawer = page.getByRole("dialog");
+  const milestone = drawer.getByRole("checkbox", { name: "Esta entrega é um marco" });
+  await row.click();
+  await drawer.getByRole("combobox", { name: "Fase", exact: true }).click();
+  await page.getByRole("listbox", { name: "Opções: Fase", exact: true })
+    .getByRole("option", { name: "Planejamento", exact: true }).click();
+  await milestone.check();
+  await drawer.getByRole("button", { name: "Salvar tarefa" }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(row.locator(".roadmap-milestone")).toBeVisible();
+  await row.click();
+  await expect(milestone).toBeChecked();
+  await expect(drawer.getByRole("combobox", { name: "Fase", exact: true })).toHaveValue("1");
+  await milestone.uncheck();
+  await drawer.getByRole("button", { name: "Salvar tarefa" }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(row.locator(".roadmap-task-bar")).toBeVisible();
+  const patches = requests.filter(item => item.method === "PATCH").map(item => item.body);
+  expect(patches).toHaveLength(2);
+  for (const [index, patch] of patches.entries()) {
+    expect(patch).toMatchObject({ phaseId: 1, isMilestone: index === 0, startDate: task.startDate,
+      endDate: task.endDate, progress: task.progress });
+  }
+});
+
 test("read-only task details keep management controls disabled", async ({ page }) => {
   await setup(page, { dataset: tasks.slice(0, 1), role: "viewer" });
   await expect(shell(page).getByRole("button", { name: "Nova tarefa", exact: true })).toHaveCount(0);
   await shell(page).locator(".roadmap-gantt-row").first().click();
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByLabel("Título", { exact: true })).toBeDisabled();
+  await expect(drawer.getByRole("checkbox", { name: "Esta entrega é um marco" })).toBeDisabled();
   await expect(drawer.getByRole("combobox", { name: "Status", exact: true })).toBeDisabled();
   await expect(drawer.getByRole("button", { name: "Salvar tarefa", exact: true })).toHaveCount(0);
   await expect(drawer.getByRole("button", { name: "Arquivar", exact: true })).toHaveCount(0);

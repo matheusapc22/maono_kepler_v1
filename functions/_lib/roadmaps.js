@@ -239,10 +239,20 @@ export async function createTask(env, organizationId, roadmapId, user, payload) 
 }
 
 export async function updateTask(env, organizationId, roadmapId, taskId, user, payload) {
-  const current = await db(env).prepare(`SELECT * FROM roadmap_tasks WHERE id = ? AND organization_id = ? AND roadmap_id = ? AND archived_at IS NULL`).bind(taskId, organizationId, roadmapId).first();
+  const database = db(env);
+  const current = await database.prepare(`SELECT * FROM roadmap_tasks WHERE id = ? AND organization_id = ? AND roadmap_id = ? AND archived_at IS NULL`).bind(taskId, organizationId, roadmapId).first();
   if (!current) throw apiError("Tarefa não encontrada.", 404, "TASK_NOT_FOUND");
-  if (Number(payload.version) !== Number(current.version)) throw apiError("A tarefa foi alterada por outra pessoa. Recarregue antes de salvar.", 409, "VERSION_CONFLICT", { currentVersion: current.version });
+  const conflictMessage = "A tarefa foi alterada por outra pessoa. Recarregue antes de salvar.";
+  if (Number(payload.version) !== Number(current.version)) throw apiError(conflictMessage, 409, "VERSION_CONFLICT", { currentVersion: current.version });
   const next = { ...current };
+  if (payload.phaseId !== undefined) {
+    next.phase_id = positiveId(payload.phaseId, "Fase");
+    if (next.phase_id !== current.phase_id) await assertPhase(env, organizationId, roadmapId, next.phase_id);
+  }
+  if (payload.isMilestone !== undefined) {
+    if (typeof payload.isMilestone !== "boolean") throw apiError("Marco inválido.", 400, "VALIDATION_ERROR");
+    next.is_milestone = payload.isMilestone ? 1 : 0;
+  }
   if (payload.title !== undefined) next.title = text(payload.title, "Título", 180, true);
   if (payload.description !== undefined) next.description = text(payload.description, "Descrição", 5000);
   if (payload.startDate !== undefined) next.start_date = dateOnly(payload.startDate, "Data inicial");
@@ -253,8 +263,20 @@ export async function updateTask(env, organizationId, roadmapId, taskId, user, p
   if (payload.progress !== undefined) next.progress = Math.max(0, Math.min(100, Number(payload.progress) || 0));
   if (payload.assigneeId !== undefined) { next.assignee_id = payload.assigneeId ? positiveId(payload.assigneeId, "Responsável") : null; await assertAssignee(env, organizationId, next.assignee_id); }
   next.duration_days = next.is_milestone ? 0 : Math.max(1, Math.round((Date.parse(`${next.end_date}T00:00:00Z`) - Date.parse(`${next.start_date}T00:00:00Z`)) / 86400000) + 1);
-  await db(env).prepare(`UPDATE roadmap_tasks SET title=?, description=?, start_date=?, end_date=?, duration_days=?, status=?, progress=?, priority=?, assignee_id=?, version=version+1, updated_at=? WHERE id=? AND version=?`).bind(next.title, next.description, next.start_date, next.end_date, next.duration_days, next.status, next.progress, next.priority, next.assignee_id, now(), taskId, current.version).run();
-  await event(env, organizationId, roadmapId, taskId, user.id, "roadmap.task.updated", { beforeVersion: current.version });
+  // Keep the event immediately after the guarded update: changes() belongs to that statement.
+  const [update] = await database.batch([
+    database.prepare(`UPDATE roadmap_tasks
+      SET title=?, description=?, start_date=?, end_date=?, duration_days=?, status=?, progress=?,
+          priority=?, assignee_id=?, phase_id=?, is_milestone=?, version=version+1, updated_at=?
+      WHERE id=? AND organization_id=? AND roadmap_id=? AND version=? AND archived_at IS NULL`)
+      .bind(next.title, next.description, next.start_date, next.end_date, next.duration_days, next.status,
+        next.progress, next.priority, next.assignee_id, next.phase_id, next.is_milestone, now(),
+        taskId, organizationId, roadmapId, current.version),
+    database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, task_id, actor_user_id, event_type, metadata)
+      SELECT ?, ?, ?, ?, 'roadmap.task.updated', ? WHERE changes() = 1`)
+      .bind(organizationId, roadmapId, taskId, user.id, JSON.stringify({ beforeVersion: current.version })),
+  ]);
+  if (update.meta.changes !== 1) throw apiError(conflictMessage, 409, "VERSION_CONFLICT");
   return (await getRoadmapBundle(env, organizationId, roadmapId)).tasks.find((task) => Number(task.id) === Number(taskId));
 }
 

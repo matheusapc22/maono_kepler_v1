@@ -94,7 +94,13 @@ function TaskDrawer({ open, task, bundle, canManage, canComment, organizationId,
     <label>Status<MaonoSelect value={form.status} disabled={!canManage} onChange={(e) => setForm({ ...form, status: e.target.value as RoadmapTaskStatus })}>{Object.entries(ROADMAP_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</MaonoSelect></label>
     <label>Prioridade<MaonoSelect value={form.priority} disabled={!canManage} onChange={(e) => setForm({ ...form, priority: e.target.value as TaskForm["priority"] })}>{Object.entries(ROADMAP_PRIORITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</MaonoSelect></label>
     <label className="wide">Progresso: {form.progress}%<input type="range" min="0" max="100" step="5" value={form.progress} disabled={!canManage} onChange={(e) => setForm({ ...form, progress: Number(e.target.value) })} /></label>
-    <label className="roadmap-check wide"><input type="checkbox" checked={form.isMilestone} disabled={!canManage || Boolean(task)} onChange={(e) => setForm({ ...form, isMilestone: e.target.checked, endDate: e.target.checked ? form.startDate : form.endDate, progress: e.target.checked && form.progress !== 100 ? 0 : form.progress })} /> Esta entrega é um marco</label>
+    <label className="roadmap-check wide"><input type="checkbox" checked={form.isMilestone} disabled={!canManage || busy}
+      onChange={(e) => {
+        const isMilestone = e.target.checked;
+        setForm({ ...form, isMilestone, ...(!task && isMilestone ? {
+          endDate: form.startDate, progress: form.progress === 100 ? 100 : 0,
+        } : {}) });
+      }} /> Esta entrega é um marco</label>
     {error ? <p className="mm-error-text wide">{error}</p> : null}
     {canManage ? <footer className="wide">{task ? <button type="button" className="danger" disabled={busy} onClick={() => { if (window.confirm("Arquivar esta tarefa?")) void deleteRoadmapTask(organizationId, bundle.roadmap.id, task.id).then(() => { onSaved(); onClose(); }).catch((value) => setError(errorText(value))); }}>Arquivar</button> : <span />}<button type="submit" className="mm-button" disabled={busy}>{busy ? "Salvando..." : "Salvar tarefa"}</button></footer> : null}
   </form>{task ? <section className="roadmap-comments"><h4>Comentários</h4>{comments.length ? comments.map((item) => <article key={item.id}><strong>{item.authorName || "Usuário"}</strong><time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time><p>{item.content}</p></article>) : <p>Nenhum comentário.</p>}{canComment ? <form onSubmit={sendComment}><textarea value={comment} maxLength={2000} placeholder="Adicione um comentário..." onChange={(e) => setComment(e.target.value)} /><button className="mm-button" disabled={busy || !comment.trim()}>Comentar</button></form> : null}</section> : null}</aside></div>;
