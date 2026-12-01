@@ -256,16 +256,26 @@ jobs:
         timeout-minutes: 192
         shell: bash
         env:
+          MAONO_PAGES_WINDOW_OWNER: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
+          MAONO_ACCEPTANCE_A04_WINDOW_JSON: ${{ inputs.suite == 'a04-conversations-attachments' && secrets.MAONO_ACCEPTANCE_A04_WINDOW_JSON || '' }}
           # Select the secret name first. A missing read token must never select the general token.
           MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN: >-
             ${{ secrets[(inputs.mode == 'preflight' && inputs.suite == 'organization-management-readiness')
                 && 'MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN' || 'MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN'] }}
-          MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON: ${{ inputs.mode == 'run' && inputs.suite != 'cc07-notifications' && secrets.MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON || '' }}
+          MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON: ${{ inputs.suite != 'a04-conversations-attachments' && inputs.mode == 'run' && inputs.suite != 'cc07-notifications' && secrets.MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON || '' }}
           MAONO_ACCEPTANCE_CC07_WORKER_TOKEN: ${{ inputs.suite == 'cc07-notifications' && secrets.MAONO_ACCEPTANCE_CC07_WORKER_TOKEN || '' }}
           MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN: ${{ inputs.suite == 'cc07-notifications' && secrets.MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN || '' }}
           MAONO_ACCEPTANCE_CC07_QA_CREDENTIALS_JSON: ${{ inputs.suite == 'cc07-notifications' && inputs.mode == 'run' && secrets.MAONO_ACCEPTANCE_CC07_QA_CREDENTIALS_JSON || '' }}
         run: |
           set -euo pipefail
+          # Even after cancellation, keep the reservation until independent closure.
+          node - <<'PAGES_RESERVATION'
+          const { MODE, SUITE, MAONO_PAGES_WINDOW_OWNER: owner } = process.env;
+          if (MODE !== "preflight" && owner) {
+            const central = SUITE === "a04-conversations-attachments";
+            if (!(central ? /^central-a04:[a-z0-9-]{1,64}$/.test(owner) : owner === "admin")) process.exit(2);
+          }
+          PAGES_RESERVATION
           mkdir -p .tmp/production-acceptance
           args=(
             --mode "$MODE"
