@@ -434,8 +434,8 @@ export default function TicketConversationPanel({
     setError(null);
   }
 
-  async function attachFiles(files: FileList | null) {
-    if (!files?.length || uploading || !canRespond) return;
+  async function attachFiles(files: readonly File[]) {
+    if (!files.length || uploading || !canRespond) return;
     setUploading(true);
     setError(null);
     const uploadKind = kindRef.current;
@@ -453,7 +453,7 @@ export default function TicketConversationPanel({
           draft.attachments.length -
           currentPending.length,
       );
-      const selected = Array.from(files).slice(0, room);
+      const selected = files.slice(0, room);
       for (const file of selected) {
         if (!stillAllowed(uploadKind) || controller.signal.aborted) return;
         const attachment = await uploadTicketAttachment(
@@ -1110,8 +1110,10 @@ export default function TicketConversationPanel({
                     attachmentLimits.maxFiles
                 }
                 onChange={(event) => {
-                  void attachFiles(event.currentTarget.files);
+                  // Clearing the input also clears its FileList.
+                  const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = "";
+                  void attachFiles(files);
                 }}
               />
             </label>
