@@ -100,6 +100,48 @@ async function setup(
   ).toHaveValue("Texto salvo");
   return state;
 }
+test("selecting two draft attachments starts both uploads after the file input resets", async ({ page }) => {
+  await setup(page);
+  const path = "**/api/organizations/1/tickets/17/attachments";
+  const starts: Array<{ name: string; mimeType: string; size: number; draftId: string }> = [];
+  const chunks: string[] = [];
+  await page.route(path, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const file = route.request().postDataJSON();
+    starts.push(file);
+    return route.fulfill({
+      json: { upload: { attachmentId: String(starts.length), offset: 0, chunkSize: 1024 } },
+    });
+  });
+  await page.route(`${path}/*`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    const file = starts[Number(id) - 1];
+    chunks.push(route.request().postDataBuffer()!.toString("utf8"));
+    return route.fulfill({
+      json: {
+        offset: file.size,
+        complete: true,
+        attachment: { id, organizationId: 1, ticketId: 17, ...file, status: "ready", audience: "draft" },
+      },
+    });
+  });
+
+  const input = page.locator(".ticket-conversation-actions input[type=file]");
+  await input.setInputFiles([
+    { name: "qa-primeiro.txt", mimeType: "text/plain", buffer: Buffer.from("arquivo A") },
+    { name: "qa-segundo.txt", mimeType: "text/plain", buffer: Buffer.from("arquivo B") },
+  ]);
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Remover qa-segundo.txt" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remover qa-primeiro.txt" })).toBeVisible();
+  expect(starts).toEqual([
+    { name: "qa-primeiro.txt", mimeType: "text/plain", size: 9, draftId: "draft-1" },
+    { name: "qa-segundo.txt", mimeType: "text/plain", size: 9, draftId: "draft-1" },
+  ]);
+  expect(chunks).toEqual(["arquivo A", "arquivo B"]);
+});
+
 test("refresh retains unsaved text and later persists it", async ({ page }) => {
   const state = await setup(page);
   await page
