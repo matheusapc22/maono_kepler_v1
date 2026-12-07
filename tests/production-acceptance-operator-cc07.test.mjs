@@ -26,7 +26,7 @@ test('CC07 plan requires exact approved scope, independent limits and unchanged 
  assert.deepEqual(validateCc07Plan(JSON.stringify(plan()),opts,{now,admit:true}),plan());
  assert.equal(safeFlags(manifest).MAONO_TICKET_COMMANDS_ENABLED,true);assert.equal(safeFlags(manifest).MAONO_TICKET_SELECTIVE_ACCESS_ENABLED,true);assert.equal(safeFlags(manifest).MAONO_TICKET_NOTIFICATIONS_ENABLED,false);
 });
-for(const [label,change]of Object.entries({qa9:p=>{p.organizationId=9;},identity:p=>{p.qaIds.allowed=1;},cutoff:p=>{p.policy.startAt='today';},late:p=>{p.policy.endAt='2026-10-24T19:00:00.000Z';},limit:p=>{p.policy.maxAttempts=999;},cost:p=>{p.approval.costAndVolumeApproved=false;},extra:p=>{p.sql='DELETE';},cron:p=>{p.worker.cron='*/5 * * * *';},versions:p=>{p.worker.onVersion=p.worker.offVersion;},digest:p=>{p.qa9.digest='unknown';}}))test(`CC07 rejects ${label} without remote access`,()=>{const p=plan();change(p);assert.throws(()=>validateCc07Plan(JSON.stringify(p),opts,{now,admit:true}));});
+for(const [label,change]of Object.entries({qa9:p=>{p.organizationId=9;},identity:p=>{p.qaIds.allowed=1;},cutoff:p=>{p.policy.startAt='today';},late:p=>{p.policy.endAt='2026-10-24T19:00:00.000Z';},limit:p=>{p.policy.maxAttempts=999;},cost:p=>{p.approval.costAndVolumeApproved=false;},extra:p=>{p.sql='DELETE';},cron:p=>{p.worker.cron='*/5 * * * *';},versions:p=>{p.worker.onVersion=p.worker.offVersion;},digest:p=>{p.qa9.digest='unknown';},qa9BelowHistoricalMinimum:p=>{p.qa9.outboxCount=12;},qa9NonInteger:p=>{p.qa9.outboxCount=31.5;},qa9NotNumeric:p=>{p.qa9.outboxCount='31';}}))test(`CC07 rejects ${label} without remote access`,()=>{const p=plan();change(p);assert.throws(()=>validateCc07Plan(JSON.stringify(p),opts,{now,admit:true}));});
 test('CC07 dispatcher refuses reruns, non-owner, alternate ref and approval mismatch',()=>{
  const env={GITHUB_RUN_ATTEMPT:'1',GITHUB_ACTOR:'synthetic-owner',GITHUB_REPOSITORY_OWNER:'synthetic-owner',GITHUB_REF:'refs/heads/main'};
  assert.doesNotThrow(()=>assertCc07Actor(plan(),env));for(const [k,v]of [['GITHUB_RUN_ATTEMPT','2'],['GITHUB_ACTOR','other'],['GITHUB_REF','refs/heads/feature']])assert.throws(()=>assertCc07Actor(plan(),{...env,[k]:v}));
@@ -158,6 +158,12 @@ for(const fault of ['pages-lost','worker-lost','foreign-after-create'])test(`CC0
  const tickets=f.db.rows('organization_tickets');assert.equal(tickets.length,fault==='pages-lost'?0:1);if(tickets.length){assert.equal(tickets[0].status,'closed');assert.equal(tickets[0].visibility,'private');}
  assert.equal(f.controls.filter(x=>x[0]==='worker'&&x[1]===true).length,fault==='worker-lost'?1:0);
  if(fault==='foreign-after-create'){assert.equal(f.result.preservationVerified,false);assert.equal(f.result.preservationError.code,'CC07_FOREIGN_ACTIVITY');}
+});
+test('CC07 detects QA9 drift in the final audit without undoing safe restoration',async t=>{
+ const f=await operatorFixture(t,{fault:'qa9-drift-final',viaCli:true});
+ assert.equal(f.exit,1);assert.equal(f.result.complete,false);
+ assert.equal(f.result.preservationVerified,false);assert.equal(f.result.preservationError.code,'CC07_QA9_PRESERVATION_FAILED');
+ assert.equal(f.result.configurationRestored,true);assert.equal(f.active,false);assert.equal(f.scheduled,false);
 });
 test('CC07 uncertain shutdown reports unresolved infrastructure and never claims resource cleanup',async t=>{
  const f=await operatorFixture(t,{fault:'stop'});assert.equal(f.exit,1);assert.equal(f.result.configurationRestored,false);assert.equal(f.result.cleanupComplete,false);assert.equal(f.result.complete,false);assert.equal(f.db.rows('organization_tickets').length,1);assert.notEqual(f.db.rows('organization_tickets')[0].status,'closed');assert.equal(f.vars.MAONO_TICKET_NOTIFICATIONS_ENABLED.value,'false');assert.equal(f.vars.MAONO_TICKET_COMMANDS_ENABLED.value,'true');

@@ -71,7 +71,7 @@ No URLs, SQL, command strings, HTTP methods, flag names or secret names are inpu
 | worker | offVersion/onVersion UUIDs, reviewed codeEtag, fixed cron `* * * * *` |
 | policy | Fresh UUID runId, matching organizationId/managerId, UTC startAt/endAt, approved maxEvents/maxAttempts/batchSize |
 | approval | actor, confirmedAt, writersPaused, syntheticOnly, workerVersionsReviewed, costAndVolumeApproved, humanRecoveryAvailable |
-| qa9 | outboxCount 13 and digest from the reviewed structural SQL inventory |
+| qa9 | Exact outboxCount (at least the original 13) and digest of the separately reviewed structural SQL inventory, including all QA9 outbox rows, candidates and notices |
 | limits | Explicit deliveryWaitSeconds (60–600), quiescenceSeconds (125–300) |
 | readiness | Explicit waitSeconds (60-1200) for each OFF scheduled proof; separate from delivery |
 | preserved | null for empty scope, or reviewed ticketId/runId/managerId/recipientId/version/cycleNumber, exact two outboxIds/four eventIds and structural digest |
@@ -89,7 +89,7 @@ JSON `policy` object, the single organization allowlist, and `START_AT=policy.st
 The consumer filters the exact `QA-CC07-<runId>` ticket plus creator, org and cutoff;
 rejects unrelated post-cutoff activity; caps aggregate attempts atomically at claim;
 and caps leases at the window end. Production configuration including QA9 is rejected.
-The 13 QA9 rows remain pending and unmodified; no “delivered” workaround is allowed.
+All approved QA9 records stay unchanged; no deletion, delivery or status adjustment is allowed. Before approving a larger baseline, review that the original 13 records are still present and document the additional records and their origin. Commit to the exact count and structural digest in the protected plan before any run; never infer those values during acceptance or approve a drift simply because the count matches. The read-only preflight and final audit compare the full QA9 inventory against that same plan.
 
 ## Protected sequence and limits of evidence
 

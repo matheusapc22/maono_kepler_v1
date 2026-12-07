@@ -71,8 +71,9 @@ export function cc07Infrastructure(workerToken,readToken,plan,deps={}){
   }
   const own=rows=>rows.filter(x=>x.organization_id===plan.organizationId),outside=rows=>rows.filter(x=>x.organization_id!==plan.organizationId);
   const qa9=outbox.filter(x=>x.organization_id===9);
-  check(qa9.length===13&&cc07Digest({outbox:qa9,candidates:candidates.filter(x=>x.organization_id===9),notices:notices.filter(x=>x.organization_id===9)})===plan.qa9.digest,'CC07_QA9_PRESERVATION_FAILED');
-  return {startedAt,completedAt:new Date((deps.now||Date.now)()).toISOString(),outsideDigest:cc07Digest({outbox:outside(outbox),candidates:outside(candidates),notices:outside(notices)}),qa9Digest:plan.qa9.digest,
+  const qa9Digest=cc07Digest({outbox:qa9,candidates:candidates.filter(x=>x.organization_id===9),notices:notices.filter(x=>x.organization_id===9)});
+  check(qa9.length===plan.qa9.outboxCount&&qa9Digest===plan.qa9.digest,'CC07_QA9_PRESERVATION_FAILED');
+  return {startedAt,completedAt:new Date((deps.now||Date.now)()).toISOString(),outsideDigest:cc07Digest({outbox:outside(outbox),candidates:outside(candidates),notices:outside(notices)}),qa9Digest,
    scoped:{outbox:own(outbox),candidates:own(candidates),notices:own(notices),tickets},preservedRows,organizationIds:organizations.map(x=>x.id)};
  };
  const deploy=async(version)=>api('/deployments',{method:'POST',body:{strategy:'percentage',versions:[{version_id:version,percentage:100}]}});

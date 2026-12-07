@@ -15,7 +15,8 @@ export function validateCc07Plan(raw,options,{now=Date.now(),admit=false}={}){
  if(!exact(p.approval,['actor','confirmedAt','writersPaused','syntheticOnly','workerVersionsReviewed','costAndVolumeApproved','humanRecoveryAvailable'])||
    !/^[A-Za-z0-9-]{1,39}$/.test(p.approval.actor||'')||!Number.isFinite(Date.parse(p.approval.confirmedAt))||Date.parse(p.approval.confirmedAt)>now||
    ['writersPaused','syntheticOnly','workerVersionsReviewed','costAndVolumeApproved','humanRecoveryAvailable'].some(k=>p.approval[k]!==true))reject();
- if(!exact(p.qa9,['outboxCount','digest'])||p.qa9.outboxCount!==13||!/^[a-f0-9]{64}$/.test(p.qa9.digest||''))reject();
+ // Only an independently reviewed count + digest may extend the original QA9 inventory.
+ if(!exact(p.qa9,['outboxCount','digest'])||!Number.isSafeInteger(p.qa9.outboxCount)||p.qa9.outboxCount<13||!/^[a-f0-9]{64}$/.test(p.qa9.digest||''))reject();
  if(!exact(p.readiness,['waitSeconds'])||!Number.isSafeInteger(p.readiness.waitSeconds)||p.readiness.waitSeconds<60||p.readiness.waitSeconds>1200)reject();
  if(p.preserved!==null){
   const b=p.preserved;

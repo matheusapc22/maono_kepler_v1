@@ -133,7 +133,9 @@ async function operatorFixture(t,{fault=null,mode='run',cronDelayMs=0,waitSecond
     // Freeze once before execution; never recompute/adopt during a run.
     if(!preservedBefore){preservedBefore=preservedCc07Snapshot(a,p);p.preserved.digest=preservedCc07Digest(preservedBefore);}
    }
-   if(fault==='foreign-after-create'&&a.scoped.tickets.length)a.outsideDigest='foreign';return a;
+   if(fault==='foreign-after-create'&&a.scoped.tickets.length)a.outsideDigest='foreign';
+   if(fault==='qa9-drift-final'&&!active&&!scheduled&&a.scoped.tickets.some(ticket=>ticket.status==='closed'))a.qa9Digest='e'.repeat(64);
+   return a;
   }
  };
  if(preserve)await infrastructure.audit();
