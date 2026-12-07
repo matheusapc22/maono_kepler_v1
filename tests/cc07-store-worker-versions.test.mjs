@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { policyFor, storeVersions } from '../scripts/acceptance/cc07-store-worker-versions.mjs';
+import { policyFor, storeVersions, inspectWorker } from '../scripts/acceptance/cc07-store-worker-versions.mjs';
 
 const now = Date.parse('2030-01-01T10:00:00.000Z');
 const env = {GITHUB_REPOSITORY:'matheusapc22/maono_kepler_v1',GITHUB_ACTOR:'matheusapc22',
@@ -87,4 +87,26 @@ test('does not upload ON when OFF readback is not schedule-only',async()=>{
 });
 test('never falls back to another credential',async()=>{
   const p=provider();await assert.rejects(p.run({CC07_STORE_TOKEN:''}),/CREDENTIAL/);assert.equal(p.reqs.length,0);
+});
+
+test('diagnóstico examina todas as leituras e nunca faz POST nem imprime corpo/segredo',async()=>{
+  const calls=[], logs=[];
+  const env2={...env,CC07_CONFIRMATION:'INSPECT_CC07_WORKER_ONLY',CC07_START_AT:''};
+  await assert.rejects(inspectWorker({env:env2,report:x=>logs.push(x),fetcher:async(url,{method,redirect})=>{
+    const p=new URL(url).pathname;calls.push(method);assert.equal(redirect,'error');
+    if(p.endsWith('/deployments'))return {ok:false,status:403,json:()=>{throw Error('secreto externo')}};
+    if(p.endsWith('/subdomain'))return {ok:true,status:200,json:async()=>({success:false,secret:'secreto externo'})};
+    if(p.endsWith('/schedules'))return {ok:true,status:200,json:async()=>({success:true,result:{schedules:[]}})};
+    return {ok:true,status:200,json:async()=>{throw Error('secreto externo')}};
+  }}),/DIAGNOSTIC_FAILED/);
+  assert.deepEqual(calls,Array(5).fill('GET'));
+  assert.ok(logs.some(x=>x.endpoint==='deployments'&&x.status===403));
+  assert.ok(logs.some(x=>x.endpoint==='subdomain'&&x.reason==='unexpectedEnvelope'));
+  assert.ok(logs.some(x=>x.endpoint==='schedules'&&x.reason==='verified'));
+  assert.ok(!JSON.stringify(logs).includes('secreto externo'));
+});
+test('modo diagnóstico exige autorização própria e mantém proteção',async()=>{
+  for(const e of [env,{...env,CC07_CONFIRMATION:'INSPECT_CC07_WORKER_ONLY',GITHUB_RUN_ATTEMPT:'2'}]){
+    await assert.rejects(inspectWorker({env:e,fetcher:()=>assert.fail('sem chamadas')}),/CONTEXT_DENIED/);
+  }
 });

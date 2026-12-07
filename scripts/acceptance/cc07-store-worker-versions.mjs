@@ -17,12 +17,16 @@ const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object
 const equal = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 const require = (ok, code) => { if (!ok) throw new Error(code); };
 
-export function policyFor(env, now = Date.now()) {
+function assertDispatch(env, confirmation) {
   require(env.GITHUB_REPOSITORY === 'matheusapc22/maono_kepler_v1' &&
     env.GITHUB_ACTOR === 'matheusapc22' && env.GITHUB_TRIGGERING_ACTOR === 'matheusapc22' &&
     env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_RUN_ATTEMPT === '1' &&
-    env.GITHUB_REF === 'refs/heads/main' && env.CC07_CONFIRMATION === 'STORE_CC07_VERSIONS_ONLY',
+    env.GITHUB_REF === 'refs/heads/main' && env.CC07_CONFIRMATION === confirmation,
   'CC07_STORE_CONTEXT_DENIED');
+}
+
+export function policyFor(env, now = Date.now()) {
+  assertDispatch(env, 'STORE_CC07_VERSIONS_ONLY');
   require(uuid.test(env.CC07_RUN_ID ?? '') &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(env.CC07_START_AT ?? ''), 'CC07_STORE_INPUT_INVALID');
   const start = Date.parse(env.CC07_START_AT);
@@ -50,27 +54,66 @@ function checkVersion(v, id, p, on) {
   return r;
 }
 
+const diagnosticPaths = Object.freeze({
+  deployments:'/deployments', schedules:'/schedules', subdomain:'/subdomain',
+  versions:'/versions?page=1&per_page=1', activeOff:'/versions/' + OFF_BASE
+});
+
+function api(fetcher, token, report) {
+  return async (path, body) => {
+    require(/^\/(?:deployments|schedules|subdomain|versions(?:\?page=1&per_page=1|\/[a-f0-9-]{36})?)$/.test(path) &&
+      (body === undefined || path === '/versions'), 'CC07_STORE_ENDPOINT_DENIED');
+    const endpoint = Object.keys(diagnosticPaths).find(k => diagnosticPaths[k] === path) ??
+      (body ? 'upload' : 'versionReadback');
+    const code = body ? 'CC07_STORE_UPLOAD_OUTCOME_UNKNOWN_REVIEW_HISTORY' : 'CC07_STORE_READ_FAILED';
+    const fail = (reason, status) => {
+      report({endpoint,reason,...(Number.isInteger(status) && status >= 100 && status <= 599 ? {status} : {})});
+      throw new Error(code);
+    };
+    let res, payload;
+    try {
+      res = await fetcher(ROOT + path,{method:body?'POST':'GET',body,
+        headers:{Authorization:'Bearer ' + token},redirect:'error',signal:AbortSignal.timeout(30_000)});
+    } catch { fail('transport'); }
+    if (!res.ok) fail('http',res.status);
+    try { payload = await res.json(); } catch { fail('nonJson',res.status); }
+    if (payload?.success !== true || !payload.result || typeof payload.result !== 'object') fail('unexpectedEnvelope',res.status);
+    return payload.result;
+  };
+}
+
+export async function inspectWorker({env, fetcher=fetch, report=()=>{}}) {
+  assertDispatch(env,'INSPECT_CC07_WORKER_ONLY');
+  require(typeof env.CC07_STORE_TOKEN === 'string' && env.CC07_STORE_TOKEN.length > 0,'CC07_STORE_CREDENTIAL_OR_BUNDLE_MISSING');
+  const get = api(fetcher,env.CC07_STORE_TOKEN,report);
+  const tests = {
+    deployments: d => d.deployments?.[0]?.versions?.length === 1 &&
+      d.deployments[0].versions[0].version_id === OFF_BASE && d.deployments[0].versions[0].percentage === 100,
+    schedules: d => Array.isArray(d.schedules) && d.schedules.length === 0,
+    subdomain: d => d.enabled === false && d.previews_enabled === false,
+    versions: d => d.items?.[0]?.id === LAST_BASE,
+    activeOff: d => Array.isArray(d.resources?.bindings) &&
+      d.resources.bindings.filter(b => b.name === CONSUMER).length === 1 &&
+      d.resources.bindings.some(b => b.name === CONSUMER && b.type === 'plain_text' && b.text === 'false'),
+  };
+  const records = await Promise.all(Object.entries(diagnosticPaths).map(async ([endpoint,path])=>{
+    try {
+      const result=await get(path);
+      const matches=tests[endpoint](result) === true;
+      report({endpoint,reason:matches?'verified':'baselineMismatch'});
+      return matches;
+    } catch {
+      return false;
+    }
+  }));
+  require(records.every(Boolean),'CC07_STORE_DIAGNOSTIC_FAILED');
+}
+
 export async function storeVersions({env, bundle, fetcher = fetch, now = Date.now, report = () => {}}) {
   const p = policyFor(env, now());
   require(typeof env.CC07_STORE_TOKEN === 'string' && env.CC07_STORE_TOKEN.length > 0 &&
     bundle?.length > 0 && bundle.length <= 256 * 1024, 'CC07_STORE_CREDENTIAL_OR_BUNDLE_MISSING');
-  const send = async (path, body) => {
-    require(/^\/(?:deployments|schedules|subdomain|versions(?:\?page=1&per_page=1|\/[a-f0-9-]{36})?)$/.test(path) &&
-      (body === undefined || path === '/versions'), 'CC07_STORE_ENDPOINT_DENIED');
-    let r;
-    try {
-      const res = await fetcher(ROOT + path, {method: body ? 'POST' : 'GET', body,
-        headers: {Authorization: 'Bearer ' + env.CC07_STORE_TOKEN},
-        redirect:'error', signal:AbortSignal.timeout(30_000)});
-      require(res.ok, 'CC07_STORE_HTTP_FAILED');
-      r = await res.json();
-    } catch {
-      throw new Error(body ? 'CC07_STORE_UPLOAD_OUTCOME_UNKNOWN_REVIEW_HISTORY' : 'CC07_STORE_READ_FAILED');
-    }
-    require(r?.success === true && r.result && typeof r.result === 'object',
-      body ? 'CC07_STORE_UPLOAD_OUTCOME_UNKNOWN_REVIEW_HISTORY' : 'CC07_STORE_READ_FAILED');
-    return r.result;
-  };
+  const send = api(fetcher,env.CC07_STORE_TOKEN,report);
   const snapshot = async expectedNewest => {
     const [deployments, schedules, subdomain, versions] = await Promise.all([
       send('/deployments'), send('/schedules'), send('/subdomain'), send('/versions?page=1&per_page=1')
@@ -114,9 +157,10 @@ export async function storeVersions({env, bundle, fetcher = fetch, now = Date.no
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const p = policyFor(process.env);
     if (process.argv[2] === 'validate') {
-      console.log(JSON.stringify(p));
+      console.log(JSON.stringify(policyFor(process.env)));
+    } else if (process.argv[2] === 'inspect') {
+      await inspectWorker({env:process.env,report:x=>console.log(JSON.stringify(x))});
     } else if (process.argv[2] === 'store') {
       const out = await storeVersions({env:process.env,bundle:readFileSync(process.argv[3]),
         report: x => console.log(JSON.stringify(x))});
