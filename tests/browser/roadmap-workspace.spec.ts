@@ -245,6 +245,19 @@ test("empty roadmap collection and read-only access preserve permission controls
   await expect(shell(page).locator(".roadmap-pagination")).toHaveCount(0);
 });
 
+test("an incomplete dependency response keeps the task editor usable and can be retried", async ({ page }) => {
+  await setup(page);
+  await page.route("**/tasks/1/dependencies", route => route.fulfill({ json: { ok: true } }), { times: 1 });
+  await shell(page).locator(".roadmap-gantt-row").first().click();
+  const drawer = page.getByRole("dialog");
+  const panel = drawer.getByRole("region", { name: "Dependências" });
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await drawer.getByLabel("Título", { exact: true }).fill("Rascunho preservado");
+  await panel.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(panel.getByText("Nenhuma predecessora.")).toBeVisible();
+  await expect(drawer.getByLabel("Título", { exact: true })).toHaveValue("Rascunho preservado");
+});
+
 test("dependency survives a filtered page and is visible from both tasks", async ({ page }) => {
   const { requests } = await setup(page);
   const search = shell(page).getByRole("searchbox", { name: "Buscar tarefa" });

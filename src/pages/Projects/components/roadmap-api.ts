@@ -99,8 +99,12 @@ export async function deleteRoadmapTask(
 const taskDependenciesUrl = (organizationId: number | string, roadmapId: number, taskId: number) =>
   `${base(organizationId)}/${roadmapId}/tasks/${taskId}/dependencies`;
 
-export function getTaskDependencies(organizationId: number | string, roadmapId: number, taskId: number, signal?: AbortSignal) {
-  return request<RoadmapTaskDependencies>(taskDependenciesUrl(organizationId, roadmapId, taskId), { signal });
+export async function getTaskDependencies(organizationId: number | string, roadmapId: number, taskId: number, signal?: AbortSignal) {
+  const data = await request<RoadmapTaskDependencies>(taskDependenciesUrl(organizationId, roadmapId, taskId), { signal });
+  if (!Array.isArray(data?.links) || !Array.isArray(data?.candidates)) {
+    throw new Error("Não foi possível carregar as dependências desta tarefa.");
+  }
+  return data;
 }
 
 export function linkPredecessor(organizationId: number | string, roadmapId: number, taskId: number, predecessorTaskId: number) {

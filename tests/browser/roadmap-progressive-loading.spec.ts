@@ -35,6 +35,11 @@ async function setup(page: Page, hooks: { index?: () => Promise<void>; bundle?: 
       await route.fulfill({ json: bundle }); settled.push(query); return;
     }
     if (/\/tasks\/\d+\/comments$/.test(path)) return route.fulfill({ json: { comments: [] } });
+    const dependencyMatch = path.match(/\/tasks\/(\d+)\/dependencies$/);
+    if (dependencyMatch && request.method() === "GET") {
+      const candidates = state.filter(task => task.id !== Number(dependencyMatch[1])).map(({ id, title }) => ({ id, title }));
+      return route.fulfill({ json: { links: [], candidates } });
+    }
     const taskMatch = path.match(/\/tasks\/(\d+)$/);
     if (taskMatch && request.method() === "PATCH") {
       const task = state.find(item => item.id === Number(taskMatch[1]))!;
