@@ -4,17 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Reviewed UUID v4 for this CC07 window"
+        description: "Reviewed UUID v4 (store only)"
         type: string
-        required: true
+        required: false
       starts_at:
-        description: "Reviewed start in UTC: YYYY-MM-DDTHH:mm:ss.sssZ"
+        description: "Reviewed start in UTC, YYYY-MM-DDTHH:mm:ss.sssZ (store only)"
         type: string
-        required: true
+        required: false
       confirmation:
-        description: "STORE_CC07_VERSIONS_ONLY"
-        type: string
+        description: "STORE_CC07_VERSIONS_ONLY or INSPECT_CC07_WORKER_ONLY"
+        type: choice
         required: true
+        options:
+          - STORE_CC07_VERSIONS_ONLY
+          - INSPECT_CC07_WORKER_ONLY
 
 permissions:
   contents: read
@@ -41,6 +44,7 @@ jobs:
           ref: ${{ github.sha }}
           path: operator
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: inputs.confirmation == 'STORE_CC07_VERSIONS_ONLY'
         with:
           persist-credentials: false
           ref: mano_kepler_v1
@@ -49,7 +53,16 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Diagnose Cloudflare reads without uploading or changing anything
+        if: inputs.confirmation == 'INSPECT_CC07_WORKER_ONLY'
+        shell: bash
+        env:
+          CC07_STORE_TOKEN: ${{ secrets.MAONO_CC07_VERSION_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          node operator/scripts/acceptance/cc07-store-worker-versions.mjs inspect
       - name: Validate reviewed window and bundle the fixed product Worker without secrets
+        if: inputs.confirmation == 'STORE_CC07_VERSIONS_ONLY'
         shell: bash
         run: |
           set -euo pipefail
@@ -60,6 +73,7 @@ jobs:
           "$RUNNER_TEMP/cc07-build/node_modules/.bin/esbuild" product/workers/ticket-notifications.js \
             --bundle --format=esm --platform=neutral --target=es2022 --outfile="$RUNNER_TEMP/ticket-notifications.js"
       - name: Upload two immutable versions and verify the live deployment stayed unchanged
+        if: inputs.confirmation == 'STORE_CC07_VERSIONS_ONLY'
         shell: bash
         env:
           CC07_STORE_TOKEN: ${{ secrets.MAONO_CC07_VERSION_UPLOAD_TOKEN }}
