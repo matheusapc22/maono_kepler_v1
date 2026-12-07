@@ -88,7 +88,7 @@ export async function runCc07Operator(options,env=process.env,runtime={}){
   }
   before=await infra.audit();
   if(options.mode!=='closure')assertCc07Inventory(before,plan,{now:now(),empty:true});
-  report.preflight={commit:initial.canonical.commit,deploymentId:initial.canonical.id,configuredFlags:initial.configuredFlags,organizationId:plan.organizationId,qa9OutboxCount:13,qa9Digest:before.qa9Digest,outsideDigest:before.outsideDigest,inventoryAt:before.startedAt,workerOffVersion:plan.worker.offVersion,preservedBaselineVerified:plan.preserved!==null,preservedDigest:plan.preserved?.digest??null};
+  report.preflight={commit:initial.canonical.commit,deploymentId:initial.canonical.id,configuredFlags:initial.configuredFlags,organizationId:plan.organizationId,qa9OutboxCount:plan.qa9.outboxCount,qa9Digest:before.qa9Digest,outsideDigest:before.outsideDigest,inventoryAt:before.startedAt,workerOffVersion:plan.worker.offVersion,preservedBaselineVerified:plan.preserved!==null,preservedDigest:plan.preserved?.digest??null};
   if(options.mode==='preflight'){
    report.ok=true;report.complete=true;report.cleanupComplete=true;report.configurationRestored=true;
    report.pendingGates=['EXPLICIT_CC07_WINDOW','FRESH_INVENTORY','QA_AUTHENTICATION','OFF_SCHEDULE_RECEIPT','ENVIRONMENT_RUN_APPROVAL'];return 0;

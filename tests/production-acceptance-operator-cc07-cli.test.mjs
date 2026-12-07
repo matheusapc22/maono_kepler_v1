@@ -32,6 +32,16 @@ test('CC07 real CLI writes a successful read-only preflight to --report',async t
  assert.equal(result.preflight.configuredFlags.MAONO_TICKET_NOTIFICATIONS_ENABLED.value,false);
  assert.equal(calls.length,15);assert.equal(calls.filter(c=>c.method==='GET').length,6);assert.equal(calls.filter(c=>c.method==='POST'&&c.path.endsWith('/query')).length,9);
 });
+test('CC07 accepts exactly the separately reviewed 31-row QA9 baseline without executing acceptance',async t=>{
+ const {code,result,calls,stderr}=await cli(t,'qa9-reviewed');assert.equal(code,0,stderr);
+ assert.equal(result.preflight.qa9OutboxCount,31);assert.equal(result.writesPerformed,false);
+ assert.equal(result.acceptanceExecuted,false);assert.ok(calls.every(c=>c.method==='GET'||c.method==='POST'&&c.path.endsWith('/query')));
+});
+for(const scenario of ['qa9-missing','qa9-extra','qa9-status-drift','qa9-candidate-drift','qa9-notice-drift'])test(`CC07 blocks ${scenario} before any mutation`,async t=>{
+ const {code,result,calls}=await cli(t,scenario);assert.equal(code,1);
+ assert.equal(result.error.code,'CC07_QA9_PRESERVATION_FAILED');assert.equal(result.writesPerformed,false);
+ assert.equal(result.acceptanceExecuted,false);assert.ok(calls.every(c=>c.method==='GET'||c.method==='POST'&&c.path.endsWith('/query')));
+});
 for(const scenario of ['preserved-success','preserved-drift'])test(`CC07 real CLI ${scenario} verifies exact historical projections without mutation`,async t=>{
  const {code,result,calls}=await cli(t,scenario);assert.equal(code,scenario==='preserved-success'?0:1);
  assert.equal(result.writesPerformed,false);assert.equal(result.acceptanceExecuted,false);assert.equal(calls.length,21);
