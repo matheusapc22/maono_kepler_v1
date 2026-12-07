@@ -3,6 +3,7 @@ import type {
   RoadmapBundle,
   RoadmapComment,
   RoadmapFilters,
+  RoadmapPhase,
   RoadmapSummary,
   RoadmapTask,
 } from "./roadmap-types";
@@ -119,4 +120,12 @@ export async function createTaskComment(
       { method: "POST", body: JSON.stringify({ content }) },
     )
   ).comments || [];
+}
+
+
+export async function createRoadmapPhase(organizationId: number | string, roadmapId: number, name: string) {
+  const result = await request<{ phase: RoadmapPhase }>(`${base(organizationId)}/${roadmapId}/phases`, {
+    method: "POST", body: JSON.stringify({ name }),
+  });
+  return result.phase;
 }

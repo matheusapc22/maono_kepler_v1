@@ -16,6 +16,7 @@ const writes = new WeakMap<Page, string[]>();
 type FixtureOptions = { dataset?: RoadmapTask[]; emptyIndex?: boolean; fail?: boolean; failIndex?: boolean; delay?: Promise<void>; indexDelay?: Promise<void>; role?: string; multipleRoadmaps?: boolean; beforeIndex?: (organizationId: number) => Promise<void>; beforeBundle?: (params: URLSearchParams, context: { organizationId: number; roadmapId: number }) => Promise<void> };
 async function setup(page: Page, options: FixtureOptions = {}) {
   const state = structuredClone(options.dataset ?? tasks);
+  const phases = [{ id: 1, name: "Planejamento", color: "#c5a059", sortOrder: 0 }, { id: 2, name: "Validação", color: "#c5a059", sortOrder: 1 }];
   const requests: { path: string; method: string; params: URLSearchParams; body: Record<string, unknown> | null }[] = [];
   let fail = options.fail, failIndex = options.failIndex, organizationId = 1;
   const organizations = [{ id: 1, name: "Organização de demonstração", slug: "demo", active: true }, { id: 2, name: "Organização secundária", slug: "second", active: true }];
@@ -31,6 +32,11 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     if (path === "/api/session") return route.fulfill({ json: session() });
     if (path === "/api/session/active-organization" && method === "PUT") { organizationId = Number(body?.organizationId); return route.fulfill({ json: { ok: true, ...session() } }); }
     if (["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path)) return route.fulfill({ json: { ok: true, projects: [] } });
+    if (path === "/api/organizations/1/roadmaps/1/phases" && method === "POST") {
+      const phase = { id: phases.length + 1, name: String(body?.name), color: "#c5a059", sortOrder: phases.length };
+      phases.push(phase);
+      return route.fulfill({ status: 201, json: { ok: true, phase } });
+    }
     const roadmapsMatch = path.match(/^\/api\/organizations\/(\d+)\/roadmaps(?:\/(\d+))?$/);
     if (roadmapsMatch) {
       const requestedOrganization = Number(roadmapsMatch[1]), roadmapId = Number(roadmapsMatch[2] || 1);
@@ -45,7 +51,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       const params = url.searchParams;
       const source = requestedOrganization === 2 ? state.slice(0, 4) : roadmapId === 2 ? state.slice(0, 3) : state;
       const filtered = source.filter(task => (!params.get("search") || task.title.toLowerCase().includes(params.get("search")!.toLowerCase())) && (!params.get("status") || task.status === params.get("status")) && (!params.get("phaseId") || String(task.phaseId) === params.get("phaseId")) && (!params.get("assigneeId") || String(task.assigneeId) === params.get("assigneeId")));
-      const bundle: RoadmapBundle = { roadmap: selectedRoadmap, phases: [{ id: 1, name: "Planejamento", color: "#c5a059", sortOrder: 0 }, { id: 2, name: "Validação", color: "#c5a059", sortOrder: 1 }], assignees: [{ id: 2, name: "Ana Souza" }, { id: 3, name: "Bruno Lima" }], metrics: { progress: filtered.length ? Math.round(filtered.reduce((sum, task) => sum + task.progress, 0) / filtered.length) : 0, inProgress: filtered.filter(task => task.status === "in_progress").length, overdue: 0, blocked: 0, nextMilestone: filtered.find(task => task.isMilestone) ?? null }, tasks: filtered.map(task => ({ ...task, roadmapId })) };
+      const bundle: RoadmapBundle = { roadmap: selectedRoadmap, phases, assignees: [{ id: 2, name: "Ana Souza" }, { id: 3, name: "Bruno Lima" }], metrics: { progress: filtered.length ? Math.round(filtered.reduce((sum, task) => sum + task.progress, 0) / filtered.length) : 0, inProgress: filtered.filter(task => task.status === "in_progress").length, overdue: 0, blocked: 0, nextMilestone: filtered.find(task => task.isMilestone) ?? null }, tasks: filtered.map(task => ({ ...task, roadmapId })) };
       return route.fulfill({ json: bundle });
     }
     if (/\/roadmaps\/1\/tasks\/\d+\/comments$/.test(path)) {
@@ -85,6 +91,28 @@ async function expectFullWidthFilters(page: Page) {
   expect(gap, "Filters fill the available panel width").toBeLessThanOrEqual(1);
 }
 test.afterEach(async ({ page }) => { expect(errors.get(page) ?? []).toEqual([]); expect(writes.get(page) ?? []).toEqual([]); });
+
+test("Nova fase updates the filter and editor while preserving an open draft", async ({ page }) => {
+  const { requests } = await setup(page);
+  await shell(page).getByRole("button", { name: "Fases", exact: true }).click();
+  await page.getByRole("dialog", { name: "Fases" }).getByRole("button", { name: "Fechar fases" }).click();
+  await shell(page).getByRole("button", { name: "Nova tarefa" }).click();
+  const draft = page.getByRole("dialog", { name: "Nova tarefa" });
+  await draft.getByLabel("Título").fill("Rascunho preservado");
+  await draft.getByRole("button", { name: "Fases", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Homologação");
+  await panel.getByRole("button", { name: "Criar fase" }).dblclick();
+  await expect(panel.getByRole("listitem").filter({ hasText: "Homologação" })).toHaveCount(1);
+  await panel.getByRole("button", { name: "Fechar fases" }).click();
+  await expect(draft.getByLabel("Título")).toHaveValue("Rascunho preservado");
+  await draft.getByRole("combobox", { name: "Fase", exact: true }).click();
+  await page.getByRole("listbox", { name: "Opções: Fase", exact: true }).getByRole("option", { name: "Homologação" }).click();
+  await draft.getByRole("button", { name: "Fechar", exact: true }).click();
+  await choose(page, "Fase", "Homologação");
+  expect(requests.filter(r => r.method === "POST").map(r => r.path)).toEqual(["/api/organizations/1/roadmaps/1/phases"]);
+});
 
 test("minimal header, Gantt and shared quantity footer remain stable with many tasks", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 }); await setup(page);
@@ -255,6 +283,7 @@ test("editing a task toggles its milestone and moves phase without resetting sch
 
 test("read-only task details keep management controls disabled", async ({ page }) => {
   await setup(page, { dataset: tasks.slice(0, 1), role: "viewer" });
+  await expect(shell(page).getByRole("button", { name: "Fases", exact: true })).toHaveCount(0);
   await expect(shell(page).getByRole("button", { name: "Nova tarefa", exact: true })).toHaveCount(0);
   await shell(page).locator(".roadmap-gantt-row").first().click();
   const drawer = page.getByRole("dialog");

@@ -5,6 +5,7 @@ import { useSkeletonCount } from "../../../components/loading/useSkeletonCount";
 import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
 import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
+import RoadmapPhases from "./RoadmapPhases";
 import { DocumentIcon } from "./DocumentsUi";
 import DocumentsPagination from "./DocumentsPagination";
 import { paginateRoadmapTasks, reconcileRoadmapPagination, roadmapPaginationKey, type RoadmapPaginationState } from "./roadmap-pagination";
@@ -77,7 +78,7 @@ function ListView({ tasks, onOpen, skeletonCount = 0, structurePending }: { task
 }
 
 type TaskForm = { title: string; description: string; phaseId: string; startDate: string; endDate: string; status: RoadmapTaskStatus; progress: number; priority: "low" | "normal" | "high" | "critical"; assigneeId: string; isMilestone: boolean };
-function TaskDrawer({ open, task, bundle, canManage, canComment, organizationId, onClose, onSaved }: { open: boolean; task: RoadmapTask | null; bundle: RoadmapBundle; canManage: boolean; canComment: boolean; organizationId: number | string; onClose: () => void; onSaved: () => void }) {
+function TaskDrawer({ open, task, bundle, canManage, canComment, onOpenPhases, organizationId, onClose, onSaved }: { open: boolean; task: RoadmapTask | null; bundle: RoadmapBundle; canManage: boolean; canComment: boolean; onOpenPhases?: () => void; organizationId: number | string; onClose: () => void; onSaved: () => void }) {
   const initial: TaskForm = task ? { title: task.title, description: task.description || "", phaseId: String(task.phaseId), startDate: task.startDate, endDate: task.endDate, status: task.status, progress: task.progress, priority: task.priority, assigneeId: String(task.assigneeId || ""), isMilestone: task.isMilestone } : { title: "", description: "", phaseId: String(bundle.phases[0]?.id || ""), startDate: today(), endDate: today(), status: "planned", progress: 0, priority: "normal", assigneeId: "", isMilestone: false };
   const [form, setForm] = useState<TaskForm>(initial); const [comments, setComments] = useState<RoadmapComment[]>([]); const [comment, setComment] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
   useEffect(() => { setForm(initial); setError(null); if (task && open) void listTaskComments(organizationId, bundle.roadmap.id, task.id).then(setComments).catch(() => setComments([])); else setComments([]); }, [open, task?.id]);
@@ -88,6 +89,7 @@ function TaskDrawer({ open, task, bundle, canManage, canComment, organizationId,
     <label className="wide">Título<input value={form.title} disabled={!canManage} required maxLength={180} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
     <label className="wide">Descrição<textarea value={form.description} disabled={!canManage} maxLength={5000} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
     <label>Fase<MaonoSelect value={form.phaseId} disabled={!canManage} onChange={(e) => setForm({ ...form, phaseId: e.target.value })}>{bundle.phases.map((phase) => <option key={phase.id} value={phase.id}>{phase.name}</option>)}</MaonoSelect></label>
+    {onOpenPhases ? <button className="mm-button" type="button" onClick={onOpenPhases}>Fases</button> : null}
     <label>Responsável<MaonoSelect value={form.assigneeId} disabled={!canManage} onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}><option value="">Não atribuído</option>{bundle.assignees.map((item) => <option key={item.id} value={item.id}>{item.name || item.email}</option>)}</MaonoSelect></label>
     <label>Início<input type="date" value={form.startDate} disabled={!canManage} required onChange={(e) => setForm({ ...form, startDate: e.target.value, ...(form.isMilestone ? { endDate: e.target.value } : {}) })} /></label>
     <label>Fim<input type="date" value={form.endDate} disabled={!canManage || form.isMilestone} required onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></label>
@@ -109,12 +111,14 @@ function TaskDrawer({ open, task, bundle, canManage, canComment, organizationId,
 export default function RoadmapSection({ user, organizationId, organizationName, onHome }: Props) {
   const context = useMemo(() => ({ organizationId: organizationId || undefined, organization: organizationId ? { id: organizationId } : undefined }), [organizationId]);
   const canView = can(user, PERMISSION.ROADMAP_VIEW, context); const canManage = can(user, PERMISSION.ROADMAP_MANAGE, context) || can(user, PERMISSION.ROADMAP_TASK_MANAGE, context); const canComment = can(user, PERMISSION.ROADMAP_COMMENT_CREATE, context);
+  const canManagePhases = can(user, PERMISSION.ROADMAP_MANAGE, context);
+  const [phasePanel, setPhasePanel] = useState<string | null>(null);
   const scopeKey = organizationId && canView ? String(organizationId) : null;
   const [index, setIndex] = useState<{ scopeKey: string | null; items: RoadmapSummary[]; status: "loading" | "ready" | "error" }>({ scopeKey: null, items: [], status: "loading" });
   const [selection, setSelection] = useState<{ scopeKey: string | null; id: number | null }>({ scopeKey: null, id: null });
   const roadmaps = index.scopeKey === scopeKey ? index.items : [];
   const roadmapId = selection.scopeKey === scopeKey ? selection.id : null;
-  const setRoadmapId = (id: number | null) => setSelection({ scopeKey, id });
+  const setRoadmapId = (id: number | null) => { setPhasePanel(null); setSelection({ scopeKey, id }); };
   const [bundleState, setBundleState] = useState<{ scopeKey: string; queryKey: string; value: RoadmapBundle } | null>(null);
   // Keep the current roadmap visible during refresh, but never reuse another organization's data.
   const bundle = bundleState && bundleState.scopeKey === scopeKey && bundleState.value.roadmap.id === roadmapId ? bundleState.value : null;
@@ -202,7 +206,7 @@ export default function RoadmapSection({ user, organizationId, organizationName,
   useEffect(() => {
     mountedRef.current = true;
     setSelection({ scopeKey, id: null }); setBundleState(null); setLoadingQueryKey(null); setErrorState(null);
-    setFilters(DEFAULT_ROADMAP_FILTERS); setDrawerOpen(false); setSelected(null);
+    setFilters(DEFAULT_ROADMAP_FILTERS); setDrawerOpen(false); setSelected(null); setPhasePanel(null);
     void loadIndex();
     return () => {
       mountedRef.current = false;
@@ -216,6 +220,8 @@ export default function RoadmapSection({ user, organizationId, organizationName,
     return () => { if (timer !== null) window.clearTimeout(timer); bundleControllerRef.current?.abort(); };
   }, [loadBundle, filters.search]);
   async function quickCreateRoadmap() { if (!organizationId) return; const name = window.prompt("Nome do roadmap", `Roadmap ${organizationName || "da organização"}`); if (!name) return; const startDate = today(); const endDate = new Date(Date.now() + 120 * DAY).toISOString().slice(0, 10); try { const item = await createRoadmap(organizationId, { name, startDate, endDate, description: "Plano de prestação de serviços" }); if (!mountedRef.current || currentRequestRef.current.scopeKey !== scopeKey) return; setIndex(current => ({ ...current, items: [item, ...current.items] })); setRoadmapId(item.id); } catch (value) { if (mountedRef.current && currentRequestRef.current.scopeKey === scopeKey) setErrorState({ scopeKey, queryKey: null, message: errorText(value) }); } }
+  const phaseScope = JSON.stringify([organizationId, roadmapId]);
+  const openPhases = () => setPhasePanel(phaseScope);
   const hasFilters = Object.values(filters).some(Boolean);
   const openTask = (task: RoadmapTask | null) => { setSelected(task); setDrawerOpen(true); };
   return <section className="roadmap-shell roadmap-workspace">
@@ -233,11 +239,13 @@ export default function RoadmapSection({ user, organizationId, organizationName,
           {!roadmaps.length || contentPending ? <option value="">Carregando roadmaps…</option> : null}
           {!contentPending && roadmaps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </MaonoSelect> : null}
+        {bundle && canManagePhases ? <button type="button" className="mm-button" onClick={openPhases}>Fases</button> : null}
         {canManage ? <button className="mm-button roadmap-primary-action" type="button" disabled={!bundle && (indexPending || Boolean(roadmapId) || index.status === "error")} onClick={() => bundle ? openTask(null) : void quickCreateRoadmap()}>
           <DocumentIcon name="plus" /><StaticLoadingText pending={structurePending}>{indexPending || roadmapId ? "Nova tarefa" : "Criar roadmap"}</StaticLoadingText>
         </button> : null}
       </div> : null}
     </header>
+    {bundle && organizationId && canManagePhases && phasePanel === phaseScope ? <RoadmapPhases phases={bundle.phases} organizationId={organizationId} roadmapId={bundle.roadmap.id} onRefresh={loadBundle} onClose={() => setPhasePanel(null)} /> : null}
     {!organizationId ? <div className="roadmap-empty"><p>Selecione uma organização.</p></div> : !canView ? <div className="roadmap-empty"><p>Você não possui permissão para visualizar este roadmap.</p></div> : <>
       {error ? <div className="roadmap-error" role="alert"><span>{error}</span><button type="button" onClick={() => void (roadmapId ? loadBundle() : loadIndex())}>Tentar novamente</button></div> : null}
       {presentationLoading || bundle || roadmapId || error ? <>
@@ -289,7 +297,7 @@ export default function RoadmapSection({ user, organizationId, organizationName,
             />
           </footer>
         </section>
-        {bundle ? <TaskDrawer open={drawerOpen} task={selected} bundle={bundle} canManage={canManage} canComment={canComment} organizationId={organizationId} onClose={() => setDrawerOpen(false)} onSaved={() => void loadBundle()} /> : null}
+        {bundle ? <TaskDrawer open={drawerOpen} task={selected} bundle={bundle} canManage={canManage} canComment={canComment} onOpenPhases={canManagePhases ? openPhases : undefined} organizationId={organizationId} onClose={() => setDrawerOpen(false)} onSaved={() => void loadBundle()} /> : null}
       </> : !error ? <div className="roadmap-empty"><strong>Nenhum roadmap ativo</strong><p>Crie um plano para organizar fases, tarefas e marcos.</p>{canManage ? <button className="mm-button" type="button" onClick={() => void quickCreateRoadmap()}>Criar roadmap</button> : null}</div> : null}
     </>}
   </section>;
