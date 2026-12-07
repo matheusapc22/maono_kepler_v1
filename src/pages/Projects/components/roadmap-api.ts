@@ -5,6 +5,7 @@ import type {
   RoadmapFilters,
   RoadmapSummary,
   RoadmapTask,
+  RoadmapTaskDependencies,
 } from "./roadmap-types";
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -93,6 +94,23 @@ export async function deleteRoadmapTask(
   await request(`${base(organizationId)}/${roadmapId}/tasks/${taskId}`, {
     method: "DELETE",
   });
+}
+
+const taskDependenciesUrl = (organizationId: number | string, roadmapId: number, taskId: number) =>
+  `${base(organizationId)}/${roadmapId}/tasks/${taskId}/dependencies`;
+
+export function getTaskDependencies(organizationId: number | string, roadmapId: number, taskId: number, signal?: AbortSignal) {
+  return request<RoadmapTaskDependencies>(taskDependenciesUrl(organizationId, roadmapId, taskId), { signal });
+}
+
+export function linkPredecessor(organizationId: number | string, roadmapId: number, taskId: number, predecessorTaskId: number) {
+  return request(taskDependenciesUrl(organizationId, roadmapId, taskId), {
+    method: "POST", body: JSON.stringify({ predecessorTaskId }),
+  });
+}
+
+export function unlinkPredecessor(organizationId: number | string, roadmapId: number, taskId: number, dependencyId: number) {
+  return request(`${taskDependenciesUrl(organizationId, roadmapId, taskId)}/${dependencyId}`, { method: "DELETE" });
 }
 
 export async function listTaskComments(

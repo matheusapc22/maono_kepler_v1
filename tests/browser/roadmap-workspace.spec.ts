@@ -23,6 +23,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   errors.set(page, []); writes.set(page, []);
   page.on("pageerror", error => errors.get(page)?.push(error.message));
   page.on("console", message => { if (message.type() === "error" && !message.text().includes("503")) errors.get(page)?.push(message.text()); });
+  const links: { id: number; predecessorTaskId: number; successorTaskId: number }[] = [];
   await page.clock.setFixedTime(new Date(NOW));
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
@@ -50,6 +51,26 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     }
     if (/\/roadmaps\/1\/tasks\/\d+\/comments$/.test(path)) {
       return route.fulfill({ json: { comments: method === "POST" ? [{ id: 1, content: body?.content, authorId: 1, authorName: "Operador de demonstração", createdAt: NOW }] : [] } });
+    }
+    const depsMatch = path.match(/^\/api\/organizations\/1\/roadmaps\/1\/tasks\/(\d+)\/dependencies(?:\/(\d+))?$/);
+    if (depsMatch) {
+      const taskId = Number(depsMatch[1]);
+      if (method === "POST") {
+        const dependency = { id: links.length + 1, predecessorTaskId: Number(body?.predecessorTaskId), successorTaskId: taskId };
+        links.push(dependency);
+        return route.fulfill({ status: 201, json: { ok: true, dependency } });
+      }
+      if (method === "DELETE") {
+        const index = links.findIndex(link => link.id === Number(depsMatch[2]) && link.successorTaskId === taskId);
+        if (index >= 0) links.splice(index, 1);
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: { ok: true, candidates: state.filter(t => t.id !== taskId),
+        links: links.filter(l => l.predecessorTaskId === taskId || l.successorTaskId === taskId).map(l => ({ ...l,
+          predecessorTitle: state.find(t => t.id === l.predecessorTaskId)!.title,
+          successorTitle: state.find(t => t.id === l.successorTaskId)!.title,
+        })),
+      } });
     }
     const taskMatch = path.match(/\/roadmaps\/1\/tasks\/(\d+)$/);
     if (taskMatch && method === "PATCH") {
@@ -224,6 +245,31 @@ test("empty roadmap collection and read-only access preserve permission controls
   await expect(shell(page).locator(".roadmap-pagination")).toHaveCount(0);
 });
 
+test("dependency survives a filtered page and is visible from both tasks", async ({ page }) => {
+  const { requests } = await setup(page);
+  const search = shell(page).getByRole("searchbox", { name: "Buscar tarefa" });
+  const drawer = page.getByRole("dialog");
+  await search.fill("Entrega 01");
+  await expect(shell(page).locator(".roadmap-gantt-row")).toHaveCount(1);
+  await shell(page).locator(".roadmap-gantt-row").click();
+  await drawer.getByRole("searchbox", { name: "Buscar predecessora" }).fill("Entrega 12");
+  await drawer.getByRole("combobox", { name: "Predecessora", exact: true }).click();
+  await page.getByRole("listbox", { name: "Opções: Predecessora", exact: true }).getByRole("option", { name: /Entrega 12/ }).click();
+  await drawer.getByRole("button", { name: "Vincular predecessora" }).click();
+  await expect(drawer.getByRole("listitem").filter({ hasText: "Entrega 12" })).toBeVisible();
+  await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
+  await search.fill("Entrega 12");
+  await shell(page).getByRole("row", { name: /Entrega 12/ }).click();
+  await expect(drawer.getByRole("listitem").filter({ hasText: "Entrega 01" })).toBeVisible();
+  await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
+  await search.fill("Entrega 01");
+  await shell(page).getByRole("row", { name: /Entrega 01/ }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await drawer.getByRole("button", { name: "Remover vínculo" }).click();
+  await expect(drawer.getByText("Nenhuma predecessora.")).toBeVisible();
+  expect(requests.filter(r => r.method !== "GET").map(r => r.method)).toEqual(["POST", "DELETE"]);
+});
+
 test("editing a task toggles its milestone and moves phase without resetting schedule or progress", async ({ page }) => {
   const task = tasks[1];
   const { requests } = await setup(page, { dataset: [task] });
@@ -263,6 +309,8 @@ test("read-only task details keep management controls disabled", async ({ page }
   await expect(drawer.getByRole("combobox", { name: "Status", exact: true })).toBeDisabled();
   await expect(drawer.getByRole("button", { name: "Salvar tarefa", exact: true })).toHaveCount(0);
   await expect(drawer.getByRole("button", { name: "Arquivar", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("heading", { name: "É predecessora de" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Vincular predecessora" })).toHaveCount(0);
   await expect(drawer.getByRole("button", { name: "Comentar", exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
 });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Skeleton, LoadingStatus, StaticLoadingText } from "../../../components/loading/Skeleton";
 import { useSkeletonCount } from "../../../components/loading/useSkeletonCount";
 import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
+import RoadmapDependencies from "./RoadmapDependencies";
 import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { DocumentIcon } from "./DocumentsUi";
@@ -103,7 +104,9 @@ function TaskDrawer({ open, task, bundle, canManage, canComment, organizationId,
       }} /> Esta entrega é um marco</label>
     {error ? <p className="mm-error-text wide">{error}</p> : null}
     {canManage ? <footer className="wide">{task ? <button type="button" className="danger" disabled={busy} onClick={() => { if (window.confirm("Arquivar esta tarefa?")) void deleteRoadmapTask(organizationId, bundle.roadmap.id, task.id).then(() => { onSaved(); onClose(); }).catch((value) => setError(errorText(value))); }}>Arquivar</button> : <span />}<button type="submit" className="mm-button" disabled={busy}>{busy ? "Salvando..." : "Salvar tarefa"}</button></footer> : null}
-  </form>{task ? <section className="roadmap-comments"><h4>Comentários</h4>{comments.length ? comments.map((item) => <article key={item.id}><strong>{item.authorName || "Usuário"}</strong><time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time><p>{item.content}</p></article>) : <p>Nenhum comentário.</p>}{canComment ? <form onSubmit={sendComment}><textarea value={comment} maxLength={2000} placeholder="Adicione um comentário..." onChange={(e) => setComment(e.target.value)} /><button className="mm-button" disabled={busy || !comment.trim()}>Comentar</button></form> : null}</section> : null}</aside></div>;
+  </form>
+    {task ? <RoadmapDependencies key={`${organizationId}/${bundle.roadmap.id}/${task.id}`} organizationId={organizationId} roadmapId={bundle.roadmap.id} taskId={task.id} /> : null}
+    {task ? <section className="roadmap-comments"><h4>Comentários</h4>{comments.length ? comments.map((item) => <article key={item.id}><strong>{item.authorName || "Usuário"}</strong><time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time><p>{item.content}</p></article>) : <p>Nenhum comentário.</p>}{canComment ? <form onSubmit={sendComment}><textarea value={comment} maxLength={2000} placeholder="Adicione um comentário..." onChange={(e) => setComment(e.target.value)} /><button className="mm-button" disabled={busy || !comment.trim()}>Comentar</button></form> : null}</section> : null}</aside></div>;
 }
 
 export default function RoadmapSection({ user, organizationId, organizationName, onHome }: Props) {
