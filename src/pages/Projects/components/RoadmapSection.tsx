@@ -194,7 +194,12 @@ export default function RoadmapSection({ user, organizationId, organizationName,
     setLoadingQueryKey(queryKey); setErrorState(null);
     try {
       const value = await getRoadmap(organizationId, roadmapId, filters, controller.signal);
-      if (isCurrent()) setBundleState({ scopeKey, queryKey, value });
+      if (!isCurrent()) return;
+      if (value.roadmap.id !== roadmapId || String(value.roadmap.organizationId) !== scopeKey || !Array.isArray(value.phases)) {
+        throw new Error("Não foi possível confirmar a lista de fases deste Roadmap.");
+      }
+      setBundleState({ scopeKey, queryKey, value });
+      return value.phases;
     } catch (value) {
       if (!isCurrent()) return;
       if (isRegionAccessDenied(value)) { clearDeniedScope(value); return; }
@@ -245,7 +250,7 @@ export default function RoadmapSection({ user, organizationId, organizationName,
         </button> : null}
       </div> : null}
     </header>
-    {bundle && organizationId && canManagePhases && phasePanel === phaseScope ? <RoadmapPhases phases={bundle.phases} organizationId={organizationId} roadmapId={bundle.roadmap.id} onRefresh={loadBundle} onClose={() => setPhasePanel(null)} /> : null}
+    {bundle && organizationId && canManagePhases ? <RoadmapPhases key={phaseScope} open={phasePanel === phaseScope} phases={bundle.phases} organizationId={organizationId} roadmapId={bundle.roadmap.id} onRefresh={loadBundle} onClose={() => setPhasePanel(null)} /> : null}
     {!organizationId ? <div className="roadmap-empty"><p>Selecione uma organização.</p></div> : !canView ? <div className="roadmap-empty"><p>Você não possui permissão para visualizar este roadmap.</p></div> : <>
       {error ? <div className="roadmap-error" role="alert"><span>{error}</span><button type="button" onClick={() => void (roadmapId ? loadBundle() : loadIndex())}>Tentar novamente</button></div> : null}
       {presentationLoading || bundle || roadmapId || error ? <>
