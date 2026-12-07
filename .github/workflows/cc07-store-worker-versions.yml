@@ -1,0 +1,70 @@
+name: CC07 - Store Worker versions only
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Reviewed UUID v4 for this CC07 window"
+        type: string
+        required: true
+      starts_at:
+        description: "Reviewed start in UTC: YYYY-MM-DDTHH:mm:ss.sssZ"
+        type: string
+        required: true
+      confirmation:
+        description: "STORE_CC07_VERSIONS_ONLY"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maono-production-acceptance
+  cancel-in-progress: false
+
+jobs:
+  store:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'matheusapc22' && github.run_attempt == '1'
+    environment: production-acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CC07_RUN_ID: ${{ inputs.run_id }}
+      CC07_START_AT: ${{ inputs.starts_at }}
+      CC07_CONFIRMATION: ${{ inputs.confirmation }}
+      CC07_PRODUCT_SHA: ccb05d3cc3acc7e94a1fccca26b11c5e19719fd9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: operator
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: mano_kepler_v1
+          path: product
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate reviewed window and bundle the fixed product Worker without secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C product rev-parse HEAD)" = "$CC07_PRODUCT_SHA"
+          node operator/scripts/acceptance/cc07-store-worker-versions.mjs validate
+          node --test operator/tests/cc07-store-worker-versions.test.mjs
+          npm install --prefix "$RUNNER_TEMP/cc07-build" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund --no-package-lock esbuild@0.28.1
+          "$RUNNER_TEMP/cc07-build/node_modules/.bin/esbuild" product/workers/ticket-notifications.js \
+            --bundle --format=esm --platform=neutral --target=es2022 --outfile="$RUNNER_TEMP/ticket-notifications.js"
+      - name: Upload two immutable versions and verify the live deployment stayed unchanged
+        shell: bash
+        env:
+          CC07_STORE_TOKEN: ${{ secrets.MAONO_CC07_VERSION_UPLOAD_TOKEN }}
+          ACTIVE_PAGES_RESERVATION: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
+        run: |
+          set -euo pipefail
+          test -z "$ACTIVE_PAGES_RESERVATION"
+          node operator/scripts/acceptance/cc07-store-worker-versions.mjs store "$RUNNER_TEMP/ticket-notifications.js"
