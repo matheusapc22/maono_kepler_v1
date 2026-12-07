@@ -88,7 +88,7 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
     ) ?? [];
 
   return (
-    <section className="roadmap-comments" aria-label="Dependências">
+    <section className="roadmap-dependencies" aria-label="Dependências">
       <h4>Depende de</h4>
       {data &&
         (incoming.length ? (
