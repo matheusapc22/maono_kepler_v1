@@ -8,7 +8,8 @@ const [workflow, setup, smoke] = await Promise.all([
   read('.github/scripts/acceptance-browser/setup.sh'),
   read('.github/scripts/acceptance-browser/smoke.mjs'),
 ]);
-const protectedJob = workflow.slice(workflow.indexOf('  protected:'));
+const protectedJob = workflow.split(/^  protected:\r?$/m)[1]
+  .split(/^  [\w-]+:/m, 1)[0];
 const smokeJob = workflow.slice(workflow.indexOf('  browser-setup-smoke:'), workflow.indexOf('  validate:'));
 
 test('browser setup is proved by the same credential-free PR path before a production window', () => {
