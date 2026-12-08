@@ -13,9 +13,11 @@ const tasks: RoadmapTask[] = Array.from({ length: 36 }, (_, index) => ({
 }));
 const errors = new WeakMap<Page, string[]>();
 const writes = new WeakMap<Page, string[]>();
-type FixtureOptions = { dataset?: RoadmapTask[]; emptyIndex?: boolean; fail?: boolean; failIndex?: boolean; delay?: Promise<void>; indexDelay?: Promise<void>; role?: string; multipleRoadmaps?: boolean; beforeIndex?: (organizationId: number) => Promise<void>; beforeBundle?: (params: URLSearchParams, context: { organizationId: number; roadmapId: number }) => Promise<void> };
+type FixtureOptions = { losePhaseReply?: boolean; dataset?: RoadmapTask[]; emptyIndex?: boolean; fail?: boolean; failIndex?: boolean; delay?: Promise<void>; indexDelay?: Promise<void>; role?: string; multipleRoadmaps?: boolean; beforeIndex?: (organizationId: number) => Promise<void>; beforeBundle?: (params: URLSearchParams, context: { organizationId: number; roadmapId: number }) => Promise<void> };
 async function setup(page: Page, options: FixtureOptions = {}) {
   const state = structuredClone(options.dataset ?? tasks);
+  const initialPhases = [{ id: 1, name: "Planejamento", color: "#c5a059", sortOrder: 0 }, { id: 2, name: "Validação", color: "#c5a059", sortOrder: 1 }];
+  const phases = [...initialPhases];
   const requests: { path: string; method: string; params: URLSearchParams; body: Record<string, unknown> | null }[] = [];
   let fail = options.fail, failIndex = options.failIndex, organizationId = 1;
   const organizations = [{ id: 1, name: "Organização de demonstração", slug: "demo", active: true }, { id: 2, name: "Organização secundária", slug: "second", active: true }];
@@ -31,6 +33,12 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     if (path === "/api/session") return route.fulfill({ json: session() });
     if (path === "/api/session/active-organization" && method === "PUT") { organizationId = Number(body?.organizationId); return route.fulfill({ json: { ok: true, ...session() } }); }
     if (["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path)) return route.fulfill({ json: { ok: true, projects: [] } });
+    if (path === "/api/organizations/1/roadmaps/1/phases" && method === "POST") {
+      const phase = { id: phases.length + 1, name: String(body?.name), color: "#c5a059", sortOrder: phases.length };
+      phases.push(phase);
+      if (options.losePhaseReply) return route.fulfill({ status: 503, json: { ok: false } });
+      return route.fulfill({ status: 201, json: { ok: true, phase } });
+    }
     const roadmapsMatch = path.match(/^\/api\/organizations\/(\d+)\/roadmaps(?:\/(\d+))?$/);
     if (roadmapsMatch) {
       const requestedOrganization = Number(roadmapsMatch[1]), roadmapId = Number(roadmapsMatch[2] || 1);
@@ -45,7 +53,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       const params = url.searchParams;
       const source = requestedOrganization === 2 ? state.slice(0, 4) : roadmapId === 2 ? state.slice(0, 3) : state;
       const filtered = source.filter(task => (!params.get("search") || task.title.toLowerCase().includes(params.get("search")!.toLowerCase())) && (!params.get("status") || task.status === params.get("status")) && (!params.get("phaseId") || String(task.phaseId) === params.get("phaseId")) && (!params.get("assigneeId") || String(task.assigneeId) === params.get("assigneeId")));
-      const bundle: RoadmapBundle = { roadmap: selectedRoadmap, phases: [{ id: 1, name: "Planejamento", color: "#c5a059", sortOrder: 0 }, { id: 2, name: "Validação", color: "#c5a059", sortOrder: 1 }], assignees: [{ id: 2, name: "Ana Souza" }, { id: 3, name: "Bruno Lima" }], metrics: { progress: filtered.length ? Math.round(filtered.reduce((sum, task) => sum + task.progress, 0) / filtered.length) : 0, inProgress: filtered.filter(task => task.status === "in_progress").length, overdue: 0, blocked: 0, nextMilestone: filtered.find(task => task.isMilestone) ?? null }, tasks: filtered.map(task => ({ ...task, roadmapId })) };
+      const bundle: RoadmapBundle = { roadmap: selectedRoadmap, phases: requestedOrganization === 1 && roadmapId === 1 ? phases : initialPhases, assignees: [{ id: 2, name: "Ana Souza" }, { id: 3, name: "Bruno Lima" }], metrics: { progress: filtered.length ? Math.round(filtered.reduce((sum, task) => sum + task.progress, 0) / filtered.length) : 0, inProgress: filtered.filter(task => task.status === "in_progress").length, overdue: 0, blocked: 0, nextMilestone: filtered.find(task => task.isMilestone) ?? null }, tasks: filtered.map(task => ({ ...task, roadmapId })) };
       return route.fulfill({ json: bundle });
     }
     if (/\/roadmaps\/1\/tasks\/\d+\/comments$/.test(path)) {
@@ -85,6 +93,130 @@ async function expectFullWidthFilters(page: Page) {
   expect(gap, "Filters fill the available panel width").toBeLessThanOrEqual(1);
 }
 test.afterEach(async ({ page }) => { expect(errors.get(page) ?? []).toEqual([]); expect(writes.get(page) ?? []).toEqual([]); });
+
+test("Nova fase updates the filter and editor while preserving an open draft", async ({ page }) => {
+  const { requests } = await setup(page);
+  await shell(page).getByRole("button", { name: "Fases", exact: true }).click();
+  await page.getByRole("dialog", { name: "Fases" }).getByRole("button", { name: "Fechar fases" }).click();
+  await shell(page).getByRole("button", { name: "Nova tarefa" }).click();
+  const draft = page.getByRole("dialog", { name: "Nova tarefa" });
+  await draft.getByLabel("Título").fill("Rascunho preservado");
+  await draft.getByRole("button", { name: "Fases", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Homologação");
+  await panel.getByRole("button", { name: "Criar fase" }).dblclick();
+  await expect(panel.getByRole("listitem").filter({ hasText: "Homologação" })).toHaveCount(1);
+  await panel.getByRole("button", { name: "Fechar fases" }).click();
+  await expect(draft.getByLabel("Título")).toHaveValue("Rascunho preservado");
+  await draft.getByRole("combobox", { name: "Fase", exact: true }).click();
+  await page.getByRole("listbox", { name: "Opções: Fase", exact: true }).getByRole("option", { name: "Homologação" }).click();
+  await draft.getByRole("button", { name: "Fechar", exact: true }).click();
+  await choose(page, "Fase", "Homologação");
+  expect(requests.filter(r => r.method === "POST").map(r => r.path)).toEqual(["/api/organizations/1/roadmaps/1/phases"]);
+});
+
+test("confirmed phase survives a failed read and a read-only retry keeps the draft intact", async ({ page }) => {
+  const { requests, state } = await setup(page);
+  const originalTasks = structuredClone(state);
+  await shell(page).getByRole("button", { name: "Nova tarefa" }).click();
+  const draft = page.getByRole("dialog", { name: "Nova tarefa" });
+  const title = draft.getByLabel("Título");
+  const phase = draft.getByRole("combobox", { name: "Fase", exact: true });
+  await title.fill("Revisão em andamento");
+  await phase.selectOption("2");
+  await draft.getByRole("button", { name: "Fases", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Homologação");
+  const calls: string[] = [];
+  page.on("request", req => {
+    if (/\/roadmaps\/1(?:\/phases)?$/.test(new URL(req.url()).pathname)) calls.push(req.method());
+  });
+  await page.route(url => url.pathname === "/api/organizations/1/roadmaps/1", route => route.fulfill({ status: 503, json: { ok: false } }), { times: 1 });
+  await panel.getByRole("button", { name: "Criar fase" }).dblclick();
+  await expect(panel.getByRole("status")).toHaveText("A fase foi criada, mas a lista não foi atualizada");
+  await expect(panel.getByRole("listitem").filter({ hasText: "Homologação" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Atualizar lista" }).click();
+  await expect(panel.getByRole("status")).toHaveText("Fase criada: Homologação.");
+  await expect(panel.getByRole("listitem").filter({ hasText: "Homologação" })).toHaveCount(1);
+  await panel.getByRole("button", { name: "Fechar fases" }).click();
+  await expect(title).toHaveValue("Revisão em andamento");
+  await expect(phase).toHaveValue("2");
+  await expect(phase.locator("option").filter({ hasText: "Homologação" })).toHaveCount(1);
+  const filter = shell(page).locator(".roadmap-filters").getByRole("combobox", { name: "Fase", exact: true });
+  await expect(filter.locator("option").filter({ hasText: "Homologação" })).toHaveCount(1);
+  await expect(filter).toHaveValue("");
+  expect(calls).toEqual(["POST", "GET", "GET"]);
+  expect(requests.filter(r => r.method !== "GET").map(r => r.path)).toEqual(["/api/organizations/1/roadmaps/1/phases"]);
+  expect(state).toEqual(originalTasks);
+});
+
+test("an uncertain phase write requires a successful read even after reopening the panel", async ({ page }) => {
+  const { requests } = await setup(page, { losePhaseReply: true });
+  const open = shell(page).getByRole("button", { name: "Fases", exact: true });
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  await open.click();
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Validação final");
+  await page.route(url => url.pathname === "/api/organizations/1/roadmaps/1", route => route.fulfill({ status: 503, json: { ok: false } }), { times: 1 });
+  await panel.getByRole("button", { name: "Criar fase" }).click();
+  await expect(panel.getByRole("status")).toContainText("Não foi possível confirmar a criação");
+  await panel.getByRole("button", { name: "Fechar fases" }).click();
+  await open.click();
+  await expect(panel.getByRole("button", { name: /Criar fase|Nova fase/ })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Atualizar lista" }).click();
+  await expect(panel.getByRole("status")).toHaveText("A fase consta na lista atualizada.");
+  await expect(panel.getByRole("listitem").filter({ hasText: "Validação final" })).toHaveCount(1);
+  expect(requests.filter(r => r.method === "POST")).toHaveLength(1);
+});
+
+test("an uncertain phase write missing from a fresh list allows only an explicit resubmission", async ({ page }) => {
+  await setup(page);
+  await shell(page).getByRole("button", { name: "Fases", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Homologação");
+  const calls: string[] = [];
+  page.on("request", req => {
+    if (/\/roadmaps\/1(?:\/phases)?$/.test(new URL(req.url()).pathname)) calls.push(req.method());
+  });
+  await page.route("**/roadmaps/1/phases", route => route.fulfill({ status: 503, json: { ok: false } }), { times: 1 });
+  await panel.getByRole("button", { name: "Criar fase" }).click();
+  await expect(panel.getByRole("status")).toContainText("A fase não consta na lista atualizada");
+  await expect(panel.getByLabel("Nome da fase")).toHaveValue("Homologação");
+  expect(calls).toEqual(["POST", "GET"]);
+  await panel.getByRole("button", { name: "Criar fase" }).click();
+  await expect(panel.getByRole("status")).toHaveText("Fase criada: Homologação.");
+  expect(calls).toEqual(["POST", "GET", "POST", "GET"]);
+});
+
+test("a phase read abandoned on navigation cannot confirm an update on another Roadmap", async ({ page }) => {
+  const { requests } = await setup(page, { multipleRoadmaps: true });
+  const panel = page.getByRole("dialog", { name: "Fases", exact: true });
+  const open = shell(page).getByRole("button", { name: "Fases", exact: true });
+  await open.click();
+  await panel.getByRole("button", { name: "Nova fase" }).click();
+  await panel.getByLabel("Nome da fase").fill("Só no primeiro Roadmap");
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname === "/api/organizations/1/roadmaps/1", async route => {
+    await waiting;
+    await route.fallback();
+  }, { times: 1 });
+  const readStarted = page.waitForRequest(req => new URL(req.url()).pathname === "/api/organizations/1/roadmaps/1");
+  await panel.getByRole("button", { name: "Criar fase" }).click();
+  await readStarted;
+  try {
+    await panel.getByRole("button", { name: "Fechar fases" }).click();
+    await choose(page, "Roadmap ativo", "Outro planejamento");
+    await open.click();
+    await expect(panel.getByRole("button", { name: "Nova fase" })).toBeVisible();
+  } finally { release(); }
+  await expect(panel.getByRole("status")).toHaveCount(0);
+  await expect(panel.getByRole("listitem").filter({ hasText: "Só no primeiro Roadmap" })).toHaveCount(0);
+  expect(requests.filter(r => r.method === "POST")).toHaveLength(1);
+});
 
 test("minimal header, Gantt and shared quantity footer remain stable with many tasks", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 }); await setup(page);
@@ -255,6 +387,7 @@ test("editing a task toggles its milestone and moves phase without resetting sch
 
 test("read-only task details keep management controls disabled", async ({ page }) => {
   await setup(page, { dataset: tasks.slice(0, 1), role: "viewer" });
+  await expect(shell(page).getByRole("button", { name: "Fases", exact: true })).toHaveCount(0);
   await expect(shell(page).getByRole("button", { name: "Nova tarefa", exact: true })).toHaveCount(0);
   await shell(page).locator(".roadmap-gantt-row").first().click();
   const drawer = page.getByRole("dialog");
