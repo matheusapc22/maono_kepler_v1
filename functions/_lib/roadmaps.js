@@ -178,6 +178,10 @@ const dependencyTasks = `SELECT t.id FROM roadmap_tasks t
   WHERE t.organization_id=?1 AND t.roadmap_id=?2 AND r.status <> 'archived'
     AND t.archived_at IS NULL AND t.id IN (?3, ?4)`;
 
+const dependencyEndpoints = `FROM roadmap_dependencies d
+  JOIN roadmap_tasks p ON p.id=d.predecessor_task_id AND p.organization_id=d.organization_id AND p.roadmap_id=d.roadmap_id
+  JOIN roadmap_tasks s ON s.id=d.successor_task_id AND s.organization_id=d.organization_id AND s.roadmap_id=d.roadmap_id`;
+
 export async function getTaskDependencies(env, organizationId, roadmapId, taskId) {
   const database = db(env);
   const [focus, links, options] = await database.batch([
@@ -185,9 +189,7 @@ export async function getTaskDependencies(env, organizationId, roadmapId, taskId
     database.prepare(`SELECT d.id, p.id AS predecessorTaskId, s.id AS successorTaskId,
         CASE WHEN p.archived_at IS NULL THEN p.title ELSE 'Tarefa arquivada' END AS predecessorTitle,
         CASE WHEN s.archived_at IS NULL THEN s.title ELSE 'Tarefa arquivada' END AS successorTitle
-      FROM roadmap_dependencies d
-      JOIN roadmap_tasks p ON p.id=d.predecessor_task_id AND p.organization_id=d.organization_id AND p.roadmap_id=d.roadmap_id
-      JOIN roadmap_tasks s ON s.id=d.successor_task_id AND s.organization_id=d.organization_id AND s.roadmap_id=d.roadmap_id
+      ${dependencyEndpoints}
       WHERE d.organization_id=?1 AND d.roadmap_id=?2 AND (s.id=?3 OR p.id=?3)
       ORDER BY d.id`).bind(organizationId, roadmapId, taskId),
     database.prepare(`SELECT id, title FROM roadmap_tasks WHERE organization_id=? AND roadmap_id=?
@@ -198,7 +200,7 @@ export async function getTaskDependencies(env, organizationId, roadmapId, taskId
 }
 
 function dependencyEvent(database, organizationId, roadmapId, taskId, user, metadata) {
-  // changes() refers to the guarded INSERT/DELETE immediately before this statement.
+  // changes() refers to the guarded dependency insert immediately before this statement.
   return database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, task_id, actor_user_id, event_type, metadata)
     SELECT ?, ?, ?, ?, 'roadmap.dependency.changed', ? WHERE changes()=1`)
     .bind(organizationId, roadmapId, taskId, user.id, JSON.stringify(metadata));
@@ -214,7 +216,10 @@ export async function createDependency(env, organizationId, roadmapId, taskId, u
   const [insert, , rejection] = await database.batch([
     database.prepare(`WITH RECURSIVE reachable(id) AS (
       SELECT ?4 UNION SELECT d.successor_task_id FROM roadmap_dependencies d
-      JOIN reachable r ON r.id=d.predecessor_task_id WHERE d.organization_id=?1 AND d.roadmap_id=?2
+      JOIN reachable r ON r.id=d.predecessor_task_id
+      JOIN roadmap_tasks next ON next.id=d.successor_task_id AND next.organization_id=d.organization_id
+        AND next.roadmap_id=d.roadmap_id AND next.archived_at IS NULL
+      WHERE d.organization_id=?1 AND d.roadmap_id=?2
     )
     INSERT INTO roadmap_dependencies (organization_id, roadmap_id, predecessor_task_id, successor_task_id, created_by)
     SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT count(*) FROM (${dependencyTasks}))=2
@@ -236,13 +241,19 @@ export async function createDependency(env, organizationId, roadmapId, taskId, u
 
 export async function deleteDependency(env, organizationId, roadmapId, taskId, dependencyId, user) {
   const database = db(env);
-  const [removed] = await database.batch([
-    database.prepare(`DELETE FROM roadmap_dependencies WHERE id=?1 AND organization_id=?2 AND roadmap_id=?3 AND successor_task_id=?4
-      AND EXISTS (SELECT 1 FROM organization_roadmaps WHERE id=?3 AND organization_id=?2 AND status <> 'archived')
-      AND EXISTS (SELECT 1 FROM roadmap_tasks WHERE id=?4 AND organization_id=?2 AND roadmap_id=?3 AND archived_at IS NULL)
-      AND EXISTS (SELECT 1 FROM roadmap_tasks WHERE id=roadmap_dependencies.predecessor_task_id AND organization_id=?2 AND roadmap_id=?3)`)
-      .bind(dependencyId, organizationId, roadmapId, taskId),
-    dependencyEvent(database, organizationId, roadmapId, taskId, user, { action: "deleted", dependencyId }),
+  // Capture both endpoints before deleting the row. D1 commits the event and removal together.
+  const [, removed] = await database.batch([
+    database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, task_id, actor_user_id, event_type, metadata)
+      SELECT d.organization_id, d.roadmap_id, s.id, ?5, 'roadmap.dependency.changed',
+        json_object('action','deleted','dependencyId',d.id,'predecessorId',p.id,'successorId',s.id)
+      ${dependencyEndpoints}
+      JOIN organization_roadmaps r ON r.id=d.roadmap_id AND r.organization_id=d.organization_id
+      WHERE d.organization_id=?1 AND d.roadmap_id=?2 AND d.id=?4 AND r.status <> 'archived'
+        AND ((p.id=?3 AND p.archived_at IS NULL) OR (s.id=?3 AND s.archived_at IS NULL))`)
+      .bind(organizationId, roadmapId, taskId, dependencyId, user.id),
+    database.prepare(`DELETE FROM roadmap_dependencies
+      WHERE id=? AND organization_id=? AND roadmap_id=? AND changes()=1`)
+      .bind(dependencyId, organizationId, roadmapId),
   ]);
   if (!removed.meta.changes) throw apiError("Dependência não encontrada.", 404, "DEPENDENCY_NOT_FOUND");
 }

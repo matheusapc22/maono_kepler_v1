@@ -114,7 +114,7 @@ export function linkPredecessor(organizationId: number | string, roadmapId: numb
   });
 }
 
-export function unlinkPredecessor(organizationId: number | string, roadmapId: number, taskId: number, dependencyId: number) {
+export function removeTaskDependency(organizationId: number | string, roadmapId: number, taskId: number, dependencyId: number) {
   return request(`${taskDependenciesUrl(organizationId, roadmapId, taskId)}/${dependencyId}`, { method: "DELETE" });
 }
 

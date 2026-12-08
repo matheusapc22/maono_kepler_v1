@@ -5,7 +5,7 @@ import { PERMISSION } from "../../../access-control/permissions";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { apiErrorDiagnostic } from "../../../lib/error-contract";
 import { normalizeUserError } from "../../../lib/user-error-catalog";
-import { getTaskDependencies, linkPredecessor, unlinkPredecessor } from "./roadmap-api";
+import { getTaskDependencies, linkPredecessor, removeTaskDependency } from "./roadmap-api";
 import type { RoadmapTaskDependencies } from "./roadmap-types";
 
 type Props = { organizationId: number | string; roadmapId: number; taskId: number };
@@ -63,7 +63,7 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
     setNotice("");
     try {
       if (dependencyId !== undefined)
-        await unlinkPredecessor(organizationId, roadmapId, taskId, dependencyId);
+        await removeTaskDependency(organizationId, roadmapId, taskId, dependencyId);
       else await linkPredecessor(organizationId, roadmapId, taskId, Number(choice));
       setChoice("");
       setSearch("");
@@ -87,35 +87,33 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
         !linked.has(task.id) && `#${task.id} ${task.title}`.toLocaleLowerCase("pt-BR").includes(term),
     ) ?? [];
 
+  function renderLink(id: number, relatedId: number, title: string) {
+    const label = `${title} (#${relatedId})`;
+    return (
+      <li key={id}>
+        {label}{" "}
+        {manage && (
+          <button
+            type="button"
+            className="mm-button"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(`Remover o vínculo com ${label}?`)) void change(id);
+            }}
+          >
+            Remover vínculo
+          </button>
+        )}
+      </li>
+    );
+  }
+
   return (
     <section className="roadmap-dependencies" aria-label="Dependências">
       <h4>Depende de</h4>
       {data &&
         (incoming.length ? (
-          <ul>
-            {incoming.map((link) => (
-              <li key={link.id}>
-                {link.predecessorTitle} (#{link.predecessorTaskId}){" "}
-                {manage && (
-                  <button
-                    type="button"
-                    className="mm-button"
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          `Remover o vínculo com ${link.predecessorTitle} (#${link.predecessorTaskId})?`,
-                        )
-                      )
-                        void change(link.id);
-                    }}
-                  >
-                    Remover vínculo
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          <ul>{incoming.map((link) => renderLink(link.id, link.predecessorTaskId, link.predecessorTitle))}</ul>
         ) : (
           <div>Nenhuma predecessora.</div>
         ))}
@@ -157,13 +155,7 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
       <h4>É predecessora de</h4>
       {data &&
         (outgoing.length ? (
-          <ul>
-            {outgoing.map((link) => (
-              <li key={link.id}>
-                {link.successorTitle} (#{link.successorTaskId})
-              </li>
-            ))}
-          </ul>
+          <ul>{outgoing.map((link) => renderLink(link.id, link.successorTaskId, link.successorTitle))}</ul>
         ) : (
           <div>Nenhuma sucessora.</div>
         ))}
