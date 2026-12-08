@@ -6,6 +6,7 @@ import type {
   RoadmapPhase,
   RoadmapSummary,
   RoadmapTask,
+  RoadmapTaskDependencies,
 } from "./roadmap-types";
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -94,6 +95,27 @@ export async function deleteRoadmapTask(
   await request(`${base(organizationId)}/${roadmapId}/tasks/${taskId}`, {
     method: "DELETE",
   });
+}
+
+const taskDependenciesUrl = (organizationId: number | string, roadmapId: number, taskId: number) =>
+  `${base(organizationId)}/${roadmapId}/tasks/${taskId}/dependencies`;
+
+export async function getTaskDependencies(organizationId: number | string, roadmapId: number, taskId: number, signal?: AbortSignal) {
+  const data = await request<RoadmapTaskDependencies>(taskDependenciesUrl(organizationId, roadmapId, taskId), { signal });
+  if (!Array.isArray(data?.links) || !Array.isArray(data?.candidates)) {
+    throw new Error("Não foi possível carregar as dependências desta tarefa.");
+  }
+  return data;
+}
+
+export function linkPredecessor(organizationId: number | string, roadmapId: number, taskId: number, predecessorTaskId: number) {
+  return request(taskDependenciesUrl(organizationId, roadmapId, taskId), {
+    method: "POST", body: JSON.stringify({ predecessorTaskId }),
+  });
+}
+
+export function removeTaskDependency(organizationId: number | string, roadmapId: number, taskId: number, dependencyId: number) {
+  return request(`${taskDependenciesUrl(organizationId, roadmapId, taskId)}/${dependencyId}`, { method: "DELETE" });
 }
 
 export async function listTaskComments(

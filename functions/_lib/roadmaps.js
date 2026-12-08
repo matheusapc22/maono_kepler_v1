@@ -172,26 +172,90 @@ export async function createPhase(env, organizationId, roadmapId, user, payload)
   throw apiError("As fases mudaram. Confira a lista e tente novamente.", 409, "PHASE_LIST_CHANGED");
 }
 
+// Both task IDs are checked against the same live roadmap (a task FK alone is not a scope check).
+const dependencyTasks = `SELECT t.id FROM roadmap_tasks t
+  JOIN organization_roadmaps r ON r.id=t.roadmap_id AND r.organization_id=t.organization_id
+  WHERE t.organization_id=?1 AND t.roadmap_id=?2 AND r.status <> 'archived'
+    AND t.archived_at IS NULL AND t.id IN (?3, ?4)`;
+
+const dependencyEndpoints = `FROM roadmap_dependencies d
+  JOIN roadmap_tasks p ON p.id=d.predecessor_task_id AND p.organization_id=d.organization_id AND p.roadmap_id=d.roadmap_id
+  JOIN roadmap_tasks s ON s.id=d.successor_task_id AND s.organization_id=d.organization_id AND s.roadmap_id=d.roadmap_id`;
+
+export async function getTaskDependencies(env, organizationId, roadmapId, taskId) {
+  const database = db(env);
+  const [focus, links, options] = await database.batch([
+    database.prepare(dependencyTasks).bind(organizationId, roadmapId, taskId, taskId),
+    database.prepare(`SELECT d.id, p.id AS predecessorTaskId, s.id AS successorTaskId,
+        CASE WHEN p.archived_at IS NULL THEN p.title ELSE 'Tarefa arquivada' END AS predecessorTitle,
+        CASE WHEN s.archived_at IS NULL THEN s.title ELSE 'Tarefa arquivada' END AS successorTitle
+      ${dependencyEndpoints}
+      WHERE d.organization_id=?1 AND d.roadmap_id=?2 AND (s.id=?3 OR p.id=?3)
+      ORDER BY d.id`).bind(organizationId, roadmapId, taskId),
+    database.prepare(`SELECT id, title FROM roadmap_tasks WHERE organization_id=? AND roadmap_id=?
+      AND archived_at IS NULL AND id<>? ORDER BY title, id`).bind(organizationId, roadmapId, taskId),
+  ]);
+  if (!focus.results.length) throw apiError("Tarefa não encontrada.", 404, "TASK_NOT_FOUND");
+  return { links: links.results, candidates: options.results };
+}
+
+function dependencyEvent(database, organizationId, roadmapId, taskId, user, metadata) {
+  // changes() refers to the guarded dependency insert immediately before this statement.
+  return database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, task_id, actor_user_id, event_type, metadata)
+    SELECT ?, ?, ?, ?, 'roadmap.dependency.changed', ? WHERE changes()=1`)
+    .bind(organizationId, roadmapId, taskId, user.id, JSON.stringify(metadata));
+}
+
 export async function createDependency(env, organizationId, roadmapId, taskId, user, payload) {
   const predecessorId = positiveId(payload.predecessorTaskId, "Predecessora");
   const successorId = positiveId(taskId, "Sucessora");
-  if (predecessorId === successorId) throw apiError("Uma tarefa não pode depender dela mesma.", 400, "DEPENDENCY_CYCLE");
-  const rows = await db(env).prepare(`SELECT id FROM roadmap_tasks WHERE organization_id=? AND roadmap_id=? AND id IN (?,?) AND archived_at IS NULL`).bind(organizationId, roadmapId, predecessorId, successorId).all();
-  if ((rows.results || []).length !== 2) throw apiError("Tarefa da dependência não encontrada.", 404, "TASK_NOT_FOUND");
-  const cycle = await db(env).prepare(`WITH RECURSIVE chain(id) AS (
-    SELECT successor_task_id FROM roadmap_dependencies WHERE organization_id=? AND roadmap_id=? AND predecessor_task_id=?
-    UNION SELECT d.successor_task_id FROM roadmap_dependencies d JOIN chain c ON d.predecessor_task_id=c.id WHERE d.organization_id=? AND d.roadmap_id=?
-  ) SELECT 1 AS found FROM chain WHERE id=? LIMIT 1`).bind(organizationId, roadmapId, successorId, organizationId, roadmapId, predecessorId).first();
-  if (cycle) throw apiError("A dependência criaria um ciclo.", 400, "DEPENDENCY_CYCLE");
-  const result = await db(env).prepare(`INSERT INTO roadmap_dependencies (organization_id, roadmap_id, predecessor_task_id, successor_task_id, created_by) VALUES (?, ?, ?, ?, ?)`).bind(organizationId, roadmapId, predecessorId, successorId, user.id).run();
-  await event(env, organizationId, roadmapId, successorId, user.id, "roadmap.dependency.changed", { action: "created", predecessorId });
-  return { id: result.meta?.last_row_id, predecessorTaskId: predecessorId, successorTaskId: successorId, type: "finish_to_start" };
+  const database = db(env);
+  const args = [organizationId, roadmapId, predecessorId, successorId];
+  const samePair = `SELECT 1 FROM roadmap_dependencies WHERE organization_id=?1 AND roadmap_id=?2
+    AND predecessor_task_id=?3 AND successor_task_id=?4`;
+  const [insert, , rejection] = await database.batch([
+    database.prepare(`WITH RECURSIVE reachable(id) AS (
+      SELECT ?4 UNION SELECT d.successor_task_id FROM roadmap_dependencies d
+      JOIN reachable r ON r.id=d.predecessor_task_id
+      JOIN roadmap_tasks next ON next.id=d.successor_task_id AND next.organization_id=d.organization_id
+        AND next.roadmap_id=d.roadmap_id AND next.archived_at IS NULL
+      WHERE d.organization_id=?1 AND d.roadmap_id=?2
+    )
+    INSERT INTO roadmap_dependencies (organization_id, roadmap_id, predecessor_task_id, successor_task_id, created_by)
+    SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT count(*) FROM (${dependencyTasks}))=2
+      AND NOT EXISTS (${samePair}) AND NOT EXISTS (SELECT 1 FROM reachable WHERE id=?3)
+    RETURNING id`).bind(...args, user.id),
+    dependencyEvent(database, organizationId, roadmapId, successorId, user, { action: "created", predecessorId }),
+    // Classify a rejected write within the same snapshot, without emitting another event.
+    database.prepare(`SELECT CASE WHEN ?3=?4 THEN 'cycle'
+      WHEN (SELECT count(*) FROM (${dependencyTasks}))<>2 THEN 'scope'
+      WHEN EXISTS (${samePair}) THEN 'duplicate' ELSE 'cycle' END AS reason WHERE changes()=0`).bind(...args),
+  ]);
+  const row = insert.results[0];
+  if (row) return { id: row.id, predecessorTaskId: predecessorId, successorTaskId: successorId, type: "finish_to_start" };
+  const reason = rejection.results[0]?.reason;
+  if (reason === "scope") throw apiError("Tarefa da dependência não encontrada.", 404, "TASK_NOT_FOUND");
+  if (reason === "duplicate") throw apiError("Este vínculo já existe.", 409, "DEPENDENCY_EXISTS");
+  throw apiError("A dependência criaria um ciclo.", 400, "DEPENDENCY_CYCLE");
 }
 
 export async function deleteDependency(env, organizationId, roadmapId, taskId, dependencyId, user) {
-  const result = await db(env).prepare(`DELETE FROM roadmap_dependencies WHERE id=? AND organization_id=? AND roadmap_id=? AND successor_task_id=?`).bind(dependencyId, organizationId, roadmapId, taskId).run();
-  if (!result.meta?.changes) throw apiError("Dependência não encontrada.", 404, "DEPENDENCY_NOT_FOUND");
-  await event(env, organizationId, roadmapId, taskId, user.id, "roadmap.dependency.changed", { action: "deleted", dependencyId });
+  const database = db(env);
+  // Capture both endpoints before deleting the row. D1 commits the event and removal together.
+  const [, removed] = await database.batch([
+    database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, task_id, actor_user_id, event_type, metadata)
+      SELECT d.organization_id, d.roadmap_id, s.id, ?5, 'roadmap.dependency.changed',
+        json_object('action','deleted','dependencyId',d.id,'predecessorId',p.id,'successorId',s.id)
+      ${dependencyEndpoints}
+      JOIN organization_roadmaps r ON r.id=d.roadmap_id AND r.organization_id=d.organization_id
+      WHERE d.organization_id=?1 AND d.roadmap_id=?2 AND d.id=?4 AND r.status <> 'archived'
+        AND ((p.id=?3 AND p.archived_at IS NULL) OR (s.id=?3 AND s.archived_at IS NULL))`)
+      .bind(organizationId, roadmapId, taskId, dependencyId, user.id),
+    database.prepare(`DELETE FROM roadmap_dependencies
+      WHERE id=? AND organization_id=? AND roadmap_id=? AND changes()=1`)
+      .bind(dependencyId, organizationId, roadmapId),
+  ]);
+  if (!removed.meta.changes) throw apiError("Dependência não encontrada.", 404, "DEPENDENCY_NOT_FOUND");
 }
 
 export async function getRoadmapBundle(env, organizationId, roadmapId, query = {}) {

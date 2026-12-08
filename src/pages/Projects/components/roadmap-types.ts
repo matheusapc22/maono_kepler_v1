@@ -29,3 +29,8 @@ export const ROADMAP_STATUS_LABELS: Record<RoadmapTaskStatus, string> = {
   completed: "Concluído", blocked: "Bloqueado", cancelled: "Cancelado",
 };
 export const ROADMAP_PRIORITY_LABELS: Record<RoadmapPriority, string> = { low: "Baixa", normal: "Normal", high: "Alta", critical: "Crítica" };
+
+export type RoadmapTaskDependencies = {
+  links: { id: number; predecessorTaskId: number; predecessorTitle: string; successorTaskId: number; successorTitle: string }[];
+  candidates: { id: number; title: string }[];
+};

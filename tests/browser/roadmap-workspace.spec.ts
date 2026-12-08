@@ -13,7 +13,8 @@ const tasks: RoadmapTask[] = Array.from({ length: 36 }, (_, index) => ({
 }));
 const errors = new WeakMap<Page, string[]>();
 const writes = new WeakMap<Page, string[]>();
-type FixtureOptions = { losePhaseReply?: boolean; dataset?: RoadmapTask[]; emptyIndex?: boolean; fail?: boolean; failIndex?: boolean; delay?: Promise<void>; indexDelay?: Promise<void>; role?: string; multipleRoadmaps?: boolean; beforeIndex?: (organizationId: number) => Promise<void>; beforeBundle?: (params: URLSearchParams, context: { organizationId: number; roadmapId: number }) => Promise<void> };
+type FixtureLink = { id: number; predecessorTaskId: number; successorTaskId: number };
+type FixtureOptions = { links?: FixtureLink[]; losePhaseReply?: boolean; dataset?: RoadmapTask[]; emptyIndex?: boolean; fail?: boolean; failIndex?: boolean; delay?: Promise<void>; indexDelay?: Promise<void>; role?: string; multipleRoadmaps?: boolean; beforeIndex?: (organizationId: number) => Promise<void>; beforeBundle?: (params: URLSearchParams, context: { organizationId: number; roadmapId: number }) => Promise<void> };
 async function setup(page: Page, options: FixtureOptions = {}) {
   const state = structuredClone(options.dataset ?? tasks);
   const initialPhases = [{ id: 1, name: "Planejamento", color: "#c5a059", sortOrder: 0 }, { id: 2, name: "Validação", color: "#c5a059", sortOrder: 1 }];
@@ -25,6 +26,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   errors.set(page, []); writes.set(page, []);
   page.on("pageerror", error => errors.get(page)?.push(error.message));
   page.on("console", message => { if (message.type() === "error" && !message.text().includes("503")) errors.get(page)?.push(message.text()); });
+  const links = structuredClone(options.links ?? []);
   await page.clock.setFixedTime(new Date(NOW));
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
@@ -58,6 +60,27 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     }
     if (/\/roadmaps\/1\/tasks\/\d+\/comments$/.test(path)) {
       return route.fulfill({ json: { comments: method === "POST" ? [{ id: 1, content: body?.content, authorId: 1, authorName: "Operador de demonstração", createdAt: NOW }] : [] } });
+    }
+    const depsMatch = path.match(/^\/api\/organizations\/1\/roadmaps\/1\/tasks\/(\d+)\/dependencies(?:\/(\d+))?$/);
+    if (depsMatch) {
+      const taskId = Number(depsMatch[1]);
+      if (method === "POST") {
+        const dependency = { id: links.length + 1, predecessorTaskId: Number(body?.predecessorTaskId), successorTaskId: taskId };
+        links.push(dependency);
+        return route.fulfill({ status: 201, json: { ok: true, dependency } });
+      }
+      if (method === "DELETE") {
+        const index = links.findIndex(link => link.id === Number(depsMatch[2]) && (link.successorTaskId === taskId || link.predecessorTaskId === taskId));
+        if (index < 0) return route.fulfill({ status: 404, json: { ok: false, code: "DEPENDENCY_NOT_FOUND" } });
+        links.splice(index, 1);
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: { ok: true, candidates: state.filter(t => t.id !== taskId),
+        links: links.filter(l => l.predecessorTaskId === taskId || l.successorTaskId === taskId).map(l => ({ ...l,
+          predecessorTitle: state.find(t => t.id === l.predecessorTaskId)?.title ?? "Tarefa arquivada",
+          successorTitle: state.find(t => t.id === l.successorTaskId)?.title ?? "Tarefa arquivada",
+        })),
+      } });
     }
     const taskMatch = path.match(/\/roadmaps\/1\/tasks\/(\d+)$/);
     if (taskMatch && method === "PATCH") {
@@ -356,6 +379,78 @@ test("empty roadmap collection and read-only access preserve permission controls
   await expect(shell(page).locator(".roadmap-pagination")).toHaveCount(0);
 });
 
+test("an incomplete dependency response keeps the task editor usable and can be retried", async ({ page }) => {
+  await setup(page);
+  await page.route("**/tasks/1/dependencies", route => route.fulfill({ json: { ok: true } }), { times: 1 });
+  await shell(page).locator(".roadmap-gantt-row").first().click();
+  const drawer = page.getByRole("dialog");
+  const panel = drawer.getByRole("region", { name: "Dependências" });
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await drawer.getByLabel("Título", { exact: true }).fill("Rascunho preservado");
+  await panel.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(panel.getByText("Nenhuma predecessora.")).toBeVisible();
+  await expect(drawer.getByLabel("Título", { exact: true })).toHaveValue("Rascunho preservado");
+});
+
+test("dependency survives a filtered page and is visible from both tasks", async ({ page }) => {
+  const { requests } = await setup(page);
+  const search = shell(page).getByRole("searchbox", { name: "Buscar tarefa" });
+  const drawer = page.getByRole("dialog");
+  await search.fill("Entrega 01");
+  await expect(shell(page).locator(".roadmap-gantt-row")).toHaveCount(1);
+  await shell(page).locator(".roadmap-gantt-row").click();
+  await drawer.getByRole("searchbox", { name: "Buscar predecessora" }).fill("Entrega 12");
+  await drawer.getByRole("combobox", { name: "Predecessora", exact: true }).click();
+  await page.getByRole("listbox", { name: "Opções: Predecessora", exact: true }).getByRole("option", { name: /Entrega 12/ }).click();
+  await drawer.getByRole("button", { name: "Vincular predecessora" }).click();
+  await expect(drawer.getByRole("listitem").filter({ hasText: "Entrega 12" })).toBeVisible();
+  await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
+  await search.fill("Entrega 12");
+  await shell(page).getByRole("row", { name: /Entrega 12/ }).click();
+  await expect(drawer.getByRole("listitem").filter({ hasText: "Entrega 01" })).toBeVisible();
+  await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
+  await search.fill("Entrega 01");
+  await shell(page).getByRole("row", { name: /Entrega 01/ }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await drawer.getByRole("button", { name: "Remover vínculo" }).click();
+  await expect(drawer.getByText("Nenhuma predecessora.")).toBeVisible();
+  expect(requests.filter(r => r.method !== "GET").map(r => r.method)).toEqual(["POST", "DELETE"]);
+});
+
+const historicalLinks = [
+  { id: 41, predecessorTaskId: 7, successorTaskId: 1 },
+  { id: 42, predecessorTaskId: 1, successorTaskId: 8 },
+];
+
+test("details remove archived successors and predecessors while preserving the open draft", async ({ page }) => {
+  const { state, requests } = await setup(page, { dataset: [tasks[0]], links: historicalLinks });
+  const originalTasks = structuredClone(state);
+  await shell(page).locator(".roadmap-gantt-row").click();
+  const drawer = page.getByRole("dialog");
+  const title = drawer.getByLabel("Título", { exact: true });
+  const phase = drawer.getByRole("combobox", { name: "Fase", exact: true });
+  const comment = drawer.getByPlaceholder("Adicione um comentário...");
+  const panel = drawer.getByRole("region", { name: "Dependências" });
+  await title.fill("Título em edição");
+  await phase.selectOption("2");
+  await comment.fill("Comentário em edição");
+  for (const [archivedId, emptyLabel] of [[8, "Nenhuma sucessora."], [7, "Nenhuma predecessora."]] as const) {
+    const link = panel.getByRole("listitem").filter({ hasText: `Tarefa arquivada (#${archivedId})` });
+    await expect(link).toBeVisible();
+    page.once("dialog", dialog => dialog.accept());
+    await link.getByRole("button", { name: "Remover vínculo" }).click();
+    await expect(panel.getByText(emptyLabel)).toBeVisible();
+  }
+  await expect(title).toHaveValue("Título em edição");
+  await expect(phase).toHaveValue("2");
+  await expect(comment).toHaveValue("Comentário em edição");
+  expect(requests.filter(r => r.method !== "GET").map(r => [r.method, r.path])).toEqual([
+    ["DELETE", "/api/organizations/1/roadmaps/1/tasks/1/dependencies/42"],
+    ["DELETE", "/api/organizations/1/roadmaps/1/tasks/1/dependencies/41"],
+  ]);
+  expect(state).toEqual(originalTasks);
+});
+
 test("editing a task toggles its milestone and moves phase without resetting schedule or progress", async ({ page }) => {
   const task = tasks[1];
   const { requests } = await setup(page, { dataset: [task] });
@@ -386,7 +481,7 @@ test("editing a task toggles its milestone and moves phase without resetting sch
 });
 
 test("read-only task details keep management controls disabled", async ({ page }) => {
-  await setup(page, { dataset: tasks.slice(0, 1), role: "viewer" });
+  await setup(page, { dataset: tasks.slice(0, 1), role: "viewer", links: historicalLinks });
   await expect(shell(page).getByRole("button", { name: "Fases", exact: true })).toHaveCount(0);
   await expect(shell(page).getByRole("button", { name: "Nova tarefa", exact: true })).toHaveCount(0);
   await shell(page).locator(".roadmap-gantt-row").first().click();
@@ -396,6 +491,10 @@ test("read-only task details keep management controls disabled", async ({ page }
   await expect(drawer.getByRole("combobox", { name: "Status", exact: true })).toBeDisabled();
   await expect(drawer.getByRole("button", { name: "Salvar tarefa", exact: true })).toHaveCount(0);
   await expect(drawer.getByRole("button", { name: "Arquivar", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("heading", { name: "É predecessora de" })).toBeVisible();
+  await expect(drawer.getByRole("listitem").filter({ hasText: "Tarefa arquivada" })).toHaveCount(2);
+  await expect(drawer.getByRole("button", { name: "Remover vínculo" })).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: "Vincular predecessora" })).toHaveCount(0);
   await expect(drawer.getByRole("button", { name: "Comentar", exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
 });
