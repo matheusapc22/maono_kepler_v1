@@ -100,3 +100,10 @@ body .roadmap-workspace .roadmap-list .roadmap-loading-row td:not(:first-child) 
 /* Keep native date pickers and progress controls aligned with the dark/gold workspace. */
 body .roadmap-workspace .roadmap-drawer { color-scheme: dark; }
 body .roadmap-workspace .roadmap-drawer :is(input[type="range"], input[type="checkbox"]) { accent-color: var(--maono-accent-bright); }
+
+.roadmap-phase-dialog { color-scheme: dark; width: min(26rem, 90vw); max-height: 80vh; padding: 1.25rem; border: 1px solid var(--maono-border, #514c40); border-radius: 12px; color: var(--mm-text, #edf0f2); background: var(--mm-bg-soft, #1b1c20); }
+.roadmap-phase-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.roadmap-phase-dialog header { display: flex; justify-content: space-between; align-items: center; }
+.roadmap-phase-dialog form, .roadmap-phase-dialog label { display: grid; gap: .5rem; }
+.roadmap-phase-dialog input { min-width: 0; padding: .5rem; }
+.roadmap-phase-dialog [role="status"] { margin-top: .75rem; }

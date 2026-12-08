@@ -137,13 +137,39 @@ export async function updateRoadmap(env, organizationId, roadmapId, user, payloa
   return archive ? null : roadmapRow(await getRoadmap(env, organizationId, roadmapId));
 }
 
+function phaseName(value) {
+  return value.normalize("NFC").trim().replace(/\s+/gu, " ");
+}
+
 export async function createPhase(env, organizationId, roadmapId, user, payload) {
-  await getRoadmap(env, organizationId, roadmapId);
-  const name = text(payload.name, "Nome da fase", 120, true);
+  const database = db(env);
+  const name = text(phaseName(typeof payload.name === "string" ? payload.name : ""), "Nome da fase", 120, true);
+  const key = name.toLocaleLowerCase("pt-BR");
   const color = /^#[0-9a-f]{6}$/i.test(String(payload.color || "")) ? payload.color : "#D6A84F";
-  const result = await db(env).prepare(`INSERT INTO roadmap_phases (organization_id, roadmap_id, name, color, sort_order) VALUES (?, ?, ?, ?, COALESCE((SELECT MAX(sort_order)+1 FROM roadmap_phases WHERE roadmap_id=?),0))`).bind(organizationId, roadmapId, name, color, roadmapId).run();
-  await event(env, organizationId, roadmapId, null, user.id, "roadmap.updated", { phaseCreated: result.meta?.last_row_id });
-  return { id: result.meta?.last_row_id, name, color };
+  // SQLite NOCASE is ASCII-only. Compare the unmodified legacy names in JS, then
+  // guard that snapshot with the high-water ID of this append-only collection.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await getRoadmap(env, organizationId, roadmapId);
+    const { results: phases } = await database.prepare(`SELECT id, name, active FROM roadmap_phases
+      WHERE organization_id=? AND roadmap_id=? ORDER BY id DESC`).bind(organizationId, roadmapId).all();
+    if (phases.some(p => p.active && phaseName(p.name).toLocaleLowerCase("pt-BR") === key)) {
+      throw apiError("Já existe uma fase ativa com esse nome.", 409, "PHASE_NAME_EXISTS");
+    }
+    const [insert] = await database.batch([
+      database.prepare(`INSERT INTO roadmap_phases (organization_id, roadmap_id, name, color, sort_order)
+        SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order) + 1, 0) FROM roadmap_phases
+        WHERE organization_id=? AND roadmap_id=?
+        HAVING COALESCE(MAX(id), 0)=?
+          AND EXISTS (SELECT 1 FROM organization_roadmaps WHERE organization_id=? AND id=? AND status <> 'archived')
+        RETURNING id, name, color, sort_order AS sortOrder`)
+        .bind(organizationId, roadmapId, name, color, organizationId, roadmapId, phases[0]?.id ?? 0, organizationId, roadmapId),
+      database.prepare(`INSERT INTO roadmap_events (organization_id, roadmap_id, actor_user_id, event_type, metadata)
+        SELECT ?, ?, ?, 'roadmap.updated', json_object('phaseCreated', last_insert_rowid()) WHERE changes()=1`)
+        .bind(organizationId, roadmapId, user.id),
+    ]);
+    if (insert.results.length) return insert.results[0];
+  }
+  throw apiError("As fases mudaram. Confira a lista e tente novamente.", 409, "PHASE_LIST_CHANGED");
 }
 
 // Both task IDs are checked against the same live roadmap (a task FK alone is not a scope check).
