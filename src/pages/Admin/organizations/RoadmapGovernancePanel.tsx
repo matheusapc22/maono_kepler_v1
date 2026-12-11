@@ -35,7 +35,7 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
   organizationId: number; organizationActive: boolean; active: boolean; footerHost: HTMLElement | null;
   disabled: boolean; onDenied: () => void; onDirtyChange: (dirty: boolean) => void; onBusy: (busy: boolean) => void;
 }) {
-  const formId = useId();
+  const formId = useId(), reasonLabelId = useId();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [intent, setIntent] = useState<'assign' | 'revoke'>('assign');
   const [userId, setUserId] = useState(''), [reason, setReason] = useState('');
@@ -170,7 +170,7 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
           {snapshot.candidates.map(candidate => <option key={candidate.id} value={candidate.id} disabled={candidate.id === manager?.id}>{candidate.name || candidate.email} · {candidate.email}</option>)}
         </MaonoSelect></label>}
         {intent === 'assign' && !snapshot.candidates.some(candidate => candidate.id !== manager?.id) && <p>Nenhum outro Admin com conta ativa e vínculo válido está disponível para nomeação.</p>}
-        <label>Justificativa da alteração<textarea value={reason} required minLength={5} maxLength={500} disabled={blocked || !governance.canManageNomination} onChange={event => {edit(); setReason(event.target.value);}}/></label>
+        <label><span id={reasonLabelId}>Justificativa da alteração</span><textarea aria-labelledby={reasonLabelId} value={reason} required minLength={5} maxLength={500} disabled={blocked || !governance.canManageNomination} onChange={event => {edit(); setReason(event.target.value);}}/></label>
         <label className="aog-check"><input type="checkbox" checked={confirmed} disabled={blocked || stale || !governance.canManageNomination} onChange={event => setConfirmed(event.target.checked)}/>Confirmo esta alteração de gestor</label>
       </form>
       <section aria-label="Histórico de governança do Roadmap">

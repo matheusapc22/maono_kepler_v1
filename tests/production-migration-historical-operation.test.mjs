@@ -52,17 +52,17 @@ test('historical approval requires metadata binding and binds filename',()=>{
  assert.throws(()=>approvalMaterial(m),{code:'DELETION_EVIDENCE_REQUIRED'});
  const material=approvalMaterial({...m,evidenceDigest:'d'.repeat(64)});assert.ok(material.includes(name));assert.ok(material.includes('evidenceDigest='));
 });
-test('reviewed runtime pin revision invalidates previous evidence and approval token',t=>{
+for(const [version,contractHash] of [[1,'47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72'],[2,'91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83']])test(`reviewed G1 runtime rejects V${version} evidence and approval token under V3`,t=>{
  const current=evaluateHistoricalOperation(evidence(db(t)),context);
  // Reconstruct the previous binding with identical DB/Git/candidate inputs:
  // changing only reviewed contract/runtime identity must invalidate authorization.
  const oldBinding=Object.fromEntries(['profile','phase','migration','candidateSha256','contractSha256','sourceDigest','metadataDigest','ledgerDigest','gitSha','pendingDigest'].map(k=>[k,current[k]]));
- const oldContractText=read('scripts/migrations/references/deletion-historical-safety-v1.json');
- oldBinding.profile='historical-deletion-operation-v1';
+ const oldContractText=read(`scripts/migrations/references/deletion-historical-safety-v${version}.json`);
+ oldBinding.profile=`historical-deletion-operation-v${version}`;
  oldBinding.contractSha256=sha256Text(oldContractText);
  oldBinding.sourceDigest=sha256Text(JSON.stringify(JSON.parse(oldContractText).sourcePins));
- assert.equal(oldBinding.contractSha256,'47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72');
- assert.equal(current.profile,'historical-deletion-operation-v2');
+ assert.equal(oldBinding.contractSha256,contractHash);
+ assert.equal(current.profile,'historical-deletion-operation-v3');
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
  const old=buildApproval({...args,evidenceDigest:previousDigest}),fresh=buildApproval({...args,evidenceDigest:current.digest});

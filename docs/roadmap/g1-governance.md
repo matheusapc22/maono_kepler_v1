@@ -120,6 +120,11 @@ sem apagar tabelas/eventos e impedir consumo da nova superfície enquanto invest
 Não executar DOWN destrutivo nem alterar flags por inferência. Reconferir dependências
 E1 antes de reverter versões que já consumam este contrato.
 
+Código anterior que desconheça as tabelas G1 pode bloquear a exclusão permanente
+por segurança. Um rollback da superfície deve manter a classificação dessas tabelas
+no serviço de exclusão, ou manter esse fluxo indisponível até a versão compatível.
+Nunca apagar o journal ou contornar o inventário para liberar a exclusão.
+
 ## Próxima etapa
 
 Após revisão da PR e CI, registrar evidências, manter o gate da migration e preparar
