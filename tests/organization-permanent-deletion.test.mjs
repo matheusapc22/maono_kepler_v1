@@ -158,7 +158,7 @@ test('real routes stay below Free D1 invocation budget with bounded read batches
   const f=fixture(t),original=f.env.DB;let calls=0,batchSizes=[];
   f.env.DB={...original,prepare(sql){const result=original.prepare(sql);for(const method of ['first','all','run']){const execute=result[method];result[method]=function(...args){calls++;return execute.apply(this,args);};}return result;},batch(statements){calls++;batchSizes.push(statements.length);return original.batch(statements);}};
   async function measured(label,run){calls=0;batchSizes=[];const value=await run();assert.ok(calls<50,`${label}: ${calls} D1 calls exceed Free invocation budget`);assert.ok(batchSizes.every(size=>size<=64),`${label}: oversized batch`);t.diagnostic(`${label}: ${calls} D1 calls; batches ${batchSizes.join(',')}`);return value;}
-  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table'").get().n,109);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table'").get().n,111);
   const p=await measured('preview',()=>f.call('/organizations/3/deletion-preview'));assert.equal(p.data.eligible,true);
   const d=await measured('start',()=>f.start());
   assert.equal((await measured('step with real Dropbox adapter',()=>f.step(d))).state,'completed');
@@ -219,7 +219,10 @@ test('all 62 UPDATE guards and bootstrap copies have exact OLD/NEW scope; INSERT
   try{
     migrationDb.exec(bootstrap.split('-- Organization permanent deletion (migration 0044)')[0]);migrationDb.exec(deletionMigrationSource);bootstrapDb.exec(bootstrap);
     const query="SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'org_delete_*' ORDER BY name";
-    const actual=migrationDb.prepare(query).all();assert.equal(actual.length,127);assert.deepEqual(actual,bootstrapDb.prepare(query).all());
+    const actual=migrationDb.prepare(query).all();assert.equal(actual.length,127);
+    const bootstrapGuards=bootstrapDb.prepare(query).all();
+    assert.equal(bootstrapGuards.length,129,'0046 adds exactly two guards without changing 0044');
+    assert.deepEqual(actual,bootstrapGuards.filter(x=>!x.name.startsWith('org_delete_guard_roadmap_governance_')));
     assert.deepEqual(actual.filter(x=>!x.name.startsWith('org_delete_guard_')).map(x=>x.name),['org_delete_finalize_only','org_delete_no_recreate','org_delete_no_update']);
   }finally{migrationDb.close();bootstrapDb.close();}
 });

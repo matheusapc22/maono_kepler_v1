@@ -258,7 +258,7 @@ export function OrganizationEditor({detail,tab,footerHost,onRefresh,onSubmit,onP
       {!loading&&!events.length&&<p>Sem registro nesta gestão.</p>}
       {cursor&&<button type="button" disabled={loading} onClick={()=>void moreRows()}>Carregar mais eventos</button>}
     </>}
-    {footerHost && createPortal(<OrganizationEditorFooter key={tab} tab={tab} disabled={busy || dialogLoading}>{action}</OrganizationEditorFooter>,footerHost)}
+    {footerHost && tab !== 'roadmap' && createPortal(<OrganizationEditorFooter key={tab} tab={tab} disabled={busy || dialogLoading}>{action}</OrganizationEditorFooter>,footerHost)}
   </>;
 }
 function requestedLimits(value:unknown){

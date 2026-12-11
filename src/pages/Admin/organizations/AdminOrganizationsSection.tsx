@@ -10,6 +10,7 @@ import {OrganizationDeletionPanel} from './OrganizationDeletionPanel';
 import {isDeletionPreview,type DeletionPreview,type DeletionBlockerAction} from './organization-deletion-contract';
 import {OrganizationBlockerResolver} from './OrganizationBlockerResolver';
 import {CreateForm} from './CreateOrganizationForm';
+import {RoadmapGovernancePanel} from './RoadmapGovernancePanel';
 import {UniversalLoader} from '../../../components/loading/UniversalLoader';
 import {OrganizationNavigation} from './OrganizationEditorLayout';
 import {organizationSection} from './organization-sections';
@@ -61,12 +62,14 @@ export default function AdminOrganizationsSection(){
   const id=params.get('org_id'),tab=organizationSection(params.get('org_tab')).key,mode=params.get('org_mode')==='import'?'':params.get('org_mode')||'',operationId=params.get('org_operation');
   const actorKey=authenticated&&user?`${user.id}:${user.role}`:'';
   const editorDraftKey=`${actorKey}:organization:${id||''}`,creationDraftKey=`${actorKey}:create`;
+  const roadmapDraftKey=`${editorDraftKey}:roadmap`;
   const [dirtyForms,setDirtyForms]=useState<Record<string,boolean>>({});
   const [confirmedChange,setConfirmedChange]=useState<OrganizationDraftConfirmation|undefined>();
   const changeAttempt=useRef<{actorKey:string;item:Record<string,unknown>;operationId:string|null;confirmed:boolean}|null>(null),changeReceipt=useRef(0);
   const onEditorDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[editorDraftKey]===dirty?previous:{...previous,[editorDraftKey]:dirty}),[editorDraftKey]);
+  const onRoadmapDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[roadmapDraftKey]===dirty?previous:{...previous,[roadmapDraftKey]:dirty}),[roadmapDraftKey]);
   const onCreationDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[creationDraftKey]===dirty?previous:{...previous,[creationDraftKey]:dirty}),[creationDraftKey]);
-  const hasUnsavedDraft=mode==='create'?Boolean(dirtyForms[creationDraftKey]):Boolean(id&&mode!=='delete'&&mode!=='continue'&&dirtyForms[editorDraftKey]);
+  const hasUnsavedDraft=mode==='create'?Boolean(dirtyForms[creationDraftKey]):Boolean(id&&mode!=='delete'&&mode!=='continue'&&(dirtyForms[editorDraftKey]||dirtyForms[roadmapDraftKey]));
   const resetDraftTracking=useCallback(()=>{changeAttempt.current=null;setConfirmedChange(undefined);setDirtyForms({});},[]);
   const acknowledgeChange=useCallback((updated:Detail)=>{
     const attempt=changeAttempt.current,session=currentSession.current;
@@ -403,6 +406,7 @@ export default function AdminOrganizationsSection(){
       {shown.detailError&&id&&mode!=='delete'&&<button type="button" onClick={reloadDetail}>Consultar organização</button>}
       {editorOrganization && detail && <>
         <OrganizationEditor key={editorDraftKey} detail={detail} tab={tab} footerHost={editorFooter} onRefresh={reloadDetail} onSubmit={input=>void submit(input)} onPeople={peopleLink} onDocuments={()=>void projectDocuments()} busy={busy||requiresDetailRefresh} onDenied={invalidate} onError={setEditorError} cleanReports={auditEnabled} onAudit={()=>openAudit()} onDirtyChange={onEditorDirty} confirmedChange={confirmedChange} dialogLoading={dialogLoading}/>
+        {user?.role==='super_admin'&&<RoadmapGovernancePanel key={roadmapDraftKey} organizationId={detail.organization.id} organizationActive={detail.organization.active} active={tab==='roadmap'} footerHost={editorFooter} disabled={busy||dialogLoading} onDenied={invalidate} onDirtyChange={onRoadmapDirty} onBusy={setBusy}/>}
         {tab === 'admin' && <form className="aog-form aog-admin-controls" onSubmit={event=>event.preventDefault()} aria-label="Ações administrativas">
           <p>Armazenamento: {storageLabel(detail.organization.storageStatus)}</p>
           {!auditEnabled && <small>Versão de edição: {detail.organization.version}.</small>}

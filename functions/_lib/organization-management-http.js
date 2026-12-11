@@ -3,6 +3,7 @@ import * as deletion from './organization-permanent-deletion.js';
 import * as service from './organization-management-service.js';
 import { auditRequestContext } from './operation-audit.js';
 import { consultOrganizationOperation } from './organization-audit-recovery.js';
+import { getRoadmapGovernance, mutateRoadmapGovernance } from './roadmap-governance.js';
 
 const base = '/api/admin/organization-management';
 const headers = { 'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff' };
@@ -41,7 +42,11 @@ export async function handleOrganizationManagement(context,deps) {
       else if(route[2]==='people') result={people:await service.people(env,id)};
       else if(route[2]==='documents') result=await service.documents(env,id,request.url);
       else if(route[2]==='activity') result=await service.activity(env,id,request.url);
+      else if(route[2]==='roadmap-governance') result=await getRoadmapGovernance(env,id,actor,request.url);
       else throw new ManagementError('Rota não encontrada.',404,'NOT_FOUND');
+    } else if(method==='POST' && route.length===3 && route[0]==='organizations' && route[2]==='roadmap-governance') {
+      const id=integer(route[1]);await bound.authorizeOrganization(id);
+      result=await mutateRoadmapGovernance(env,id,actor,request.headers.get('Idempotency-Key'),body);
     } else if(method==='GET' && route.join('/')==='candidates') result={users:await service.candidates(env,request.url)};
     else if(method==='GET' && route.join('/')==='name-availability') result=await service.nameAvailability(env,request.url);
     else if(method==='GET' && route.join('/')==='requests') result=await service.requests(env,request.url);

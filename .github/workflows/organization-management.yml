@@ -90,6 +90,8 @@ jobs:
           tests/loading-final-acceptance.test.mjs
       - name: Error presentation ratchet
         run: node scripts/audit-user-error-sinks.mjs --baseline scripts/user-error-sink-baseline.json --strict-baseline
+      - name: Roadmap governance contracts and identity writers (disposable SQLite)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/roadmap-governance*.test.mjs
       - name: Product TypeScript
         run: npx tsc -b --pretty false
       - name: Compile actual app with workspace enabled
@@ -115,3 +117,17 @@ jobs:
           path: test-results/organization-management/
           retention-days: 14
           if-no-files-found: warn
+  roadmap-governance-d1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install isolated local D1 runtime
+        run: npm install --prefix "$RUNNER_TEMP/maono-g1-d1" --no-audit --no-fund wrangler@4.140.0
+      - name: Migration and transaction contracts in local workerd
+        env:
+          G1_WRANGLER_PACKAGE: ${{ runner.temp }}/maono-g1-d1/node_modules/wrangler
+        run: node --experimental-strip-types --test tests/roadmap-governance-workerd.contract.mjs
