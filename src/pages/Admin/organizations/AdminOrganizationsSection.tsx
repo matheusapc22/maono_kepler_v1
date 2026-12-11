@@ -34,6 +34,10 @@ export default function AdminOrganizationsSection(){
   const [bulkKind,setBulkKind]=useState<'pause'|'resume'>('pause'),[reason,setReason]=useState('');
   const [bulkSelection,setBulkSelection]=useState<Organization[]>([]);
   const auditEnabled=import.meta.env.VITE_ADMIN_AUDIT_OPERATIONS_V1==='true'&&workspace?.capabilities.auditOperations===true;
+  // Fail closed during startup and after a live withdrawal, even if an older list response arrives late.
+  const [roadmapUnavailable,setRoadmapUnavailable]=useState(false);
+  const hideRoadmap=useCallback(()=>setRoadmapUnavailable(true),[]);
+  const roadmapEnabled=!roadmapUnavailable&&user?.role==='super_admin'&&workspace?.capabilities.roadmapGovernance===true;
   const [detailRevision,setDetailRevision]=useState(0);
   const [activity,setActivity]=useState<FlowActivity>('idle'),[pendingDetail,setPendingDetail]=useState<Detail|null>(null);
   const [requiresDetailRefresh,setRequiresDetailRefresh]=useState(false),[preparedPreview,setPreparedPreview]=useState<DeletionPreview|undefined>();
@@ -59,7 +63,15 @@ export default function AdminOrganizationsSection(){
   },[location,navigate,user,health,authenticated]);
   const createAttempt=useRef<{input:OperationInput;key:string}|null>(null),submitting=useRef(false),createButton=useRef<HTMLButtonElement|null>(null);
   const mounted=useRef(true),sequence=useRef(0),detailSequence=useRef(0),action=useRef<AbortController|null>(null),detailReload=useRef<AbortController|null>(null),keys=useRef(new Map<string,string>());
-  const id=params.get('org_id'),tab=organizationSection(params.get('org_tab')).key,mode=params.get('org_mode')==='import'?'':params.get('org_mode')||'',operationId=params.get('org_operation');
+  const id=params.get('org_id'),requestedTab=organizationSection(params.get('org_tab')).key,mode=params.get('org_mode')==='import'?'':params.get('org_mode')||'',operationId=params.get('org_operation');
+  const tab=requestedTab==='roadmap'&&!roadmapEnabled?'general':requestedTab;
+  useEffect(()=>{
+    if(!id||!workspace||requestedTab===tab)return;
+    setParams(previous=>{
+      if(previous.get('org_id')!==id||previous.get('org_tab')!=='roadmap')return previous;
+      const next=new URLSearchParams(previous);next.set('org_tab','general');return next;
+    },{replace:true});
+  },[id,requestedTab,tab,workspace,setParams]);
   const actorKey=authenticated&&user?`${user.id}:${user.role}`:'';
   const editorDraftKey=`${actorKey}:organization:${id||''}`,creationDraftKey=`${actorKey}:create`;
   const roadmapDraftKey=`${editorDraftKey}:roadmap`;
@@ -69,7 +81,7 @@ export default function AdminOrganizationsSection(){
   const onEditorDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[editorDraftKey]===dirty?previous:{...previous,[editorDraftKey]:dirty}),[editorDraftKey]);
   const onRoadmapDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[roadmapDraftKey]===dirty?previous:{...previous,[roadmapDraftKey]:dirty}),[roadmapDraftKey]);
   const onCreationDirty=useCallback((dirty:boolean)=>setDirtyForms(previous=>previous[creationDraftKey]===dirty?previous:{...previous,[creationDraftKey]:dirty}),[creationDraftKey]);
-  const hasUnsavedDraft=mode==='create'?Boolean(dirtyForms[creationDraftKey]):Boolean(id&&mode!=='delete'&&mode!=='continue'&&(dirtyForms[editorDraftKey]||dirtyForms[roadmapDraftKey]));
+  const hasUnsavedDraft=mode==='create'?Boolean(dirtyForms[creationDraftKey]):Boolean(id&&mode!=='delete'&&mode!=='continue'&&(dirtyForms[editorDraftKey]||(roadmapEnabled&&dirtyForms[roadmapDraftKey])));
   const resetDraftTracking=useCallback(()=>{changeAttempt.current=null;setConfirmedChange(undefined);setDirtyForms({});},[]);
   const acknowledgeChange=useCallback((updated:Detail)=>{
     const attempt=changeAttempt.current,session=currentSession.current;
@@ -394,7 +406,7 @@ export default function AdminOrganizationsSection(){
     {dialogOpen&&<Dialog
       title={mode==='continue'?'Continuar gestão':mode==='delete'?'Excluir permanentemente organização':id?(detail?.organization.id===Number(id)?detail.organization.name:'Organização'):(dialogTitles[mode]||'Operação')}
       organization={editorOrganization} footerRef={setEditorFooter}
-      navigation={editorOrganization && <OrganizationNavigation current={tab} disabled={busy || dialogLoading}
+      navigation={editorOrganization && <OrganizationNavigation current={tab} disabled={busy || dialogLoading} roadmapEnabled={roadmapEnabled}
         onChange={value=>{setEditorError('');url({org_tab:value});}}/>}
       onClose={close} busy={busy||['preparing-deletion','completing-deletion','opening-organization'].includes(activity)}
       loading={dialogLoading} loadingLabel={loadingLabel} notifications={resolverOpen?undefined:notices} viewKey={`${id||''}:${mode}:${tab}`}
@@ -406,7 +418,7 @@ export default function AdminOrganizationsSection(){
       {shown.detailError&&id&&mode!=='delete'&&<button type="button" onClick={reloadDetail}>Consultar organização</button>}
       {editorOrganization && detail && <>
         <OrganizationEditor key={editorDraftKey} detail={detail} tab={tab} footerHost={editorFooter} onRefresh={reloadDetail} onSubmit={input=>void submit(input)} onPeople={peopleLink} onDocuments={()=>void projectDocuments()} busy={busy||requiresDetailRefresh} onDenied={invalidate} onError={setEditorError} cleanReports={auditEnabled} onAudit={()=>openAudit()} onDirtyChange={onEditorDirty} confirmedChange={confirmedChange} dialogLoading={dialogLoading}/>
-        {user?.role==='super_admin'&&<RoadmapGovernancePanel key={roadmapDraftKey} organizationId={detail.organization.id} organizationActive={detail.organization.active} active={tab==='roadmap'} footerHost={editorFooter} disabled={busy||dialogLoading} onDenied={invalidate} onDirtyChange={onRoadmapDirty} onBusy={setBusy}/>}
+        {roadmapEnabled&&<RoadmapGovernancePanel key={roadmapDraftKey} organizationId={detail.organization.id} organizationActive={detail.organization.active} active={tab==='roadmap'} footerHost={editorFooter} disabled={busy||dialogLoading} onDenied={invalidate} onUnavailable={hideRoadmap} onDirtyChange={onRoadmapDirty} onBusy={setBusy}/>}
         {tab === 'admin' && <form className="aog-form aog-admin-controls" onSubmit={event=>event.preventDefault()} aria-label="Ações administrativas">
           <p>Armazenamento: {storageLabel(detail.organization.storageStatus)}</p>
           {!auditEnabled && <small>Versão de edição: {detail.organization.version}.</small>}

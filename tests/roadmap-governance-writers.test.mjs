@@ -26,6 +26,7 @@ async function nominate(f, org = 1, userId = 2) {
 }
 async function fixture(t) {
   const f = await adminUsersFixture(t);
+  f.env.ROADMAP_GOVERNANCE_V1 = 'true';
   f.db.exec("UPDATE users SET role='admin',name='Gestor sintético' WHERE id=2");
   await nominate(f);
   return f;
@@ -145,6 +146,7 @@ test('real account deletion retains exactly one invalidation journal after membe
 
 async function lifecycleFixture(t, hooks) {
   const f = persistenceFixture(t, hooks);
+  f.env.ROADMAP_GOVERNANCE_V1 = 'true';
   f.db.exec(`UPDATE users SET role='super_admin' WHERE id=1;
     UPDATE users SET role='admin' WHERE id=2;
     INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(1,2,'viewer');
@@ -154,7 +156,7 @@ async function lifecycleFixture(t, hooks) {
 }
 const legacyOrgCall = (f, body) => legacyOrganization({ env: f.env, params: { id: '1' }, request: new Request('https://local.invalid/api/admin/organizations/1', { method: 'PATCH', headers: { ...f.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
 const validGuard = async (f, captured, user = 2) => {
-  const guard = horizonMutationGuard({ organizationId: 1, actorId: user, version: captured.version, operationalEpoch: captured.operational_epoch });
+  const guard = horizonMutationGuard(f.env, { organizationId: 1, actorId: user, version: captured.version, operationalEpoch: captured.operational_epoch });
   return (await f.env.DB.prepare(`SELECT ${guard.sql} AS allowed`).bind(...guard.values).first()).allowed;
 };
 

@@ -8,6 +8,7 @@ import { onRequest } from '../../functions/api/admin/organization-management/[[p
 export function roadmapGovernanceFixture(t, hooks = {}) {
   const f = persistenceFixture(t, hooks);
   f.env.ORGANIZATION_MANAGEMENT_V1 = 'true';
+  f.env.ROADMAP_GOVERNANCE_V1 = 'true';
   f.env.ORGANIZATION_PERMANENT_DELETE_V1 = 'true';
   f.env.ADMIN_AUDIT_OPERATIONS_V1 = 'false';
   f.db.exec(`UPDATE users SET role='super_admin' WHERE id=1;

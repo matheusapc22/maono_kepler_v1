@@ -4,12 +4,13 @@ import AdminIcon from '../components/AdminIcon';
 
 import {organizationSection, sections} from './organization-sections';
 
-export function OrganizationNavigation({current, onChange, disabled}: {
-  current: string; onChange: (key: string) => void; disabled: boolean;
+export function OrganizationNavigation({current, onChange, disabled, roadmapEnabled}: {
+  current: string; onChange: (key: string) => void; disabled: boolean; roadmapEnabled: boolean;
 }) {
+  const available = sections.filter(section => section.key !== 'roadmap' || roadmapEnabled);
   return <nav className="aog-editor-navigation" aria-label="Gestão da organização">
     <div className="aog-section-links">
-      {sections.map(section => <button key={section.key} type="button" disabled={disabled}
+      {available.map(section => <button key={section.key} type="button" disabled={disabled}
         aria-current={current === section.key ? 'page' : undefined} onClick={() => onChange(section.key)}>
         <AdminIcon name={section.icon}/><span>{section.label}</span>
       </button>)}
@@ -17,7 +18,7 @@ export function OrganizationNavigation({current, onChange, disabled}: {
     <div className="aog-section-select">
       <MaonoSelect aria-label="Seção da organização" value={current} disabled={disabled}
         onChange={event => onChange(event.target.value)}>
-        {sections.map(section => <option key={section.key} value={section.key}>{section.label}</option>)}
+        {available.map(section => <option key={section.key} value={section.key}>{section.label}</option>)}
       </MaonoSelect>
     </div>
   </nav>;

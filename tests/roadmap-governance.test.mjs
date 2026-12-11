@@ -11,6 +11,76 @@ const reason = 'Decisão de governança sintética';
 const payload = (action = 'appoint', userId = 5, version = 0) => ({ action, ...(action === 'revoke' ? {} : { userId }), version, reason });
 const count = f => f.events().length;
 
+test('invalid switches never enable G1, including internal decisions and replay of a confirmed request', async t => {
+  const f = roadmapGovernanceFixture(t), key = crypto.randomUUID();
+  assert.equal((await f.nominate(5, 0, key)).status, 200);
+  const before = f.events();
+  for (const value of [undefined, 'false', '1', 'TRUE', ' true ', true]) {
+    f.env.ROADMAP_GOVERNANCE_V1 = value;
+    const expected = { status: 503, code: 'ROADMAP_GOVERNANCE_DISABLED' };
+    await assert.rejects(resolveStrategyCapabilities(f.env, 1, f.actor), expected);
+    assert.throws(() => horizonMutationGuard(f.env, { organizationId: 1, actorId: 1, version: 1, operationalEpoch: 0 }), expected);
+    const replay = await f.nominate(5, 0, key);
+    assert.equal(replay.status, 503);
+    assert.equal(replay.data.error.code, expected.code);
+    assert.equal(replay.data.operation, undefined);
+  }
+  assert.deepEqual(f.events(), before);
+});
+
+test('a failed optional G1 probe cannot interrupt the organization list', async t => {
+  let failed = false;
+  const f = roadmapGovernanceFixture(t, { beforeSql({ args }) {
+    if (args.includes('roadmap_governance_events')) {
+      failed = true;
+      throw new Error('synthetic probe failure');
+    }
+  } });
+  const r = await f.call('/organizations');
+  assert.equal(failed, true);
+  assert.equal(r.status, 200);
+  assert.equal(r.data.capabilities.roadmapGovernance, false);
+  assert.ok(r.data.organizations.some(org => org.id === 1));
+});
+
+test('permission revoked after the read transaction prevents release of candidates and history', async t => {
+  let revoke = false;
+  const f = roadmapGovernanceFixture(t, { afterBatch({ db }) {
+    if (!revoke) return;
+    revoke = false;
+    db.exec("UPDATE users SET role='admin' WHERE id=1");
+  } });
+  assert.equal((await f.nominate()).status, 200);
+  revoke = true;
+  const r = await f.call(path);
+  assert.equal(r.status, 403);
+  assert.equal(r.data.history, undefined);
+  assert.equal(r.data.candidates, undefined);
+  assert.equal(r.data.governance, undefined);
+});
+
+test('a conflict after the command commits never resends it or duplicates its receipt', async t => {
+  let changes = 2;
+  const f = roadmapGovernanceFixture(t, { afterBatch({ db, statements }) {
+    if (changes && statements.some(s => s.sql.includes('FROM roadmap_governance_events WHERE organization_id='))) {
+      db.exec('UPDATE organizations SET active=1-active WHERE id=1');
+      changes--;
+    }
+  } });
+  const key = crypto.randomUUID();
+  const first = await f.nominate(5, 0, key);
+  assert.equal(first.status, 409);
+  assert.equal(first.data.error.code, 'ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED');
+  const committed = f.events();
+  assert.deepEqual(committed.map(r => r.action), ['appoint', 'pause', 'resume']);
+  const retry = await f.nominate(5, 0, key);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.operation.replayed, true);
+  assert.equal(retry.data.operation.eventId, committed[0].id);
+  assert.equal(retry.data.governance.operationalEpoch, 2);
+  assert.deepEqual(f.events(), committed);
+});
+
 // Interleave a real competing command outside the adapter's serialized SQL queue.
 function beforeFirstRead(f, prefix, interleave) {
   let intercepted = false;
@@ -232,7 +302,7 @@ test('operational epoch detects pause/resume ABA, preserves nomination and guard
   const f = roadmapGovernanceFixture(t); await f.nominate();
   f.db.exec('CREATE TABLE synthetic_strategy(id INTEGER PRIMARY KEY,value INTEGER); INSERT INTO synthetic_strategy VALUES(1,0)');
   const mutate = async (actorId, version, operationalEpoch) => {
-    const guard = horizonMutationGuard({ organizationId: 1, actorId, version, operationalEpoch });
+    const guard = horizonMutationGuard(f.env, { organizationId: 1, actorId, version, operationalEpoch });
     return f.env.DB.prepare(`UPDATE synthetic_strategy SET value=value+1 WHERE id=1 AND (${guard.sql})`).bind(...guard.values).run();
   };
   assert.equal((await mutate(1, 1, 0)).meta.changes, 1);

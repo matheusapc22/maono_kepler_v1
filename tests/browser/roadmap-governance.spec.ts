@@ -6,14 +6,21 @@ import {openOrganizationSection} from './organization-workspace-navigation';
 
 // Compiled UI, real session/ACL/routes and disposable SQLite. Only external
 // provider HTTP is simulated; browser transport is restricted to loopback.
+const migration = readFileSync(new URL('../../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
+const schema = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
 type Backend = ReturnType<typeof persistenceFixture> & {http: Awaited<ReturnType<typeof organizationManagementBrowserServer>>};
-const test = base.extend<{backend: Backend; nativeTransport: void}>({
+const test = base.extend<{backend: Backend; nativeTransport: void; beforeMigration: boolean; enableG1: boolean}>({
+  beforeMigration: [false, {option: true}],
+  enableG1: [true, {option: true}],
   baseURL: async ({backend}, runFixture) => runFixture(backend.http.origin),
-  // eslint-disable-next-line no-empty-pattern -- SQLite backend has no browser fixture dependency.
-  backend: async ({}, runFixture, testInfo) => {
+  backend: async ({beforeMigration, enableG1}, runFixture, testInfo) => {
     const cleanup: Array<() => void> = [];
-    const backend = persistenceFixture({after: (fn: () => void) => cleanup.push(fn)});
+    expect(schema.endsWith(migration)).toBe(true);
+    const backend = persistenceFixture({after: (fn: () => void) => cleanup.push(fn)}, {
+      schemaSql: beforeMigration ? schema.slice(0, -migration.length) : schema,
+    });
     backend.env.ORGANIZATION_MANAGEMENT_V1 = 'true';
+    if (enableG1) backend.env.ROADMAP_GOVERNANCE_V1 = 'true';
     backend.db.exec(`
       UPDATE users SET role='super_admin' WHERE id=1;
       UPDATE organizations SET dropbox_root_path='/projects/'||slug;
@@ -26,9 +33,6 @@ const test = base.extend<{backend: Backend; nativeTransport: void}>({
       INSERT INTO organization_users(organization_id,user_id,access_level) VALUES
        (1,3,'admin'),(1,4,'editor'),(1,5,'admin'),(2,6,'admin');
     `);
-    if (!backend.db.prepare("SELECT name FROM sqlite_master WHERE name='roadmap_governance'").get()) {
-      backend.db.exec(readFileSync(new URL('../../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8'));
-    }
     let http: Awaited<ReturnType<typeof organizationManagementBrowserServer>> | undefined;
     try {
       http = await organizationManagementBrowserServer(backend.env, String(testInfo.project.use.baseURL));
@@ -70,6 +74,104 @@ async function confirmed(dialog: Locator, button: string) {
 }
 function state(backend: Backend) {return backend.db.prepare('SELECT * FROM roadmap_governance WHERE organization_id=1').get();}
 function commandEvents(backend: Backend) {return backend.db.prepare("SELECT * FROM roadmap_governance_events WHERE organization_id=1 AND action IN ('appoint','replace','revoke') ORDER BY id").all();}
+
+async function expectNoGovernance(page: Page) {
+  const dialog = page.getByRole('dialog');
+  await expect(page).toHaveURL(/org_tab=general/);
+  await expect(dialog.getByLabel('Nome', {exact: true})).toBeVisible();
+  await expect(dialog.getByText('Gestor do Roadmap', {exact: true})).toHaveCount(0);
+  await expect(dialog.locator('.aog-roadmap-governance')).toHaveCount(0);
+  await expect(dialog.getByRole('button', {name: 'Ajuda de Dados gerais'})).toBeVisible();
+  return dialog;
+}
+
+for (const enableG1 of [false, true]) test.describe(`Gestão ativa antes da 0046 com G1 ${enableG1 ? 'solicitada' : 'ausente'}`, () => {
+  test.use({beforeMigration: true, enableG1});
+  test('link direto mantém a gestão disponível e não consulta a G1 indisponível', async ({page, backend}) => {
+    const url = '/admin?section=organizations&org_id=1&org_tab=roadmap';
+    expect(backend.db.prepare("SELECT name FROM sqlite_master WHERE name='roadmap_governance'").get()).toBeUndefined();
+    async function checkUnavailable(width: number) {
+      await page.setViewportSize({width, height: 900});
+      const start = backend.http.requests.length;
+      await page.goto(url);
+      const dialog = await expectNoGovernance(page);
+      await openOrganizationSection(page, 'Pessoas');
+      await expect(dialog.getByText('Primeira gestora', {exact: true})).toBeVisible();
+      expect(backend.http.requests.slice(start).some(request => request.path === endpoint)).toBe(false);
+      const writes = () => backend.db.prepare('SELECT total_changes() AS n').get().n;
+      const before = writes();
+      const get = await page.request.get(endpoint);
+      const post = await page.request.post(endpoint, {
+        headers: {Origin: backend.http.origin, 'X-Maono-Management': '1', 'Idempotency-Key': 'offline-unavailable-governance'},
+        data: {action: 'appoint', userId: 3, version: 0, reason: 'Teste sem habilitação'},
+      });
+      for (const response of [get, post]) {
+        expect(response.status()).toBe(503);
+        expect((await response.json()).error.code).toBe(enableG1 ? 'ROADMAP_GOVERNANCE_SCHEMA_REQUIRED' : 'ROADMAP_GOVERNANCE_DISABLED');
+      }
+      expect(writes()).toBe(before);
+    }
+    await checkUnavailable(1366);
+    if (!enableG1) {
+      backend.db.exec(migration);
+      await checkUnavailable(390);
+      expect(commandEvents(backend)).toHaveLength(0);
+    }
+  });
+});
+
+for (const attempt of ['consulta', 'gravação']) test(`desligamento em tela aberta remove só a G1 na ${attempt}`, async ({page, backend}) => {
+  const dialog = await openGovernance(page);
+  await openOrganizationSection(page, 'Dados gerais');
+  await dialog.getByLabel('Nome', {exact: true}).fill('Rascunho da gestão');
+  await openOrganizationSection(page, 'Gestor do Roadmap');
+  await draftAppointment(page, dialog);
+  backend.env.ROADMAP_GOVERNANCE_V1 = 'false';
+  await dialog.getByRole('button', {name: attempt === 'consulta' ? 'Recarregar governança' : 'Nomear gestor', exact: true}).click();
+  await expectNoGovernance(page);
+  await expect(dialog.getByLabel('Nome', {exact: true})).toHaveValue('Rascunho da gestão');
+  await openOrganizationSection(page, 'Pessoas');
+  await expect(dialog.getByText('Primeira gestora', {exact: true})).toBeVisible();
+  expect(commandEvents(backend)).toHaveLength(0);
+});
+
+test('mudança de ciclo entre páginas exige recarga sem misturar históricos nem perder o rascunho', async ({page, backend}) => {
+  backend.db.exec('UPDATE organizations SET active=1-active WHERE id=1;'.repeat(22));
+  const dialog = await openGovernance(page);
+  await draftAppointment(page, dialog);
+  const records = dialog.getByRole('region', {name: 'Histórico de governança do Roadmap'}).getByRole('listitem');
+  await expect(records).toHaveCount(20);
+  backend.db.exec('UPDATE organizations SET active=0 WHERE id=1');
+  await dialog.getByRole('button', {name: 'Carregar histórico anterior'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('A governança mudou');
+  await expect(records).toHaveCount(20);
+  await expect(dialog.getByRole('button', {name: 'Nomear gestor', exact: true})).toBeDisabled();
+  await dialog.getByRole('button', {name: 'Recarregar governança'}).click();
+  await expect(dialog.getByText(/Organização pausada: objetivos/)).toBeVisible();
+  await expect(dialog.getByLabel('Justificativa da alteração', {exact: true})).toHaveValue('Nomeação expressa para a estratégia');
+  await expect(dialog.getByRole('checkbox', {name: 'Confirmo esta alteração de gestor'})).not.toBeChecked();
+  expect(commandEvents(backend)).toHaveLength(0);
+});
+
+test('conflito na leitura após gravar não confirma nem reenvia automaticamente a nomeação', async ({page, backend}) => {
+  const dialog = await openGovernance(page);
+  await draftAppointment(page, dialog);
+  await page.route(`**${endpoint}`, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.fulfill({status: 409, json: {ok: false, error: {code: 'ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED'}}});
+  });
+  await dialog.getByRole('button', {name: 'Nomear gestor', exact: true}).click();
+  await expect(dialog.getByRole('alert')).toContainText('A alteração pode ter sido registrada');
+  await expect(dialog.getByRole('checkbox', {name: 'Confirmo esta alteração de gestor'})).toBeDisabled();
+  await dialog.getByRole('button', {name: 'Recarregar governança'}).click();
+  await expect(dialog.getByText('Gestor nomeado', {exact: true})).toBeVisible();
+  await expect(dialog.getByLabel('Justificativa da alteração', {exact: true})).toHaveValue('Nomeação expressa para a estratégia');
+  await expect(dialog.getByRole('checkbox', {name: 'Confirmo esta alteração de gestor'})).not.toBeChecked();
+  expect(backend.http.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  expect(commandEvents(backend)).toHaveLength(1);
+});
 
 for (const width of [1366, 390]) test(`nomeia, substitui e revoga durante pausa sem alterar o responsável (${width}px)`, async ({page, backend}) => {
   await page.setViewportSize({width, height: 900});

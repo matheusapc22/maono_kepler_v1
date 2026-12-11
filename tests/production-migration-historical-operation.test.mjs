@@ -52,7 +52,11 @@ test('historical approval requires metadata binding and binds filename',()=>{
  assert.throws(()=>approvalMaterial(m),{code:'DELETION_EVIDENCE_REQUIRED'});
  const material=approvalMaterial({...m,evidenceDigest:'d'.repeat(64)});assert.ok(material.includes(name));assert.ok(material.includes('evidenceDigest='));
 });
-for(const [version,contractHash] of [[1,'47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72'],[2,'91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83']])test(`reviewed G1 runtime rejects V${version} evidence and approval token under V3`,t=>{
+for(const [version,contractHash] of [
+ [1,'47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72'],
+ [2,'91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83'],
+ [3,'8e300a8cb1055aac44152fe9f031782c54ebc3f48d77fcfd4da5612e4fe21cda'],
+])test(`reviewed G1 runtime rejects V${version} evidence and approval token under V4`,t=>{
  const current=evaluateHistoricalOperation(evidence(db(t)),context);
  // Reconstruct the previous binding with identical DB/Git/candidate inputs:
  // changing only reviewed contract/runtime identity must invalidate authorization.
@@ -62,7 +66,7 @@ for(const [version,contractHash] of [[1,'47f143173c8a0610bcbb17de19f3ff4d67104ab
  oldBinding.contractSha256=sha256Text(oldContractText);
  oldBinding.sourceDigest=sha256Text(JSON.stringify(JSON.parse(oldContractText).sourcePins));
  assert.equal(oldBinding.contractSha256,contractHash);
- assert.equal(current.profile,'historical-deletion-operation-v3');
+ assert.equal(current.profile,'historical-deletion-operation-v4');
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
  const old=buildApproval({...args,evidenceDigest:previousDigest}),fresh=buildApproval({...args,evidenceDigest:current.digest});

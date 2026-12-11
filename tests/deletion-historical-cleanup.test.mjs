@@ -33,18 +33,21 @@ for(const withGovernance of [false,true])test(`reviewed G1 runtime preserves his
  f.db.exec("UPDATE users SET role='super_admin' WHERE id=1");
  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='audit_operation_frames'").get().n,0);
  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='roadmap_governance'").get().n,Number(withGovernance));
- let otherState;
+ let otherState, journal;
  if(withGovernance){
   f.db.exec("UPDATE users SET role='admin' WHERE id=2; INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(3,2,'viewer')");
-  await mutateRoadmapGovernance(f.env,3,actor,crypto.randomUUID(),{action:'appoint',userId:2,version:0,reason:'Synthetic historical runtime compatibility'});
+  // Opt in only for the appointment. The historical cleanup must work with G1 off.
+  await mutateRoadmapGovernance({...f.env,ROADMAP_GOVERNANCE_V1:'true'},3,actor,crypto.randomUUID(),{action:'appoint',userId:2,version:0,reason:'Synthetic historical runtime compatibility'});
   otherState=f.db.prepare('SELECT * FROM roadmap_governance WHERE organization_id=2').get();
+  journal=f.db.prepare('SELECT * FROM roadmap_governance_events WHERE organization_id=3 ORDER BY id').all();
+  assert.equal(journal.length,1);
  }
  const d=await f.start();assert.equal((await f.step(d)).state,'completed');
  assert.equal(f.db.prepare('SELECT id FROM organizations WHERE id=3').get(),undefined);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
  if(withGovernance){
   assert.equal(f.db.prepare('SELECT organization_id FROM roadmap_governance WHERE organization_id=3').get(),undefined);
-  assert.equal(f.db.prepare('SELECT count(*) n FROM roadmap_governance_events WHERE organization_id=3').get().n,1);
+  assert.deepEqual(f.db.prepare('SELECT * FROM roadmap_governance_events WHERE organization_id=3 ORDER BY id').all(),journal);
   assert.deepEqual(f.db.prepare('SELECT * FROM roadmap_governance WHERE organization_id=2').get(),otherState);
  }else assert.equal(f.sqlCalls.some(call=>/^(DELETE FROM|INSERT INTO|UPDATE) "?roadmap_governance\b/.test(call.sql)),false);
 });

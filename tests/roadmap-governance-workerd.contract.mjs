@@ -3,11 +3,13 @@
 // Run: G1_WRANGLER_PACKAGE=.tmp/roadmap-governance-d1/node_modules/wrangler node --test tests/roadmap-governance-workerd.contract.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { mutateRoadmapGovernance, resolveStrategyCapabilities, horizonMutationGuard } from '../functions/_lib/roadmap-governance.js';
+import { getRoadmapGovernance, mutateRoadmapGovernance, resolveStrategyCapabilities, horizonMutationGuard } from '../functions/_lib/roadmap-governance.js';
+import { onRequest as management } from '../functions/api/admin/organization-management/[[path]].js';
 
 const packageDir = resolve(process.env.G1_WRANGLER_PACKAGE || '.tmp/roadmap-governance-d1/node_modules/wrangler');
 const require = createRequire(join(packageDir, 'package.json'));
@@ -36,7 +38,9 @@ const worker = `export default { async fetch(request, env) {
   } catch (error) { return Response.json({error:String(error)}, {status:500}); }
 } };`;
 
-async function fixture(t) {
+const enabled = DB => ({ DB, ROADMAP_GOVERNANCE_V1: 'true' });
+
+async function fixture(t, { migrate = true } = {}) {
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: worker, compatibilityDate: '2026-09-23',
     host: '127.0.0.1', port: 0, cf: false,
@@ -87,7 +91,7 @@ async function fixture(t) {
   await setup(beforeMigration);
   await db.prepare("INSERT INTO users(id,email,name,role,password_hash) VALUES(1,'sa@synthetic.invalid','Synthetic SA','super_admin','unused')").run();
   await db.prepare("INSERT INTO organizations(id,name,slug,dropbox_root_path,active) VALUES(1,'Legacy active','legacy-active','/synthetic/legacy-active',1),(2,'Legacy paused','legacy-paused','/synthetic/legacy-paused',0)").run();
-  await setup(migration);
+  if (migrate) await setup(migration);
   let nextId = 100;
   async function organization() {
     const id = ++nextId, manager = id * 10, replacement = manager + 1;
@@ -106,10 +110,75 @@ async function fixture(t) {
   let command = 0;
   const key = () => `synthetic-g1-command-${++command}`;
   const appoint = (org, version = 0, commandKey = key(), target = org.manager, database = db) => mutateRoadmapGovernance(
-    { DB: database }, org.id, { id: 1 }, commandKey,
+    enabled(database), org.id, { id: 1 }, commandKey,
     { action: 'appoint', userId: target, version, reason: 'Synthetic explicit nomination' });
   return { db, setup, organization, state, events, key, appoint };
 }
+
+test('local D1: management stays available through 0046, explicit activation and G1 rollback', { timeout: 120000 }, async t => {
+  const { db, setup, organization, state, events, key } = await fixture(t, { migrate: false });
+  const org = await organization();
+  const env = { DB: db, ORGANIZATION_MANAGEMENT_V1: 'true', APP_ENV: 'local' };
+  const token = 'synthetic-g1-local-session';
+  await db.batch([
+    db.prepare("INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(?,1,'owner')").bind(org.id),
+    db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,1,?,'2099-01-01T00:00:00Z')")
+      .bind(createHash('sha256').update(token).digest('hex'), org.id),
+  ]);
+  const detail = `/organizations/${org.id}`, endpoint = `${detail}/roadmap-governance`;
+  const nomination = { action: 'appoint', userId: org.manager, version: 0, reason: 'Local rollout check' };
+  async function call(path, expected, body) {
+    const request = new Request(`https://local.invalid/api/admin/organization-management${path}`, {
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { Cookie: `maono_session=${token}`, Origin: 'https://local.invalid', 'Content-Type': 'application/json',
+        'X-Maono-Management': '1', 'Idempotency-Key': key() },
+    });
+    const response = await management({ env, request });
+    const data = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(data));
+    return data;
+  }
+  async function unavailable(code = 'ROADMAP_GOVERNANCE_DISABLED') {
+    const workspace = await call('/organizations', 200);
+    assert.equal(workspace.capabilities.roadmapGovernance, false);
+    assert.ok(workspace.organizations.some(row => row.id === org.id));
+    assert.equal((await call(detail, 200)).organization.id, org.id);
+    assert.equal((await call(endpoint, 503)).error.code, code);
+    assert.equal((await call(endpoint, 503, nomination)).error.code, code);
+  }
+
+  await unavailable(); // No flag, no 0046.
+  env.ROADMAP_GOVERNANCE_V1 = 'true';
+  await unavailable('ROADMAP_GOVERNANCE_SCHEMA_REQUIRED');
+  delete env.ROADMAP_GOVERNANCE_V1;
+  await setup(migration);
+  await unavailable(); // Applying 0046 alone must not expose the new endpoints.
+  assert.equal((await state(org.id)).manager_user_id, null);
+  assert.deepEqual(await events(org.id), []);
+  env.ROADMAP_GOVERNANCE_V1 = 'true';
+  assert.equal((await call('/organizations', 200)).capabilities.roadmapGovernance, true);
+  const result = await call(endpoint, 200, nomination);
+  assert.equal(result.governance.manager.id, org.manager);
+  const appointed = await state(org.id), journal = await events(org.id);
+  assert.deepEqual(journal.map(event => event.action), ['appoint']);
+  env.ROADMAP_GOVERNANCE_V1 = 'false';
+  await unavailable();
+  assert.deepEqual(await state(org.id), appointed);
+  assert.deepEqual(await events(org.id), journal);
+  // Reverting the surface must not disable the mandatory journal or durable invalidation.
+  await db.batch([
+    db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(org.id),
+    db.prepare('UPDATE organizations SET active=1 WHERE id=?').bind(org.id),
+    db.prepare('UPDATE users SET active=0 WHERE id=?').bind(org.manager),
+    db.prepare('UPDATE users SET active=1 WHERE id=?').bind(org.manager),
+  ]);
+  const history = await events(org.id);
+  assert.deepEqual(history[0], journal[0]);
+  assert.deepEqual(history.map(event => event.action), ['appoint', 'pause', 'resume', 'invalidate']);
+  assert.equal((await state(org.id)).manager_user_id, null);
+  assert.equal((await db.prepare('PRAGMA quick_check').first()).quick_check, 'ok');
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+});
 
 test('G1 migration and authority invariants on pinned local workerd D1', { timeout: 120000 }, async t => {
   const { db, setup, organization, state, events, key, appoint } = await fixture(t);
@@ -123,6 +192,39 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
       assert.deepEqual(await events(id), []);
     }
     assert.equal((await db.prepare('PRAGMA foreign_keys').first()).foreign_keys, 1);
+  });
+
+  await t.test('D1 returns matching governance, candidates and history across a pause or lost eligibility', async () => {
+    const org = await organization();
+    await appoint(org);
+    // Let an independent writer commit after the read transaction, before final authorization.
+    const readDuring = (...writes) => getRoadmapGovernance(enabled({ ...db, async batch(statements) {
+      const result = await db.batch(statements);
+      if (writes.length) await writes.shift().run();
+      return result;
+    } }), org.id, { id: 1 });
+    const active = value => db.prepare('UPDATE organizations SET active=? WHERE id=?').bind(value, org.id);
+    const paused = await readDuring(active(0));
+    assert.equal(paused.governance.organizationActive, false);
+    assert.equal(paused.governance.canDecideHorizon, false);
+    assert.equal(paused.governance.manager.id, org.manager);
+    assert.equal(paused.governance.operationalEpoch, 1);
+    assert.equal(paused.history[0].action, 'pause');
+    assert.equal(paused.history[0].operationalEpoch, paused.governance.operationalEpoch);
+
+    await active(1).run();
+    const lost = await readDuring(db.prepare('UPDATE users SET active=0 WHERE id=?').bind(org.manager));
+    assert.equal(lost.governance.manager, null);
+    assert.equal(lost.governance.version, 2);
+    assert.deepEqual(lost.candidates.map(c => c.id), [org.replacement]);
+    assert.equal(lost.history[0].action, 'invalidate');
+    assert.equal(lost.history[0].version, lost.governance.version);
+
+    await assert.rejects(readDuring(active(0), active(1)), {
+      status: 409, code: 'ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED',
+    });
+    assert.deepEqual((await events(org.id)).map(event => event.action),
+      ['appoint', 'pause', 'resume', 'invalidate', 'pause', 'resume']);
   });
 
   await t.test('concurrent identical commands have one effect and receipt; replay requires current SA authority', async () => {
@@ -225,8 +327,8 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
       assert.equal(row.manager_user_id, null);
       assert.equal(row.version, 2);
       assert.deepEqual(journal.map(event => event.action), ['appoint', 'invalidate']);
-      assert.equal((await resolveStrategyCapabilities({ DB: db }, org.id, { id: org.manager })).canDecideHorizon, false);
-      assert.equal((await resolveStrategyCapabilities({ DB: db }, org.id, { id: 1 })).canDecideHorizon, true);
+      assert.equal((await resolveStrategyCapabilities(enabled(db), org.id, { id: org.manager })).canDecideHorizon, false);
+      assert.equal((await resolveStrategyCapabilities(enabled(db), org.id, { id: 1 })).canDecideHorizon, true);
       await appoint(org, 2);
       assert.equal((await state(org.id)).manager_user_id, org.manager);
       assert.equal((await events(org.id)).length, 3);
@@ -285,22 +387,22 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
   await t.test('pause/resume preserves nomination, advances epoch twice, and rejects the old horizon guard even for SA', async () => {
     const org = await organization();
     await appoint(org);
-    const guard = actorId => horizonMutationGuard({ organizationId: org.id, actorId, version: 1, operationalEpoch: 0 });
+    const guard = actorId => horizonMutationGuard(enabled(db), { organizationId: org.id, actorId, version: 1, operationalEpoch: 0 });
     const allowed = async value => (await db.prepare(`SELECT ${value.sql} AS allowed`).bind(...value.values).first()).allowed;
     assert.equal(await allowed(guard(org.manager)), 1);
     assert.equal(await allowed(guard(1)), 1); // SA intervention does not revoke a valid manager.
     await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(org.id).run();
     assert.equal(await allowed(guard(org.manager)), 0);
     assert.equal(await allowed(guard(1)), 0);
-    assert.equal((await resolveStrategyCapabilities({ DB: db }, org.id, { id: 1 })).strategyReadOnly, true);
-    await mutateRoadmapGovernance({ DB: db }, org.id, { id: 1 }, key(), { action: 'replace', userId: org.replacement, version: 1, reason: 'Administrative change while paused' });
+    assert.equal((await resolveStrategyCapabilities(enabled(db), org.id, { id: 1 })).strategyReadOnly, true);
+    await mutateRoadmapGovernance(enabled(db), org.id, { id: 1 }, key(), { action: 'replace', userId: org.replacement, version: 1, reason: 'Administrative change while paused' });
     assert.equal((await state(org.id)).manager_user_id, org.replacement);
     await db.prepare('UPDATE organizations SET active=1 WHERE id=?').bind(org.id).run();
     const row = await state(org.id);
     assert.equal(row.version, 2);
     assert.equal(row.operational_epoch, 2);
     assert.equal(await allowed(guard(1)), 0);
-    assert.equal(await allowed(horizonMutationGuard({ organizationId: org.id, actorId: org.replacement, version: 2, operationalEpoch: 2 })), 1);
+    assert.equal(await allowed(horizonMutationGuard(enabled(db), { organizationId: org.id, actorId: org.replacement, version: 2, operationalEpoch: 2 })), 1);
     await db.prepare("UPDATE organizations SET active=active,storage_error='synthetic observation' WHERE id=?").bind(org.id).run();
     assert.equal((await state(org.id)).operational_epoch, 2);
     assert.deepEqual((await events(org.id)).map(event => event.action), ['appoint', 'pause', 'replace', 'resume']);
@@ -314,7 +416,7 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
     assert.equal((await state(unchanged.id)).version, 1);
     assert.equal((await state(unchanged.id)).operational_epoch, 2);
     assert.equal((await state(unchanged.id)).manager_user_id, unchanged.manager);
-    assert.equal(await allowed(horizonMutationGuard({ organizationId: unchanged.id, actorId: 1, version: 1, operationalEpoch: 0 })), 0);
+    assert.equal(await allowed(horizonMutationGuard(enabled(db), { organizationId: unchanged.id, actorId: 1, version: 1, operationalEpoch: 0 })), 0);
   });
 
   await t.test('existing owner retention aborts also roll back any G1 trigger work regardless of trigger order', async () => {
@@ -343,7 +445,7 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
     await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id).run();
     await db.prepare(`INSERT INTO organization_deletions(id,organization_id,actor_id,idempotency_key,requested_version,name,slug,path)
       SELECT ?,id,1,?,management_version,name,slug,dropbox_root_path FROM organizations WHERE id=?`).bind(`synthetic-delete-${a.id}`, key(), a.id).run();
-    await assert.rejects(mutateRoadmapGovernance({ DB: db }, a.id, { id: 1 }, key(), {
+    await assert.rejects(mutateRoadmapGovernance(enabled(db), a.id, { id: 1 }, key(), {
       action: 'revoke', version: 1, reason: 'Must not mutate a tombstoned organization',
     }), { code: 'ROADMAP_GOVERNANCE_NOT_FOUND' });
     await db.batch([
@@ -370,7 +472,7 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
     const event = (await events(a.id))[0];
     await assert.rejects(db.prepare("UPDATE roadmap_governance_events SET reason='changed' WHERE id=?").bind(event.id).run(), /HISTORY_IMMUTABLE/);
     await assert.rejects(db.prepare('DELETE FROM roadmap_governance_events WHERE id=?').bind(event.id).run(), /HISTORY_IMMUTABLE/);
-    await assert.rejects(resolveStrategyCapabilities({ DB: db }, b.id, { id: a.manager }), { code: 'ROADMAP_GOVERNANCE_NOT_FOUND' });
+    await assert.rejects(resolveStrategyCapabilities(enabled(db), b.id, { id: a.manager }), { code: 'ROADMAP_GOVERNANCE_NOT_FOUND' });
     assert.deepEqual(await state(b.id), beforeB);
     assert.deepEqual(await events(b.id), []);
   });

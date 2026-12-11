@@ -29,11 +29,14 @@ const eventLabels: Record<string, string> = {
   eligibility_lost: 'Nomeação encerrada por perda de elegibilidade',
   pause: 'Organização pausada', resume: 'Organização retomada',
 };
+const snapshotChanged = (error: unknown) =>
+  error instanceof ManagementApiError && error.code === 'ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED';
+const refreshNotice = 'A governança mudou. Recarregue os dados antes de confirmar uma alteração. Seu rascunho foi preservado.';
 
 export function RoadmapGovernancePanel({organizationId, organizationActive, active, footerHost, disabled,
-  onDenied, onDirtyChange, onBusy}: {
+  onDenied, onUnavailable, onDirtyChange, onBusy}: {
   organizationId: number; organizationActive: boolean; active: boolean; footerHost: HTMLElement | null;
-  disabled: boolean; onDenied: () => void; onDirtyChange: (dirty: boolean) => void; onBusy: (busy: boolean) => void;
+  disabled: boolean; onDenied: () => void; onUnavailable: () => void; onDirtyChange: (dirty: boolean) => void; onBusy: (busy: boolean) => void;
 }) {
   const formId = useId(), reasonLabelId = useId();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -49,8 +52,21 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
   useLayoutEffect(() => {onDirtyChange(dirty);}, [dirty, onDirtyChange]);
   useEffect(() => {
     mounted.current = true;
-    return () => {mounted.current = false; readController.current?.abort(); mutation.current?.abort();};
-  }, []);
+    return () => {
+      mounted.current = false; readController.current?.abort(); mutation.current?.abort();
+      if (submitting.current) onBusy(false);
+    };
+  }, [onBusy]);
+
+  const handleUnavailable = useCallback((failure: unknown) => {
+    if (denied(failure)) {onDenied(); return true;}
+    if (failure instanceof ManagementApiError && (failure.code === 'ROADMAP_GOVERNANCE_DISABLED' ||
+      failure.code === 'ROADMAP_GOVERNANCE_SCHEMA_REQUIRED')) {
+      onUnavailable();
+      return true;
+    }
+    return false;
+  }, [onDenied, onUnavailable]);
 
   const reload = useCallback(async () => {
     const n = ++sequence.current, controller = new AbortController();
@@ -61,17 +77,16 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
       if (controller.signal.aborted || !mounted.current || n !== sequence.current) return;
       if (!validSnapshot(result, organizationId)) throw new Error('Invalid governance response');
       setSnapshot(result); setStale(false);
-      // A refreshed snapshot always needs another explicit confirmation. The draft survives.
-      attempt.current = null;
+      // An uncertain write keeps its key for an identical, explicitly confirmed retry.
     } catch (failure) {
       if (controller.signal.aborted || !mounted.current || n !== sequence.current) return;
       setStale(true);
-      if (denied(failure)) {setSnapshot(null); onDenied(); return;}
-      setError(errorText(failure));
+      if (handleUnavailable(failure)) return;
+      setError(snapshotChanged(failure) ? refreshNotice : errorText(failure));
     } finally {
       if (!controller.signal.aborted && mounted.current && n === sequence.current) setLoading(false);
     }
-  }, [organizationId, onDenied]);
+  }, [organizationId, handleUnavailable]);
   useEffect(() => {
     if (active) void reload();
     return () => {readController.current?.abort();};
@@ -111,8 +126,11 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
     } catch (failure) {
       if (controller.signal.aborted || !mounted.current) return;
       setConfirmed(false);
-      if (denied(failure)) {setSnapshot(null); onDenied(); return;}
-      if (failure instanceof ManagementApiError && (failure.status === 409 || failure.code === 'ROADMAP_MANAGER_INELIGIBLE')) {
+      if (handleUnavailable(failure)) return;
+      if (snapshotChanged(failure)) {
+        setStale(true);
+        setError('A alteração pode ter sido registrada. Recarregue a governança e confira o histórico antes de confirmar novamente. Seu rascunho foi preservado.');
+      } else if (failure instanceof ManagementApiError && (failure.status === 409 || failure.code === 'ROADMAP_MANAGER_INELIGIBLE')) {
         setStale(true); attempt.current = null;
         setError('A nomeação ou a elegibilidade mudou. Seu rascunho foi preservado. Recarregue a governança, confira os dados e confirme novamente.');
       } else {
@@ -134,12 +152,17 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
       if (!validSnapshot(result, organizationId)) throw new Error('Invalid governance response');
       if (result.governance.version !== snapshot.governance.version || result.governance.operationalEpoch !== snapshot.governance.operationalEpoch) {
         setStale(true); setConfirmed(false);
-        setError('A governança mudou. Recarregue os dados antes de confirmar uma alteração. Seu rascunho foi preservado.');
+        setError(refreshNotice);
+        return;
       }
       setSnapshot(previous => previous ? {...previous, history: [...previous.history, ...result.history.filter(event => !previous.history.some(row => row.id === event.id))], next: result.next} : previous);
     } catch (failure) {
       if (controller.signal.aborted || !mounted.current || n !== sequence.current) return;
-      if (denied(failure)) {setSnapshot(null); onDenied(); return;}
+      if (handleUnavailable(failure)) return;
+      if (snapshotChanged(failure)) {
+        setStale(true); setConfirmed(false); setError(refreshNotice);
+        return;
+      }
       setError(errorText(failure));
     } finally {
       if (!controller.signal.aborted && mounted.current && n === sequence.current) setLoading(false);
@@ -177,7 +200,7 @@ export function RoadmapGovernancePanel({organizationId, organizationActive, acti
         <h4>Histórico de governança</h4>
         <ul className="aog-records">{snapshot.history.map(event => <li key={event.id}><strong>{eventLabels[event.action] || 'Alteração de governança registrada'}</strong><p>{event.reason}</p><span>{dateLabel(event.createdAt)} · {event.actorId === null ? 'Sistema' : event.actorName || `Usuário #${event.actorId}`} · versão {event.version}</span></li>)}</ul>
         {!snapshot.history.length && <p>Nenhuma nomeação registrada.</p>}
-        {snapshot.next !== null && <button type="button" disabled={blocked} onClick={() => void moreHistory()}>Carregar histórico anterior</button>}
+        {snapshot.next !== null && <button type="button" disabled={blocked || stale} onClick={() => void moreHistory()}>Carregar histórico anterior</button>}
       </section>
     </>}
     {active && footerHost && createPortal(<OrganizationEditorFooter tab="roadmap" disabled={blocked}>

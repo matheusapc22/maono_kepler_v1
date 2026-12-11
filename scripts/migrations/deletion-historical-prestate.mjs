@@ -5,9 +5,9 @@ import {isDeepStrictEqual} from 'node:util';
 import {DELETION_SCHEMA_QUERIES,evaluateDeletionSchema} from './organization-deletion-schema-0044.mjs';
 import {recognizeDefinition} from './deletion-semantic-diagnostics.mjs';
 import {sha256Text,assertDeletionLedgerPrestate} from './production-migration-lib.mjs';
-const PROFILE='deletion-safety-historical-v3';
-const CONTRACT_PATH='scripts/migrations/references/deletion-historical-safety-v3.json';
-const CONTRACT_HASH='8e300a8cb1055aac44152fe9f031782c54ebc3f48d77fcfd4da5612e4fe21cda';
+const PROFILE='deletion-safety-historical-v4';
+const CONTRACT_PATH='scripts/migrations/references/deletion-historical-safety-v4.json';
+const CONTRACT_HASH='395c3ebdf0c2991b16ee4accaee83ac6e49fc020436de5609c509c058e2106b2';
 const CANDIDATE_HASH='b04a164e85fe09d292dd8e81ac744ce4deec8927290d38cff326c77e030354fa';
 const FIXTURE='tests/fixtures/deletion-historical-safety/';
 const readDefault=path=>readFileSync(new URL('../../'+path,import.meta.url),'utf8').replace(/\r\n/g,'\n');
@@ -18,7 +18,7 @@ const snapshot=db=>Object.fromEntries(Object.entries(DELETION_SCHEMA_QUERIES).ma
 export function historicalDeletionReference(read=readDefault){
  const contractText=read(CONTRACT_PATH);demand(sha256Text(contractText)===CONTRACT_HASH,'HISTORICAL_SOURCE_DRIFT');
  const contract=JSON.parse(contractText),files={};
- demand(contract.profileId===PROFILE&&contract.version===3&&contract.operationalApproval===false,'HISTORICAL_SOURCE_DRIFT');
+ demand(contract.profileId===PROFILE&&contract.version===4&&contract.operationalApproval===false,'HISTORICAL_SOURCE_DRIFT');
  for(const [path,hash] of Object.entries(contract.sourcePins)){files[path]=read(path);demand(sha256Text(files[path])===hash,'HISTORICAL_SOURCE_DRIFT');}
  const manifest=JSON.parse(files[FIXTURE+'manifest.json']);
  // Preserve the manifest's original logical source and hash. A versioned mapping
@@ -69,7 +69,7 @@ function maskedMetadata(metadata,reference){
  return out;
 }
 export function evaluateHistoricalDeletionPrestate(observed,context={},injected={}){
- const base={profileId:PROFILE,version:3,status:'blocked',scope:'deletion-safety-prestate-evidence-only; no apply or reapply authority',compatible:false,readyForAuthorization:false,approvalEligible:false,guards:'planned-not-installed',candidate:{name:'0044_organization_permanent_deletion_historical.sql',sha256:CANDIDATE_HASH,genericDiscovery:false},generalDdlEquivalent:false,productionLiteralsRecovered:false,atomicDatabaseSnapshot:false,ongoingMonitoring:false,integrityObservation:'same-audit-before-metadata-reads'};
+ const base={profileId:PROFILE,version:4,status:'blocked',scope:'deletion-safety-prestate-evidence-only; no apply or reapply authority',compatible:false,readyForAuthorization:false,approvalEligible:false,guards:'planned-not-installed',candidate:{name:'0044_organization_permanent_deletion_historical.sql',sha256:CANDIDATE_HASH,genericDiscovery:false},generalDdlEquivalent:false,productionLiteralsRecovered:false,atomicDatabaseSnapshot:false,ongoingMonitoring:false,integrityObservation:'same-audit-before-metadata-reads'};
  try{
   const ref=historicalDeletionReference(injected.readSource||readDefault),report=evaluateDeletionSchema(observed);
   demand(context.integrity?.quickCheck==='ok'&&context.integrity.quickCheckOk===true&&context.integrity.foreignKeyCheckOk===true&&Array.isArray(context.integrity.foreignKeyViolations)&&context.integrity.foreignKeyViolations.length===0,'HISTORICAL_INTEGRITY_REQUIRED');

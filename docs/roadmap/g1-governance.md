@@ -50,12 +50,39 @@ O estado atual é removido no fluxo autorizado de exclusão permanente antes dos
 vínculos. O journal conserva os snapshots e não tem FK para identidades excluídas.
 Novas tabelas desconhecidas continuam bloqueando exclusão até classificação explícita.
 
+## Controle exclusivo da G1
+
+Somente o texto exato `true` na variável do servidor `ROADMAP_GOVERNANCE_V1`
+habilita a verificação da G1. Ausência, `false` ou outro valor mantêm a G1
+desligada. A Gestão e a auditoria geral conservam seus próprios controles.
+A migração não liga a G1. Com a G1 desligada, a Gestão não consulta o schema
+da G1 e as rotas de governança recusam o Super Admin com HTTP 503 e
+`ROADMAP_GOVERNANCE_DISABLED`. A autorização geral continua obrigatória.
+
+Com a opção ligada, o servidor exige duas tabelas, dois índices e 19 gatilhos.
+Objetos ausentes produzem `ROADMAP_GOVERNANCE_SCHEMA_REQUIRED` nas rotas da G1.
+O servidor só informa `capabilities.roadmapGovernance: true` na Gestão quando
+essa verificação passa. Uma falha da consulta opcional mantém a Gestão disponível.
+Não há segunda variável de build. A tela exige Super Admin e confirmação positiva
+do servidor. Do contrário, oculta a seção, inclusive no celular, e abre Geral
+para o link direto. Em uma tela já aberta, a indisponibilidade é detectada na
+próxima resposta da Gestão ou da G1, sem aguardar a tela para bloquear a API.
+
 ## API e interface administrativa
 
 `GET /api/admin/organization-management/organizations/:id/roadmap-governance`
 retorna `governance`, candidatos elegíveis, histórico paginado e cursor `next`.
 `before` limita a página histórica na mesma organização; não amplia escopo.
 Só o Super Admin ativo pode consultar essa superfície de administração.
+
+O servidor lê estado, candidatos e histórico juntos em uma transação do D1,
+inclusive na resposta após uma escrita. Antes de responder, reconfere o Super
+Admin, a disponibilidade da organização, a versão da nomeação e o ciclo. Se
+mudarem a versão ou o ciclo, repete apenas a leitura uma vez. Um novo conflito
+retorna 409 `ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED`. A tela não combina páginas
+de versões diferentes. Após um comando, esse erro pode ocorrer depois da
+gravação. É necessário recarregar e conferir o histórico antes de confirmar
+novamente. Não há reenvio automático.
 
 `POST` na mesma rota recebe `action` (`appoint`, `replace`, `revoke`), `userId`
 quando aplicável, `version` e `reason`. Exige `Idempotency-Key`, JSON, origem válida
@@ -79,7 +106,7 @@ edição ou painel. E1 deve autorizar separadamente cada recurso e cada operaç�
 
 Todo formulário estratégico deve carregar pelo menos organização, iniciativa e sua
 versão, versão de governança e `operationalEpoch`. O servidor deve usar
-`horizonMutationGuard` **dentro da escrita condicional final**, junto dos predicados
+`horizonMutationGuard(env, contexto)` **dentro da escrita condicional final**, junto dos predicados
 de organização/Roadmap/iniciativa e versão da iniciativa. O guard exige conta/perfil
 atual, vínculo/nomeação vigente ou Super Admin, organização ativa e ciclo observado.
 Uma checagem prévia em JavaScript é insuficiente.
@@ -115,15 +142,43 @@ concorrência/auditoria → pausa/retomada e contrato E1 → navegador → regre
 O CI inclui SQLite descartável, D1 local em workerd e interface compilada. Testes
 locais com atores sintéticos não equivalem ao aceite autenticado em produção.
 
-Um rollback futuro deve preservar journal e nomeações existentes: reverter código
-sem apagar tabelas/eventos e impedir consumo da nova superfície enquanto investigado.
-Não executar DOWN destrutivo nem alterar flags por inferência. Reconferir dependências
-E1 antes de reverter versões que já consumam este contrato.
+## Ordem para uma futura liberação autorizada
 
-Código anterior que desconheça as tabelas G1 pode bloquear a exclusão permanente
-por segurança. Um rollback da superfície deve manter a classificação dessas tabelas
-no serviço de exclusão, ou manter esse fluxo indisponível até a versão compatível.
-Nunca apagar o journal ou contornar o inventário para liberar a exclusão.
+1. Confirmar no Pages o projeto, a integração Git, a branch de produção,
+   publicação automática, filtros, SHA servido, ausência de builds pendentes,
+   binding D1 e configuração efetiva. Preservar a Gestão e manter G1 ausente
+   ou desligada. Tratar merge como possível publicação imediata.
+2. Após revisão e autorização próprias, conferir o SHA publicado, testar
+   Gestão, links diretos e bloqueio da G1 antes da 0046. Conferir também o
+   Worker de exclusão independente, versão, agenda e fila. Antes da migração,
+   exigir executor compatível ou comprovar inatividade e ausência de pendências.
+3. Usar o operador protegido em `main` com o arquivo já na branch de produto
+   `mano_kepler_v1`. Auditar o alvo e aguardar autorização vinculada à execução.
+   Aplicar isoladamente a 0046 só após aprovação. Conferir registro, hash,
+   marcador para recuperação, integridade, chaves estrangeiras, definições dos
+   objetos e cobertura das organizações elegíveis. Repetir o teste da Gestão
+   com G1 desligada. A verificação por nome na API não substitui essa auditoria.
+4. Preparar aceite autenticado próprio, com janela, autorização e dados de teste.
+   O controle é por ambiente. Uma organização de teste não limita tecnicamente
+   a ativação a ela. Comprovar acesso do Super Admin, negativas de Admin,
+   nomeação, troca, perda e retorno, pausa, retomada, histórico e reversão.
+   A prontidão da Gestão por si só não exercita a G1. Exigir aprovação separada
+   para manter a funcionalidade ligada.
+
+## Reversão após a 0046
+
+Com autorização, desligar apenas a G1 e confirmar a configuração efetiva,
+a capacidade falsa, os bloqueios de leitura e gravação e o uso normal da Gestão.
+Preservar tabelas, gatilhos, nomeações e eventos. Os gatilhos continuam ativos
+mesmo com a interface desligada, incluindo perda de elegibilidade e transições de
+pausa. Uma falha nesses gatilhos requer correção específica. Desligar a G1 não
+desfaz a migração nem contorna o registro obrigatório.
+
+Manter versões de Pages e do Worker que reconheçam as tabelas da 0046.
+O código antigo de `f10813c` pode bloquear a conclusão de exclusões. Em caso
+de bloqueio, preservar a solicitação, investigar e seguir recuperação autorizada.
+Não presumir retomada automática, apagar eventos ou executar DOWN destrutivo.
+Ver [compatibilidade verificada no perfil V4](g1-historical-runtime-v4.md).
 
 ## Próxima etapa
 

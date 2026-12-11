@@ -19,12 +19,33 @@ const all = async (env, sql, ...args) => (await env.DB.prepare(sql).bind(...args
 const eligible = `m.organization_id=g.organization_id AND m.id=g.membership_id AND m.user_id=g.manager_user_id
   AND u.id=m.user_id AND u.active=1 AND lower(trim(u.role))='admin'`;
 
-/** No cross-request cache: missing or incomplete migration fails closed. */
-export async function requireRoadmapGovernanceReady(env) {
+// Only an explicit operator opt-in enables G1. The migration, the general
+// management flag and the optional operations audit cannot switch it on.
+const enabled = env => env?.ROADMAP_GOVERNANCE_V1 === 'true';
+function requireEnabled(env) {
+  check(enabled(env), 'A governança do Roadmap está desativada.', 503, 'ROADMAP_GOVERNANCE_DISABLED');
+}
+
+async function schemaReady(env) {
   const names = await all(env, `SELECT name FROM sqlite_master WHERE
-    (type='table' AND name IN (?,?)) OR (type='trigger' AND name IN (${REQUIRED_TRIGGERS.map(() => '?').join(',')}))`,
+    (type='table' AND name IN (?,?)) OR
+    (type='index' AND name IN ('idx_roadmap_governance_manager','idx_roadmap_governance_history')) OR
+    (type='trigger' AND name IN (${REQUIRED_TRIGGERS.map(() => '?').join(',')}))`,
   TABLE, HISTORY, ...REQUIRED_TRIGGERS);
-  check(names.length === REQUIRED_TRIGGERS.length + 2,
+  return names.length === REQUIRED_TRIGGERS.length + 4;
+}
+
+/** Optional capability: even a failed G1 probe must leave management usable. */
+export async function roadmapGovernanceAvailable(env) {
+  if (!enabled(env)) return false;
+  try { return await schemaReady(env); }
+  catch { return false; }
+}
+
+/** Direct calls must pass the same switch and schema check on every request. */
+export async function requireRoadmapGovernanceReady(env) {
+  requireEnabled(env);
+  check(await schemaReady(env),
     'A governança do Roadmap aguarda a migration 0046 confirmada neste ambiente.', 503, 'ROADMAP_GOVERNANCE_SCHEMA_REQUIRED');
 }
 
@@ -40,13 +61,16 @@ async function requireSuperAdmin(env, actor) {
   return row;
 }
 
-async function state(env, organizationId) {
-  const row = await one(env, `SELECT g.*,o.active AS organization_active,
+function stateQuery(env, organizationId) {
+  return env.DB.prepare(`SELECT g.*,o.active AS organization_active,
     u.id AS valid_manager_id,u.name AS manager_name,u.email AS manager_email
     FROM ${TABLE} g JOIN organizations o ON o.id=g.organization_id
     LEFT JOIN organization_users m ON m.id=g.membership_id AND m.organization_id=g.organization_id AND m.user_id=g.manager_user_id
     LEFT JOIN users u ON ${eligible}
-    WHERE g.organization_id=? AND NOT EXISTS(SELECT 1 FROM organization_deletions d WHERE d.organization_id=g.organization_id)`, organizationId);
+    WHERE g.organization_id=? AND NOT EXISTS(SELECT 1 FROM organization_deletions d WHERE d.organization_id=g.organization_id)`).bind(organizationId);
+}
+
+function requireState(row) {
   check(row, 'Organização não disponível para a governança.', 404, 'ROADMAP_GOVERNANCE_NOT_FOUND');
   return row;
 }
@@ -73,19 +97,24 @@ function capabilities(row, actor) {
 export async function resolveStrategyCapabilities(env, organizationIdValue, actor) {
   await requireRoadmapGovernanceReady(env);
   const organizationId = integer(organizationIdValue, 'Organização');
-  const current = await currentActor(env, actor);
-  const row = await state(env, organizationId);
+  const [identity, snapshot] = await env.DB.batch([
+    env.DB.prepare(`SELECT u.id,u.role,EXISTS(
+      SELECT 1 FROM organization_users m WHERE m.organization_id=? AND m.user_id=u.id
+    ) AS linked FROM users u WHERE u.id=? AND u.active=1`).bind(organizationId, integer(actor?.id, 'Usuário')),
+    stateQuery(env, organizationId),
+  ]);
+  const current = identity.results[0];
+  check(current, 'A sessão não está mais autorizada.', 403, 'ROADMAP_GOVERNANCE_FORBIDDEN');
   const superAdmin = String(current.role).trim().toLowerCase() === 'super_admin';
-  check(superAdmin || await one(env, 'SELECT id FROM organization_users WHERE organization_id=? AND user_id=?', organizationId, current.id),
-    'Organização não disponível.', 404, 'ROADMAP_GOVERNANCE_NOT_FOUND');
-  return capabilities(row, current);
+  return capabilities(requireState((superAdmin || current.linked) && snapshot.results[0]), current);
 }
 
 /** Embeddable SQL for E1's final conditional write. No actual horizon API exists
  * in G1. Caller must also constrain its target org/Roadmap/resource/version and
  * atomically condition its journal on the effect. Positional values are ordered.
  */
-export function horizonMutationGuard({ organizationId, actorId, version, operationalEpoch }) {
+export function horizonMutationGuard(env, { organizationId, actorId, version, operationalEpoch }) {
+  requireEnabled(env);
   return {
     sql: `EXISTS(SELECT 1 FROM roadmap_governance g
       JOIN organizations o ON o.id=g.organization_id
@@ -103,19 +132,33 @@ export async function getRoadmapGovernance(env, organizationIdValue, actor, url 
   await requireRoadmapGovernanceReady(env);
   const current = await requireSuperAdmin(env, actor);
   const organizationId = integer(organizationIdValue, 'Organização');
-  const row = await state(env, organizationId);
   const beforeValue = url ? new URL(url).searchParams.get('before') : null;
   const before = beforeValue == null ? Number.MAX_SAFE_INTEGER : integer(beforeValue, 'Cursor');
-  const [candidates, events] = await Promise.all([
-    all(env, `SELECT u.id,u.name,u.email,m.id AS membershipId FROM organization_users m JOIN users u ON u.id=m.user_id
-      WHERE m.organization_id=? AND u.active=1 AND lower(trim(u.role))='admin' ORDER BY u.name COLLATE NOCASE,u.id`, organizationId),
-    all(env, `SELECT id,action,actor_id AS actorId,actor_name AS actorName,executor_kind AS executorKind,reason,cause,
-      created_at AS createdAt,version,operational_epoch AS operationalEpoch,before_manager_id AS beforeManagerId,after_manager_id AS afterManagerId
-      FROM ${HISTORY} WHERE organization_id=? AND id<? ORDER BY id DESC LIMIT 21`, organizationId, before),
-  ]);
-  // Revalidate before exposing a historical result to a now-demoted actor.
-  await requireSuperAdmin(env, actor);
-  return { governance: capabilities(row, current), candidates, history: events.slice(0, 20), next: events.length > 20 ? events[19].id : null };
+  // One D1 transaction for all three views, including the snapshot returned
+  // after a command. Only reads may be retried, never the command itself.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [snapshot, candidates, history] = await env.DB.batch([
+      stateQuery(env, organizationId),
+      env.DB.prepare(`SELECT u.id,u.name,u.email,m.id AS membershipId FROM organization_users m JOIN users u ON u.id=m.user_id
+        WHERE m.organization_id=? AND u.active=1 AND lower(trim(u.role))='admin' ORDER BY u.name COLLATE NOCASE,u.id`).bind(organizationId),
+      env.DB.prepare(`SELECT id,action,actor_id AS actorId,actor_name AS actorName,executor_kind AS executorKind,reason,cause,
+        created_at AS createdAt,version,operational_epoch AS operationalEpoch,before_manager_id AS beforeManagerId,after_manager_id AS afterManagerId
+        FROM ${HISTORY} WHERE organization_id=? AND id<? ORDER BY id DESC LIMIT 21`).bind(organizationId, before),
+    ]);
+    const row = requireState(snapshot.results[0]);
+    // The final authorization check also detects a change since the batch,
+    // including active -> paused -> active with no change of appointment.
+    const latest = await one(env, `SELECT g.version,g.operational_epoch FROM users u
+      LEFT JOIN ${TABLE} g ON g.organization_id=? AND NOT EXISTS(
+        SELECT 1 FROM organization_deletions d WHERE d.organization_id=g.organization_id)
+      WHERE u.id=? AND u.active=1 AND lower(trim(u.role))='super_admin'`, organizationId, current.id);
+    check(latest, 'Somente Super Admin pode administrar a nomeação.', 403, 'ROADMAP_GOVERNANCE_FORBIDDEN');
+    if (latest.version == null) throw new ManagementError('Organização não disponível para a governança.', 404, 'ROADMAP_GOVERNANCE_NOT_FOUND');
+    if (latest.version !== row.version || latest.operational_epoch !== row.operational_epoch) continue;
+    const events = history.results;
+    return { governance: capabilities(row, current), candidates: candidates.results, history: events.slice(0, 20), next: events.length > 20 ? events[19].id : null };
+  }
+  throw new ManagementError('A governança mudou durante a consulta. Recarregue os dados.', 409, 'ROADMAP_GOVERNANCE_SNAPSHOT_CHANGED');
 }
 
 function commandInput(input) {
@@ -157,7 +200,7 @@ export async function mutateRoadmapGovernance(env, organizationIdValue, actor, k
   };
   const existing = await readReceipt();
   if (existing) return replayResult(existing, true);
-  const previous = await state(env, organizationId);
+  const previous = requireState(await stateQuery(env, organizationId).first());
   if (Number(previous.version) !== payload.version ||
     (payload.action === 'appoint' ? previous.manager_user_id !== null : previous.manager_user_id === null) ||
     (payload.action === 'replace' && Number(previous.manager_user_id) === payload.userId)) return rejectUnlessReplayed(conflict());

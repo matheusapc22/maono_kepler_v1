@@ -10,11 +10,13 @@ const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8'
 const v1Path = 'scripts/migrations/references/deletion-historical-safety-v1.json';
 const v2Path = 'scripts/migrations/references/deletion-historical-safety-v2.json';
 const v3Path = 'scripts/migrations/references/deletion-historical-safety-v3.json';
+const v4Path = 'scripts/migrations/references/deletion-historical-safety-v4.json';
 
 test('the original historical contract, manifest, and M44 candidates remain byte-identical', () => {
   const originalPins = {
     [v1Path]: '47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72',
     [v2Path]: '91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83',
+    [v3Path]: '8e300a8cb1055aac44152fe9f031782c54ebc3f48d77fcfd4da5612e4fe21cda',
     'tests/fixtures/deletion-historical-safety/manifest.json': 'eba41d065824c0bf24c8a446906f570f9f94d2de551b760b80d86488fa290d6a',
     'migrations/0044_organization_permanent_deletion.sql': 'cde2cbad6ded662faf004eac176309b3003641ec2f0714eda06b890127fb3aba',
     'scripts/migrations/candidates/0044_organization_permanent_deletion_historical.sql': 'b04a164e85fe09d292dd8e81ac744ce4deec8927290d38cff326c77e030354fa',
@@ -37,20 +39,22 @@ test('the immutable schema snapshot retains its hash and exact prefix before the
   }
 });
 
-test('V3 distinguishes unchanged historical schema from the reviewed G1 runtime and grants no apply authority', () => {
+test('V4 distinguishes unchanged historical schema from the reviewed G1 runtime and grants no apply authority', () => {
   const ref = historicalDeletionReference(path => {
     assert.notEqual(path, 'schema.sql', 'The historical source must use its explicit physical snapshot');
     return read(path);
   });
-  assert.equal(ref.contract.profileId, 'deletion-safety-historical-v3');
-  assert.equal(ref.contract.version, 3); assert.equal(ref.contract.operationalApproval, false);
+  assert.equal(ref.contract.profileId, 'deletion-safety-historical-v4');
+  assert.equal(ref.contract.version, 4); assert.equal(ref.contract.operationalApproval, false);
   assert.deepEqual(ref.contract.sourceLocations['schema.sql'], {
     path: ORGANIZATION_SCHEMA_SNAPSHOT.path, revision: ORGANIZATION_SCHEMA_SNAPSHOT.revision,
     sha256: ORGANIZATION_SCHEMA_SNAPSHOT.sha256,
     scope: 'Immutable structural baseline from schema.sql before 0045; this is not the current bootstrap or runtime.',
   });
-  assert.equal(ref.contract.supersedes.sha256, sha256Text(read(v2Path)));
-  assert.equal(ref.contract.supersedes.previousEvidenceAndApprovalReusable, false);
+  assert.deepEqual(ref.contract.supersedes, {
+    profileId: 'deletion-safety-historical-v3', contract: v3Path,
+    sha256: sha256Text(read(v3Path)), previousEvidenceAndApprovalReusable: false,
+  });
   assert.equal(ref.contract.sourcePins['schema.sql'], undefined);
   assert.equal(ref.manifest.objects.length, 530); assert.equal(ref.planned.length, 147);
   for (const path of ref.contract.runtimeSources) assert.equal(ref.contract.sourcePins[path], sha256Text(read(path)), path);
@@ -60,11 +64,27 @@ test('V3 distinguishes unchanged historical schema from the reviewed G1 runtime 
   assert.ok(ref.contract.nonClaims.includes('already-applied-0044-reexecution'));
   assert.ok(ref.contract.nonClaims.includes('0045-installed'));
   assert.ok(ref.contract.nonClaims.includes('0046-installed'));
-  assert.equal(JSON.parse(read(v3Path)).operationalApproval, false);
+  const previous = JSON.parse(read(v3Path));
+  assert.equal(previous.operationalApproval, false);
+  assert.equal(previous.supersedes.sha256, sha256Text(read(v2Path)));
+  assert.equal(previous.supersedes.previousEvidenceAndApprovalReusable, false);
 });
 
-test('V3 runtime pins cover exactly the complete local import closure of the unchanged roots', () => {
-  const current = JSON.parse(read(v3Path)), previous = JSON.parse(read(v2Path));
+test('V4 only changes reviewed G1 sources, preserving the deletion worker, SQL and structural protections', () => {
+  const current = JSON.parse(read(v4Path)), previous = JSON.parse(read(v3Path));
+  const reviewed = ['functions/_lib/organization-management-http.js', 'functions/_lib/roadmap-governance.js'];
+  assert.deepEqual(current.runtimeRevisionReview.changedSources, reviewed);
+  assert.deepEqual(Object.keys(current.sourcePins), Object.keys(previous.sourcePins));
+  assert.deepEqual(Object.keys(current.sourcePins).filter(path => current.sourcePins[path] !== previous.sourcePins[path]), reviewed);
+  for (const key of ['sourceBase', 'fixtureSourceBase', 'scope', 'candidate', 'candidateSha256', 'slots',
+    'triggerContract', 'preconditions', 'sourceLocations', 'runtimeRoots', 'runtimeSources']) {
+    assert.deepEqual(current[key], previous[key], key);
+  }
+  for (const claim of previous.nonClaims) assert.ok(current.nonClaims.includes(claim), claim);
+});
+
+test('V4 runtime pins cover exactly the complete local import closure of the unchanged roots', () => {
+  const current = JSON.parse(read(v4Path)), previous = JSON.parse(read(v2Path));
   assert.deepEqual(current.runtimeRoots, previous.runtimeRoots);
   const found = new Set(), pending = [...current.runtimeRoots];
   while (pending.length) {
@@ -82,7 +102,7 @@ test('V3 runtime pins cover exactly the complete local import closure of the unc
 });
 
 for (const path of [ORGANIZATION_SCHEMA_SNAPSHOT.path, 'functions/_lib/operation-audit.js', 'functions/_lib/organization-audit-recovery.js', 'functions/_lib/organization-audited-mutation.js', 'functions/_lib/organization-storage.js', 'functions/_lib/organization-management-http.js', 'functions/_lib/organization-permanent-deletion.js', 'functions/_lib/roadmap-governance.js', 'migrations/0046_roadmap_governance.sql']) {
-  test('V3 blocks drift in the reviewed source: ' + path, () => {
+  test('V4 blocks drift in the reviewed source: ' + path, () => {
     assert.throws(() => historicalDeletionReference(value => read(value) + (value === path ? '\n/* unreviewed change */' : '')), { code: 'HISTORICAL_SOURCE_DRIFT' });
   });
 }
