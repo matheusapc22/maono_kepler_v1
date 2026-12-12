@@ -7,11 +7,15 @@ import { checkEditor, loadEditor, saveEditor, type Resource, type Snapshot, type
 import "./roadmap-strategy-editor.css";
 
 type Choices = { bundle: Pick<RoadmapBundle, "tasks" | "assignees"> };
-type OpenPlan = Pick<RoadmapBundle["roadmap"], "id" | "organizationId" | "name">;
-type Props = { bundle: RoadmapBundle | null; onRecover?: () => void };
+type OpenPlan = Pick<RoadmapBundle["roadmap"], "id" | "organizationId" | "name"> & {
+  initial: Target; initialSelection: number;
+};
+type Props = {
+  bundle: RoadmapBundle | null; onRecover?: () => void; onSaved?: () => void; onDenied?: () => void; label?: string;
+  initialResource?: Resource; initialInitiativeId?: number; initialObjectiveId?: number;
+};
 type Mode = "editing" | "locked" | "review" | "conflict" | "denied";
 const tabs = { objectives: "Objetivos", initiatives: "Iniciativas", evidence: "Evidências", tasks: "Tarefas" };
-const initial: Target = { resource: "objectives" };
 
 function selectedItem(snapshot: Snapshot, id: number) {
   const { resource } = snapshot;
@@ -39,7 +43,8 @@ function EditorFields({ bundle, data, selected }: Choices & { data: Snapshot; se
           {item && <option value="unlink">Remover vínculo</option>}
         </MaonoSelect>
       </label>
-      <p className="full">Marcar esta iniciativa como principal substitui a anterior. As datas e o progresso da tarefa permanecem iguais.</p>
+      <p className="full">A principal é opcional. Escolher esta iniciativa como principal mantém a anterior como apoio.
+        Remover o vínculo preserva a tarefa, suas datas, fase e progresso.</p>
     </>;
   }
   if (data.resource === "evidence") {
@@ -84,7 +89,12 @@ function EditorFields({ bundle, data, selected }: Choices & { data: Snapshot; se
   </>;
 }
 
-function EntryPicker({ bundle, data, selected, select }: Choices & { data: Snapshot; selected: number; select: (id: number) => void }) {
+function searchable(value: string) {
+  return value.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+function EntryPicker({ bundle, data, selected, select }: Choices & { data: Snapshot; selected: number; select: (id: number) => boolean }) {
+  const [query, setQuery] = useState("");
   const resource = data.resource;
   const change = (event: React.ChangeEvent<HTMLSelectElement>) => select(Number(event.target.value));
   if (resource === "tasks") {
@@ -93,17 +103,27 @@ function EntryPicker({ bundle, data, selected, select }: Choices & { data: Snaps
     if (selected && !choices.has(selected)) choices.set(selected, "Tarefa indisponível");
     const links = new Map(data.children.map(link => [link.id, link]));
     for (const task of data.children) choices.set(task.id, task.title);
-    return <label>Tarefa
-      <MaonoSelect aria-label="Tarefa" aria-describedby="strategy-task-filter" value={selected} onChange={change}>
-        <option value={0}>Selecione uma tarefa</option>
-        {Array.from(choices, ([id, title]) => {
-          const link = links.get(id);
-          return <option key={id} value={id}>{title}{link?.isPrimary ? " · Principal" : link ? " · Vinculada" : ""}</option>;
-        })}
-      </MaonoSelect>
-      <small id="strategy-task-filter">{archived ? "Apenas vínculos existentes podem ser removidos."
-        : "As tarefas disponíveis seguem os filtros do Gantt. Vínculos existentes continuam na lista."}</small>
-    </label>;
+    const term = searchable(query);
+    const matches = [...choices].filter(([id, title]) =>
+      !term || id === selected || String(id) === term.replace(/^#/, "") || searchable(title).includes(term));
+    return <>
+      <label>Buscar tarefa por título ou ID
+        <input type="search" aria-label="Buscar tarefa por título ou ID" value={query}
+          onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+          onChange={event => { if (!selected || select(0)) setQuery(event.target.value); }} />
+      </label>
+      <label>Tarefa
+        <MaonoSelect aria-label="Tarefa" aria-describedby="strategy-task-filter" value={selected} onChange={change}>
+          <option value={0}>{matches.length ? "Selecione uma tarefa" : "Nenhuma tarefa encontrada"}</option>
+          {matches.map(([id, title]) => {
+            const link = links.get(id);
+            return <option key={id} value={id}>#{id} · {title}{link?.isPrimary ? " · Principal" : link ? " · Vinculada" : ""}</option>;
+          })}
+        </MaonoSelect>
+        <small id="strategy-task-filter">{archived ? "Apenas vínculos existentes podem ser removidos."
+          : "Vincule uma tarefa existente do Gantt. Ela pode apoiar várias iniciativas."}</small>
+      </label>
+    </>;
   }
   if (resource === "evidence") {
     const corrected = new Set(data.children.map(row => row.correctsId));
@@ -124,10 +144,10 @@ function EntryPicker({ bundle, data, selected, select }: Choices & { data: Snaps
   </label>;
 }
 
-function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny }: Props & {
+function StrategyDialog({ bundle: currentBundle, opened, onRecover, onSaved, close, deny }: Props & {
   opened: OpenPlan; close: () => void; deny: () => void;
 }) {
-  const { id, organizationId, name } = opened;
+  const { id, organizationId, name, initial, initialSelection } = opened;
   const bundle = currentBundle ?? { tasks: [], assignees: [] };
   // An ordinary Gantt refresh creates a fresh bundle. Keep the open form and
   // its original revision until the user explicitly asks for a reload.
@@ -185,11 +205,16 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
     }
   }, [deny]);
 
-  const reset = useCallback((next: Snapshot, notice = "") => {
+  const reset = useCallback((next: Snapshot, notice = "", selection = 0) => {
+    // Resolve board links only against the editor's fresh, authorized list.
+    if ((selection && !selectedItem(next, selection)) ||
+      (next.initiativeId && !next.initiatives.some(item => item.id === next.initiativeId))) {
+      throw Object.assign(new Error(), { status: 404 });
+    }
     dirty.current = false;
     setData(next);
     setUnconfirmed(false);
-    setSelected(0);
+    setSelected(selection);
     setGeneration(value => value + 1);
     setMode("editing");
     setMessage(notice);
@@ -200,14 +225,14 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
     node?.showModal();
     void run(async signal => {
       const first = await loadEditor(plan, initial, signal);
-      if (!signal.aborted) reset(first);
+      if (!signal.aborted) reset(first, "", initialSelection);
     });
     return () => {
       request.current?.abort();
       request.current = null;
       node?.close();
     };
-  }, [plan, reset, run]);
+  }, [initial, initialSelection, plan, reset, run]);
 
   // Never infer a pause from a Gantt denial. Wait for an in-flight action,
   // then verify the editor itself without replacing the form or its revision.
@@ -247,7 +272,8 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
     if (signal.aborted) return;
     setUnconfirmed(false);
     if (!currentBundle?.strategyEditing) onRecover?.();
-    if (!data || mode === "conflict") return reset(next);
+    if (!data) return reset(next, "", initialSelection);
+    if (mode === "conflict") return reset(next);
     const before = selectedItem(data, selected);
     const current = selectedItem(next, selected);
     // Task links have no row version. A change in presence, including a
@@ -285,12 +311,14 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
     }
     const form = new FormData(event.currentTarget);
     void run(async signal => {
-      await saveEditor(plan, data, selected, form, signal);
+      const result = await saveEditor(plan, data, selected, form, signal);
       if (signal.aborted) return;
+      if (result.ok !== true || !Number.isSafeInteger(result.id)) throw new Error();
       dirty.current = false;
       setData(null);
       setSelected(0);
       setMessage("Alterações salvas.");
+      onSaved?.();
       const next = await loadEditor(plan, data, signal);
       if (!signal.aborted) reset(next, "Alterações salvas.");
     }, true);
@@ -318,8 +346,14 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
             </option>)}
           </MaonoSelect>
         </label>}
-        {(!child || data.initiativeId) && <EntryPicker data={data} bundle={bundle} selected={selected}
-          select={id => { if (discard()) { dirty.current = false; setSelected(id); setMessage(""); } }} />}
+        {(!child || data.initiativeId) && <EntryPicker key={generation} data={data} bundle={bundle} selected={selected}
+          select={id => {
+            if (!discard()) return false;
+            dirty.current = false;
+            setSelected(id);
+            setMessage("");
+            return true;
+          }} />}
         {Boolean(ready) && <div className="strategy-fields" key={`${generation}/${selected}`} onChange={() => { dirty.current = true; }}>
           <EditorFields bundle={bundle} data={data} selected={selected} />
         </div>}
@@ -337,15 +371,21 @@ function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny 
   </dialog>, document.body);
 }
 
-export default function RoadmapStrategyEditor({ bundle, onRecover }: Props) {
+export default function RoadmapStrategyEditor({
+  bundle, onRecover, onSaved, onDenied, label, initialResource, initialInitiativeId, initialObjectiveId,
+}: Props) {
   const [opened, setOpened] = useState<OpenPlan | null>(null);
   const [denied, setDenied] = useState(false);
-  const deny = useCallback(() => setDenied(true), []);
+  const deny = useCallback(() => { setDenied(true); onDenied?.(); }, [onDenied]);
   return <>
     {bundle?.strategyEditing && !denied && <button type="button" className="mm-button" onClick={() => {
       const { id, organizationId, name } = bundle.roadmap;
-      setOpened({ id, organizationId, name });
-    }}>Editar estratégia</button>}
-    {opened && <StrategyDialog opened={opened} bundle={bundle} onRecover={onRecover} close={() => setOpened(null)} deny={deny} />}
+      const resource = initialResource ?? (initialInitiativeId ? "initiatives" : "objectives");
+      const initiativeId = resource === "tasks" || resource === "evidence" ? initialInitiativeId : undefined;
+      const selection = resource === "objectives" ? initialObjectiveId : resource === "initiatives" ? initialInitiativeId : 0;
+      setOpened({ id, organizationId, name, initial: { resource, initiativeId }, initialSelection: selection ?? 0 });
+    }}>{label ?? "Editar estratégia"}</button>}
+    {opened && <StrategyDialog opened={opened} bundle={bundle} onRecover={onRecover} onSaved={onSaved}
+      close={() => setOpened(null)} deny={deny} />}
   </>;
 }

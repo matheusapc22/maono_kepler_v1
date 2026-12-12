@@ -23,19 +23,6 @@ function parse(input) {
   return { initiativeId, initiativeVersion, governanceVersion, operationalEpoch, horizon, reason, nextReviewOn, evidenceId };
 }
 
-// A hint for an authorized Gantt response, never a credential for the write.
-export async function showHorizonDecision(context) {
-  const { env } = context;
-  if (env.ROADMAP_HORIZON_V1 !== 'true' || env.ROADMAP_STRATEGY_V1 !== 'true'
-    || env.ROADMAP_GOVERNANCE_V1 !== 'true') return false;
-  try {
-    const request = new Request(new URL(context.request.url).origin, { headers: context.request.headers });
-    const ctx = await strategyContext({ ...context, request }, 'horizon');
-    const row = await ctx.db.prepare(`${decisionScopeSql} SELECT active FROM decision`).bind(...scopeArgs(ctx)).first();
-    return row?.active === 1;
-  } catch { return false; }
-}
-
 // Recheck authority before disclosing even an existing receipt. A key belongs
 // to one actor in one organization and cannot be reused for another plan.
 async function inspect(ctx, command, key, hash) {

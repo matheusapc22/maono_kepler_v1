@@ -80,17 +80,6 @@ async function current(ctx) {
   return scope;
 }
 
-// This optional hint must never make the Gantt depend on an enabled strategy or its schema.
-export async function showStrategyEditor(context) {
-  if (context.env.ROADMAP_STRATEGY_EDIT_V1 !== 'true' || context.env.ROADMAP_STRATEGY_V1 !== 'true'
-    || context.env.ROADMAP_GOVERNANCE_V1 !== 'true') return false;
-  try {
-    const request = new Request(new URL(context.request.url).origin, { headers: context.request.headers });
-    await current(await strategyContext({ ...context, request }, 'edit'));
-    return true;
-  } catch { return false; }
-}
-
 // Identity, grants, selected organization, pause cycle, plan revision and foreign
 // keys are all rechecked by the mutation itself. Preflight is only for better errors.
 function writes(ctx, input, command) {
