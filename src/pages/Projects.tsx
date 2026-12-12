@@ -1,3 +1,5 @@
+import { RoadmapPanel } from "./RoadmapPanel/RoadmapPanel";
+import { usePanelAccess } from "./RoadmapPanel/access";
 import {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isRegionAccessDenied } from "../components/loading/region-loading-policy";
@@ -126,6 +128,7 @@ function sectionTitle(section: ProjectSidebarSection) {
     files: "Arquivos e Documentos",
     requests: "Central de Chamados",
     roadmap: "Roadmap",
+    roadmapPanel: "Roadmaps consolidados",
     users: "Usuários e Acessos",
     organization: "Organização",
     limits: "Limites e Planos",
@@ -264,7 +267,7 @@ const ProjectsPage: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarSection, setSidebarSection] =
-    useState<ProjectSidebarSection>("all");
+    useState<ProjectSidebarSection>(() => new URLSearchParams(window.location.search).get("panel") === "1" ? "roadmapPanel" : "all");
   const [allProjects, setAllProjects] = useState<ProjectListItem[]>([]);
   const [allProjectsReadState, setAllProjectsReadState] = useState<{ organizationKey: string; status: "ready" | "denied" } | null>(null);
   const [projectItems, setProjectItems] = useState<ProjectListItem[]>([]);
@@ -528,6 +531,17 @@ const ProjectsPage: React.FC = () => {
 
   const organizationTransitionActive =
     switchingOrganization || organizationTransitionPending || ticketLinkRestoring;
+  const panelRevision = usePanelAccess(false,
+    !organizationTransitionActive && authenticated && user?.role === "admin" ? String(user.id) : "",
+    activeOrganizationKey, sidebarSection === "roadmapPanel");
+  useEffect(() => {
+    const restorePanel = () => {
+      if (new URLSearchParams(window.location.search).get("panel") === "1") setSidebarSection("roadmapPanel");
+      else if (currentSidebarSectionRef.current === "roadmapPanel") setSidebarSection("all");
+    };
+    window.addEventListener("popstate", restorePanel);
+    return () => window.removeEventListener("popstate", restorePanel);
+  }, []);
   const visibleProjectItems = projectContextIsCurrent && loadedProjectSection === sidebarSection ? projectItems : [];
 
   const currentAllProjectsRead = allProjectsReadState?.organizationKey === activeOrganizationKey ? allProjectsReadState.status : null;
@@ -583,6 +597,7 @@ const ProjectsPage: React.FC = () => {
   async function handleOrganizationSwitch(organizationId: number | string) {
     ticketLinkEpoch.current += 1; setTicketLinkRestoring(false); setTicketLinkError(null);
     const nextUrl = new URL(window.location.href);
+    if (nextUrl.searchParams.has("panel")) nextUrl.search = "";
     for (const key of [...nextUrl.searchParams.keys()]) if (key.startsWith('cc_')) nextUrl.searchParams.delete(key);
     window.history.replaceState(window.history.state, '', nextUrl.href);
     setOrganizationTransitionPending(true);
@@ -706,9 +721,16 @@ const ProjectsPage: React.FC = () => {
           activeProjectsCount={activeProjectsCount}
           projectsUnavailable={Boolean(projectsError)}
           searchQuery={searchQuery}
+          panelAvailable={Boolean(panelRevision)}
           sidebarSection={sidebarSection}
           onSearchQueryChange={setSearchQuery}
           onSidebarSectionChange={next => {
+            if (next === "roadmapPanel" || sidebarSection === "roadmapPanel") {
+              navigate(next === "roadmapPanel" ? "/projects?panel=1" : "/projects");
+              setSidebarSection(next);
+              setProjectActionError(null);
+              return;
+            }
             setSidebarSection(next);
             setProjectActionError(null);
             if (next !== 'requests') {
@@ -745,7 +767,9 @@ const ProjectsPage: React.FC = () => {
 
           <div className="mm-projects-content">
             {ticketLinkError ? <p role="alert">{ticketLinkError}</p> : null}
-            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
+            {sidebarSection === "roadmapPanel" ?
+              <RoadmapPanel key={JSON.stringify([user?.id,activeOrganizationKey])} revision={panelRevision} /> :
+            directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
               <PausedRoadmapLink key={JSON.stringify([user?.id, activeOrganizationId, directRoadmap.org, directRoadmap.plan])}
                 onExit={() => setSidebarSection("all")} /> :
             ticketLinkRestoring ? <p role="status">Abrindo contexto do chamado…</p> : !activeOrganization ? (

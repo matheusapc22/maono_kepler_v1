@@ -1,3 +1,4 @@
+import { restorePanelNavigation } from './roadmap-panel-preservation.mjs';
 import assert from 'node:assert/strict';
 import {restoreApprovedNoticeIntegration} from './notice-board-preservation.mjs';
 import { restoreApprovedProjectsHeader } from './project-header-preservation.mjs';
@@ -508,6 +509,7 @@ const initialStageChanges = {
 };
 
 export function restoreAdminProjectsProgressiveLoading(path, source) {
+  if (path !== 'src/pages/Admin.tsx') source = restorePanelNavigation(path, source);
   if (path === 'src/pages/Projects.tsx') {
     // Only the reviewed read-only E2 entry may precede the existing organization gate.
     const entry = `            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
