@@ -6,7 +6,9 @@ import type { RoadmapBundle } from "./roadmap-types";
 import { checkEditor, loadEditor, saveEditor, type Resource, type Snapshot, type Target } from "./roadmap-strategy-editor-api";
 import "./roadmap-strategy-editor.css";
 
-type Props = { bundle: RoadmapBundle };
+type Choices = { bundle: Pick<RoadmapBundle, "tasks" | "assignees"> };
+type OpenPlan = Pick<RoadmapBundle["roadmap"], "id" | "organizationId" | "name">;
+type Props = { bundle: RoadmapBundle | null; onRecover?: () => void };
 type Mode = "editing" | "locked" | "review" | "conflict" | "denied";
 const tabs = { objectives: "Objetivos", initiatives: "Iniciativas", evidence: "Evidências", tasks: "Tarefas" };
 const initial: Target = { resource: "objectives" };
@@ -21,8 +23,9 @@ function archivedInitiative(data: Snapshot) {
   return data.initiatives.find(row => row.id === data.initiativeId)?.status === "archived";
 }
 
-function EditorFields({ bundle, data, selected }: Props & { data: Snapshot; selected: number }) {
+function EditorFields({ bundle, data, selected }: Choices & { data: Snapshot; selected: number }) {
   const item = selectedItem(data, selected);
+  const [ownerId, setOwnerId] = useState(item?.ownerId || "");
   if (data.resource === "tasks") {
     if (archivedInitiative(data)) return <p className="full">
       Esta iniciativa está arquivada. Salvar remove o vínculo com a tarefa escolhida.
@@ -65,10 +68,10 @@ function EditorFields({ bundle, data, selected }: Props & { data: Snapshot; sele
       <label className="full">Hipótese<textarea name="hypothesis" maxLength={2000} defaultValue={item?.hypothesis} /></label>
     </>}
     <label>Responsável
-      <MaonoSelect name="ownerId" defaultValue={item?.ownerId || ""}>
+      <MaonoSelect name="ownerId" value={ownerId} onChange={event => setOwnerId(Number(event.target.value) || "")}>
         <option value="">Sem responsável</option>
-        {item?.ownerId && !bundle.assignees.some(person => person.id === item.ownerId) &&
-          <option value={item.ownerId}>Responsável indisponível</option>}
+        {ownerId && !bundle.assignees.some(person => person.id === ownerId) &&
+          <option value={ownerId}>Responsável indisponível</option>}
         {bundle.assignees.map(person => <option key={person.id} value={person.id}>{person.name || person.email}</option>)}
       </MaonoSelect>
     </label>
@@ -81,12 +84,13 @@ function EditorFields({ bundle, data, selected }: Props & { data: Snapshot; sele
   </>;
 }
 
-function EntryPicker({ bundle, data, selected, select }: Props & { data: Snapshot; selected: number; select: (id: number) => void }) {
+function EntryPicker({ bundle, data, selected, select }: Choices & { data: Snapshot; selected: number; select: (id: number) => void }) {
   const resource = data.resource;
   const change = (event: React.ChangeEvent<HTMLSelectElement>) => select(Number(event.target.value));
   if (resource === "tasks") {
     const archived = archivedInitiative(data);
     const choices = new Map((archived ? [] : bundle.tasks).map(task => [task.id, task.title]));
+    if (selected && !choices.has(selected)) choices.set(selected, "Tarefa indisponível");
     const links = new Map(data.children.map(link => [link.id, link]));
     for (const task of data.children) choices.set(task.id, task.title);
     return <label>Tarefa
@@ -120,8 +124,11 @@ function EntryPicker({ bundle, data, selected, select }: Props & { data: Snapsho
   </label>;
 }
 
-function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; deny: () => void }) {
-  const { id, organizationId, name } = bundle.roadmap;
+function StrategyDialog({ bundle: currentBundle, opened, onRecover, close, deny }: Props & {
+  opened: OpenPlan; close: () => void; deny: () => void;
+}) {
+  const { id, organizationId, name } = opened;
+  const bundle = currentBundle ?? { tasks: [], assignees: [] };
   // An ordinary Gantt refresh creates a fresh bundle. Keep the open form and
   // its original revision until the user explicitly asks for a reload.
   const plan = useMemo(() => ({ id, organizationId }), [id, organizationId]);
@@ -134,6 +141,9 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [generation, setGeneration] = useState(0);
+  const [verified, setVerified] = useState(currentBundle?.roadmap);
+  const verifying = Boolean(data) && verified !== currentBundle?.roadmap;
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   const run = useCallback(async (action: (signal: AbortSignal) => Promise<void>, saving = false) => {
     if (request.current) return;
@@ -149,6 +159,7 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
         dirty.current = false;
         setData(null);
         setSelected(0);
+        setUnconfirmed(false);
         setMode("denied");
         setMessage("Você não tem permissão para editar esta estratégia.");
         deny();
@@ -158,6 +169,9 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
         setMode("conflict");
         setMessage("Não foi possível confirmar o resultado. Confira os dados salvos antes de tentar novamente.");
       } else {
+        // Only a verified pause or a stale revision proves we may still
+        // display the draft when the editor read fails.
+        if (!saving) setUnconfirmed(code !== "STRATEGY_PAUSED" && code !== "STRATEGY_STALE");
         setMode(previous => previous === "conflict" ? previous : "locked");
         setMessage(code === "STRATEGY_PAUSED" ? "Organização pausada. Recarregue após a retomada."
           : status === 409 ? "O formulário está desatualizado. Recarregue e confirme novamente."
@@ -174,6 +188,7 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
   const reset = useCallback((next: Snapshot, notice = "") => {
     dirty.current = false;
     setData(next);
+    setUnconfirmed(false);
     setSelected(0);
     setGeneration(value => value + 1);
     setMode("editing");
@@ -194,6 +209,23 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
     };
   }, [plan, reset, run]);
 
+  // Never infer a pause from a Gantt denial. Wait for an in-flight action,
+  // then verify the editor itself without replacing the form or its revision.
+  useLayoutEffect(() => {
+    if (!verifying || !data || busy || request.current) return;
+    void run(async signal => {
+      try {
+        await checkEditor(plan, data, signal);
+        if (!signal.aborted && !currentBundle?.strategyEditing) {
+          setMode(previous => previous === "conflict" ? previous : "locked");
+          setMessage("Recarregue e confirme novamente para salvar.");
+        }
+      } finally {
+        if (!signal.aborted) setVerified(currentBundle?.roadmap);
+      }
+    });
+  }, [verifying, data, busy, run, plan, currentBundle]);
+
   // Revalidation never replaces the revision captured by an open form.
   useEffect(() => {
     if (!data) return;
@@ -213,6 +245,8 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
   const reload = () => void run(async signal => {
     const next = await loadEditor(plan, data ?? initial, signal);
     if (signal.aborted) return;
+    setUnconfirmed(false);
+    if (!currentBundle?.strategyEditing) onRecover?.();
     if (!data || mode === "conflict") return reset(next);
     const before = selectedItem(data, selected);
     const current = selectedItem(next, selected);
@@ -221,7 +255,7 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
     const parent = (snapshot: Snapshot) => snapshot.initiatives.find(row => row.id === data.initiativeId);
     const objectiveId = Number(dialog.current?.querySelector<HTMLSelectElement>('[name="objectiveId"]')?.value);
     const invalidObjective = objectiveId && !next.objectives.some(row => row.id === objectiveId && row.status === "active");
-    const invalidTask = data.resource === "tasks" && selected && !current && !bundle.tasks.some(task => task.id === selected);
+    const invalidTask = data.resource === "tasks" && selected && !current && currentBundle && !bundle.tasks.some(task => task.id === selected);
     if (Boolean(before) !== Boolean(current) || before?.version !== current?.version || before?.isPrimary !== current?.isPrimary
       || parent(data)?.version !== parent(next)?.version || invalidObjective || invalidTask
       || (data.resource === "evidence" && selected && next.children.some(row => row.correctsId === selected))) {
@@ -234,12 +268,16 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
     setMessage("Dados recarregados. Revise o rascunho e confirme para salvar.");
   });
 
-  const locked = mode === "locked" || mode === "conflict";
+  const hidden = verifying || unconfirmed;
+  const recovering = mode === "review" && !currentBundle?.strategyEditing;
+  const locked = mode === "locked" || mode === "conflict" || hidden || recovering;
   const child = data?.resource === "evidence" || data?.resource === "tasks";
   const ready = data && (!child || data.initiativeId) && (data.resource !== "tasks" || selected);
+  const missingTask = data?.resource === "tasks" && selected && !selectedItem(data, selected)
+    && !bundle.tasks.some(task => task.id === selected);
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!data || !ready || busy || locked) return;
+    if (!data || !ready || busy || locked || missingTask) return;
     if (selected && data.resource !== "tasks" && !selectedItem(data, selected)) {
       setMode("conflict");
       setMessage("O item selecionado não está mais disponível. Descarte o rascunho para atualizar a lista.");
@@ -261,16 +299,16 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
   return createPortal(<dialog className="strategy-editor" ref={dialog} aria-label="Editar estratégia"
     onCancel={event => { event.preventDefault(); if (discard()) close(); }}>
     <header>
-      <div><small>{name}</small><h2>Editar estratégia</h2></div>
+      <div>{mode !== "denied" && !hidden && <small>{name}</small>}<h2>Editar estratégia</h2></div>
       <button type="button" onClick={() => { if (discard()) close(); }}>Fechar</button>
     </header>
-    {data && <nav aria-label="Seções da estratégia">
+    {data && !hidden && <nav aria-label="Seções da estratégia">
       {(Object.keys(tabs) as Resource[]).map(resource => <button type="button" key={resource}
         disabled={busy || locked} aria-pressed={data.resource === resource}
         onClick={() => { if (data.resource !== resource) change({ resource }); }}>{tabs[resource]}</button>)}
     </nav>}
     <form autoComplete="off" onSubmit={save} aria-busy={busy}>
-      {data && <fieldset disabled={busy || locked}>
+      {data && <fieldset disabled={busy || locked} style={hidden ? { display: "none" } : undefined}>
         {child && <label>Iniciativa
           <MaonoSelect value={data.initiativeId || ""} onChange={event =>
             change({ resource: data.resource, initiativeId: Number(event.target.value) || undefined })}>
@@ -287,22 +325,27 @@ function StrategyDialog({ bundle, close, deny }: Props & { close: () => void; de
         </div>}
       </fieldset>}
       <footer>
-        <span role={mode === "denied" || locked ? "alert" : "status"}>{busy ? "Aguarde…" : message}</span>
-        {locked ? <button type="button" disabled={busy} onClick={reload}>
+        <span role={mode === "denied" || locked ? "alert" : "status"}>
+          {busy ? "Aguarde…" : recovering ? "Aguardando o Roadmap. Se necessário, recarregue novamente."
+            : !locked && missingTask ? "Confira a tarefa antes de salvar." : message}
+        </span>
+        {locked ? <button type="button" disabled={busy || verifying} onClick={reload}>
           {mode === "conflict" ? "Descartar e recarregar" : "Recarregar"}
-        </button> : data && <button type="submit" disabled={busy || !ready}>{mode === "review" ? "Confirmar" : "Salvar"}</button>}
+        </button> : data && <button type="submit" disabled={busy || !ready || Boolean(missingTask)}>{mode === "review" ? "Confirmar" : "Salvar"}</button>}
       </footer>
     </form>
   </dialog>, document.body);
 }
 
-export default function RoadmapStrategyEditor({ bundle }: Props) {
-  const [open, setOpen] = useState(false);
+export default function RoadmapStrategyEditor({ bundle, onRecover }: Props) {
+  const [opened, setOpened] = useState<OpenPlan | null>(null);
   const [denied, setDenied] = useState(false);
   const deny = useCallback(() => setDenied(true), []);
-  if (bundle.strategyEditing !== true) return null;
   return <>
-    {!denied && <button type="button" className="mm-button" onClick={() => setOpen(true)}>Editar estratégia</button>}
-    {open && <StrategyDialog bundle={bundle} close={() => setOpen(false)} deny={deny} />}
+    {bundle?.strategyEditing && !denied && <button type="button" className="mm-button" onClick={() => {
+      const { id, organizationId, name } = bundle.roadmap;
+      setOpened({ id, organizationId, name });
+    }}>Editar estratégia</button>}
+    {opened && <StrategyDialog opened={opened} bundle={bundle} onRecover={onRecover} close={() => setOpened(null)} deny={deny} />}
   </>;
 }

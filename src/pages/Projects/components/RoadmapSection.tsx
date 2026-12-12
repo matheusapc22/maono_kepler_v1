@@ -2,7 +2,7 @@ import { useInitialLoadingPresentation } from "../../../components/loading/useIn
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Skeleton, LoadingStatus, StaticLoadingText } from "../../../components/loading/Skeleton";
 import { useSkeletonCount } from "../../../components/loading/useSkeletonCount";
-import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
+import { isRegionAccessDenied, isRegionAuthenticationError } from "../../../components/loading/region-loading-policy";
 import RoadmapDependencies from "./RoadmapDependencies";
 import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
@@ -122,6 +122,10 @@ export default function RoadmapSection({ user, organizationId, organizationName,
   const [selection, setSelection] = useState<{ scopeKey: string | null; id: number | null }>({ scopeKey: null, id: null });
   const roadmaps = index.scopeKey === scopeKey ? index.items : [];
   const roadmapId = selection.scopeKey === scopeKey ? selection.id : null;
+  // A paused organization denies Gantt reads. Keep only the open editor's
+  // identity while the strategy endpoint independently checks permission.
+  const [interrupted, setInterrupted] = useState<{ scopeKey: string | null; id: number | null } | null>(null);
+  const editorId = roadmapId ?? (interrupted?.scopeKey === scopeKey ? interrupted.id : null);
   const setRoadmapId = (id: number | null) => { setPhasePanel(null); setSelection({ scopeKey, id }); };
   const [bundleState, setBundleState] = useState<{ scopeKey: string; queryKey: string; value: RoadmapBundle } | null>(null);
   // Keep the current roadmap visible during refresh, but never reuse another organization's data.
@@ -137,8 +141,8 @@ export default function RoadmapSection({ user, organizationId, organizationName,
   const mountedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const queryKey = roadmapPaginationKey(organizationId, roadmapId, filters);
-  const currentRequestRef = useRef({ scopeKey, queryKey });
-  currentRequestRef.current = { scopeKey, queryKey };
+  const currentRequestRef = useRef({ scopeKey, queryKey, editorId });
+  currentRequestRef.current = { scopeKey, queryKey, editorId };
   const error = errorState && errorState.scopeKey === scopeKey && (errorState.queryKey === null || errorState.queryKey === queryKey) ? errorState.message : null;
   const loadedBundleKey = bundle ? bundleState?.queryKey : null;
   const indexPending = scopeKey !== null && (index.scopeKey !== scopeKey || index.status === "loading");
@@ -166,11 +170,12 @@ export default function RoadmapSection({ user, organizationId, organizationName,
     // Access loss invalidates every read in this scope, including another in-flight region.
     ++indexRequestRef.current; ++requestRef.current;
     indexControllerRef.current?.abort(); bundleControllerRef.current?.abort();
+    setInterrupted(isRegionAuthenticationError(value) ? null : { scopeKey, id: currentRequestRef.current.editorId });
     setIndex({ scopeKey, items: [], status: "error" }); setSelection({ scopeKey, id: null });
     setBundleState(null); setLoadingQueryKey(null); setDrawerOpen(false); setSelected(null);
     setErrorState({ scopeKey, queryKey: null, message: errorText(value) });
   }, [scopeKey]);
-  const loadIndex = useCallback(async () => {
+  const loadIndex = useCallback(async (preferredId?: number) => {
     if (!organizationId || !scopeKey || !mountedRef.current || currentRequestRef.current.scopeKey !== scopeKey) return;
     indexControllerRef.current?.abort();
     const controller = new AbortController(); indexControllerRef.current = controller;
@@ -181,7 +186,11 @@ export default function RoadmapSection({ user, organizationId, organizationName,
       const items = await listRoadmaps(organizationId, controller.signal);
       if (!isCurrent()) return;
       setIndex({ scopeKey, items, status: "ready" });
-      setSelection(current => ({ scopeKey, id: current.scopeKey === scopeKey && items.some(item => item.id === current.id) ? current.id : items[0]?.id || null }));
+      setSelection(current => {
+        const target = preferredId ?? (current.scopeKey === scopeKey ? current.id : null);
+        return { scopeKey, id: items.find(item => item.id === target)?.id ?? items[0]?.id ?? null };
+      });
+      setInterrupted(null);
     } catch (value) {
       if (!isCurrent()) return;
       if (isRegionAccessDenied(value)) { clearDeniedScope(value); return; }
@@ -214,6 +223,7 @@ export default function RoadmapSection({ user, organizationId, organizationName,
   }, [organizationId, scopeKey, roadmapId, filters, queryKey, clearDeniedScope]);
   useEffect(() => {
     mountedRef.current = true;
+    setInterrupted(null);
     setSelection({ scopeKey, id: null }); setBundleState(null); setLoadingQueryKey(null); setErrorState(null);
     setFilters(DEFAULT_ROADMAP_FILTERS); setDrawerOpen(false); setSelected(null); setPhasePanel(null);
     void loadIndex();
@@ -248,7 +258,8 @@ export default function RoadmapSection({ user, organizationId, organizationName,
           {!roadmaps.length || contentPending ? <option value="">Carregando roadmaps…</option> : null}
           {!contentPending && roadmaps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </MaonoSelect> : null}
-        {bundle?.strategyEditing === true && <RoadmapStrategyEditor key={`${user?.id}/${scopeKey}/${bundle.roadmap.id}`} bundle={bundle} />}
+        {editorId && <RoadmapStrategyEditor key={`${user?.id}/${scopeKey}/${editorId}`} bundle={bundle}
+          onRecover={() => void (roadmapId ? loadBundle() : loadIndex(editorId))} />}
         {bundle && canManagePhases ? <button type="button" className="mm-button" onClick={openPhases}>Fases</button> : null}
         {canManage ? <button className="mm-button roadmap-primary-action" type="button" disabled={!bundle && (indexPending || Boolean(roadmapId) || index.status === "error")} onClick={() => bundle ? openTask(null) : void quickCreateRoadmap()}>
           <DocumentIcon name="plus" /><StaticLoadingText pending={structurePending}>{indexPending || roadmapId ? "Nova tarefa" : "Criar roadmap"}</StaticLoadingText>
