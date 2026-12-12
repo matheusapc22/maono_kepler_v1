@@ -9,8 +9,8 @@ const one = (env, sql, ...args) => env.DB.prepare(sql).bind(...args).first();
 const all = async (env, sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results || [];
 const statement = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const quote = name => { check(/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name), 'Schema desconhecido.',503,'ORGANIZATION_DELETE_SCHEMA_REQUIRED'); return `"${name}"`; };
-const removable = new Set(['organization_access_delegations','organization_users','user_permission_denials','user_permissions']);
-const retained = new Set(['organization_management_events','organization_deletions','organization_deleted_management_events','audit_operation_frames','organization_operation_reconciliations']);
+const removable = new Set(['roadmap_governance','organization_access_delegations','organization_users','user_permission_denials','user_permissions']);
+const retained = new Set(['roadmap_governance_events','organization_management_events','organization_deletions','organization_deleted_management_events','audit_operation_frames','organization_operation_reconciliations']);
 export const automaticDeletionEnabled = env => String(env.ORGANIZATION_DELETE_AUTOMATIC_ENABLED)==='true';
 export const automaticDeletionBlocked = row => row.state!=='completed' && (
   (Number(row.attempts)>=3 && !(row.lease_token && Date.parse(row.lease_until)>Date.now())) ||
@@ -94,7 +94,7 @@ async function inventory(env,id) {
     if(associated && !reconciled.some(row=>row.operation_id===op.id&&row.item_index===op.item_index&&row.observed_attempts===op.attempts))
       blockers.push({code:'UNRESOLVED_OPERATION',count:1,...(operationAuditEnabled(env)?{operationId:op.id,itemIndex:op.item_index,originalActorId:op.actor_id}:{})});
   }
-  return {blockers,business};
+  return {blockers,business,removableTables:[...removable].filter(name=>tables.some(table=>table.name===name))};
 }
 function safePath(org) {
   const path=org.dropbox_root_path;
@@ -279,7 +279,7 @@ export async function stepDeletion(env,actor,id,deps={}) {
   if(!claimed)return {deletion:publicDeletion(row,env)};
   row=claimed;const storage=deps.deletionStorage||provider;
   try {
-    const {blockers,business}=await inventory(env,row.organization_id);
+    const {blockers,business,removableTables}=await inventory(env,row.organization_id);
     check(blockers.length===0,'Há dependências que impedem a exclusão.',409,'ORGANIZATION_DELETE_BLOCKED');
     const org=await one(env,'SELECT * FROM organizations WHERE id=?',row.organization_id);
     check(org&&org.active===0&&org.management_version===row.requested_version+1&&org.dropbox_root_path===row.path,'O alvo da exclusão mudou.',409,'ORGANIZATION_DELETE_TARGET_CHANGED');
@@ -325,7 +325,7 @@ export async function stepDeletion(env,actor,id,deps={}) {
       statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND state='storage_deleted' AND lease_token=? AND julianday(lease_until)>julianday('now')) AND ${empty} AND NOT EXISTS(SELECT 1 FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL) THEN 1 ELSE 0 END`,row.id,token,...business.map(()=>row.organization_id),row.organization_id),
       statement(env,`INSERT INTO organization_deleted_management_events SELECT * FROM organization_management_events WHERE organization_id=?`,row.organization_id),
       statement(env,'DELETE FROM organization_management_events WHERE organization_id=?',row.organization_id),
-      ...[...removable].map(name=>statement(env,`DELETE FROM ${quote(name)} WHERE organization_id=?`,row.organization_id)),
+      ...removableTables.map(name=>statement(env,`DELETE FROM ${quote(name)} WHERE organization_id=?`,row.organization_id)),
       statement(env,'UPDATE sessions SET active_organization_id=NULL WHERE active_organization_id=?',row.organization_id),
       statement(env,'DELETE FROM organizations WHERE id=?',row.organization_id),
       statement(env,`UPDATE organization_deletions SET state='completed',completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,lease_token=NULL,lease_until=NULL,error_code=NULL WHERE id=? AND lease_token=?`,row.id,token),

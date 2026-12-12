@@ -140,3 +140,12 @@
   .is-editor > header { padding: 11px 14px; }
   .aog-editor-footer { padding: 7px 14px; }
 }
+
+.aog-roadmap-governance[hidden] { display: none; }
+.aog-roadmap-governance p { overflow-wrap: anywhere; }
+.aog-roadmap-current { padding: 12px 14px; border: 1px solid var(--aog-border); border-radius: 8px; }
+.aog-roadmap-current p { margin-bottom: 0; }
+.aog-roadmap-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.aog-roadmap-governance .aog-form { margin: 18px 0; }
+.aog-roadmap-governance .aog-records li { align-items: flex-start; }
+.aog-roadmap-governance .aog-records p { margin: 0; }
