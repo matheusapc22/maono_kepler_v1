@@ -10,13 +10,17 @@ import {
 import "./roadmap-strategy-editor.css";
 import "./roadmap-horizon.css";
 
-type Props = { bundle: RoadmapBundle | null; onRecover: () => void };
+type Props = {
+  bundle: RoadmapBundle | null; onRecover: () => void; onSaved?: () => void; onDenied?: () => void;
+  initialInitiativeId?: number; label?: string;
+};
+type OpenPlan = Plan & { initialInitiativeId?: number };
 type Mode = "editing" | "locked" | "review" | "unverified" | "denied";
 const empty: Draft = { horizon: "", nextReviewOn: "", reason: "", evidenceId: "" };
 const date = (iso: string) => iso.slice(0, 10).split("-").reverse().join("/");
 const horizon = (value: keyof typeof horizons | null) => value ? horizons[value] : "Sem horizonte";
 
-function History({ entries }: { entries: Snapshot["history"] }) {
+export function History({ entries }: { entries: Omit<Snapshot["history"][number], "initiativeId">[] }) {
   return <details>
     <summary>Histórico de decisões ({entries.length})</summary>
     {!entries.length && <p>Nenhuma decisão registrada para esta iniciativa.</p>}
@@ -29,8 +33,8 @@ function History({ entries }: { entries: Snapshot["history"] }) {
   </details>;
 }
 
-function DecisionDialog({ plan, bundle, onRecover, close, deny }: Props & {
-  plan: Plan; close: () => void; deny: () => void;
+function DecisionDialog({ plan, bundle, onRecover, onSaved, close, deny }: Props & {
+  plan: OpenPlan; close: () => void; deny: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -88,7 +92,7 @@ function DecisionDialog({ plan, bundle, onRecover, close, deny }: Props & {
     const node = dialog.current;
     node?.showModal();
     void run(async signal => {
-      const initial = await loadDecision(plan, signal);
+      const initial = await loadDecision(plan, signal, plan.initialInitiativeId);
       if (!signal.aborted) setData(initial);
     });
     return () => {
@@ -134,7 +138,7 @@ function DecisionDialog({ plan, bundle, onRecover, close, deny }: Props & {
     });
   };
   const reload = () => void run(async signal => {
-    const next = await loadDecision(plan, signal, selected?.id);
+    const next = await loadDecision(plan, signal, data ? selected?.id : plan.initialInitiativeId);
     if (signal.aborted) return;
     if (!bundle?.horizonDecision) onRecover();
     if (selected && !next.selected) {
@@ -167,6 +171,7 @@ function DecisionDialog({ plan, bundle, onRecover, close, deny }: Props & {
       setDraft(empty);
       setMode("editing");
       setMessage("Decisão registrada.");
+      onSaved?.();
       const next = await loadDecision(plan, signal, selected.id);
       if (!signal.aborted) setData(next);
     }, true);
@@ -237,10 +242,10 @@ function DecisionDialog({ plan, bundle, onRecover, close, deny }: Props & {
   </dialog>, document.body);
 }
 
-export default function RoadmapHorizonDecision({ bundle, onRecover }: Props) {
-  const [plan, setPlan] = useState<Plan | null>(null);
+export default function RoadmapHorizonDecision({ bundle, onRecover, onSaved, onDenied, label, initialInitiativeId }: Props) {
+  const [plan, setPlan] = useState<OpenPlan | null>(null);
   const [denied, setDenied] = useState(false);
-  const deny = useCallback(() => setDenied(true), []);
+  const deny = useCallback(() => { setDenied(true); onDenied?.(); }, [onDenied]);
   // A new appointment may restore the action, never the revoked draft.
   useEffect(() => {
     if (bundle?.horizonDecision) setDenied(false);
@@ -248,8 +253,9 @@ export default function RoadmapHorizonDecision({ bundle, onRecover }: Props) {
   return <>
     {bundle?.horizonDecision === true && !denied && <button type="button" className="mm-button" onClick={() => {
       const { id, organizationId, name } = bundle.roadmap;
-      setPlan({ id, organizationId, name });
-    }}>Decidir horizonte</button>}
-    {plan && <DecisionDialog plan={plan} bundle={bundle} onRecover={onRecover} close={() => setPlan(null)} deny={deny} />}
+      setPlan({ id, organizationId, name, initialInitiativeId });
+    }}>{label ?? "Decidir horizonte"}</button>}
+    {plan && <DecisionDialog plan={plan} bundle={bundle} onRecover={onRecover} onSaved={onSaved}
+      close={() => setPlan(null)} deny={deny} />}
   </>;
 }

@@ -1,10 +1,6 @@
 import { jsonResponse } from './http.js';
 import { check, ManagementError } from './organization-management-contract.js';
 
-const reply = (data, status = 200) => jsonResponse(data, {
-  status, headers: { 'Cache-Control': 'private, no-store', Allow: 'GET, POST' },
-});
-
 async function body(request) {
   const url = new URL(request.url);
   check(!url.search, 'Parâmetros não permitidos.', 400, 'STRATEGY_INVALID_EDIT');
@@ -33,12 +29,15 @@ async function body(request) {
   catch { throw new ManagementError('JSON inválido.', 400, 'STRATEGY_INVALID_EDIT'); }
 }
 
-// Shared request envelope for the two distinct strategy write permissions.
+// Read-only unless the route explicitly supplies an E1 write contract.
 export async function strategyEndpoint(context, read, write) {
+  const reply = (data, status = 200) => jsonResponse(data, {
+    status, headers: { 'Cache-Control': 'private, no-store', Allow: write ? 'GET, POST' : 'GET' },
+  });
   try {
     if (context.request.method === 'GET') return reply({ ok: true, ...await read(context) });
-    if (context.request.method === 'POST') return reply({ ok: true, ...await write(context, await body(context.request)) });
-    return reply({ ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Método não permitido.' }, 405);
+    if (write && context.request.method === 'POST') return reply({ ok: true, ...await write(context, await body(context.request)) });
+    return reply({ ok: false, code: 'METHOD_NOT_ALLOWED', error: write ? 'Método não permitido.' : 'Somente consulta.' }, 405);
   } catch (error) {
     if (error instanceof ManagementError || error?.code === 'UNAUTHORIZED') {
       return reply({ ok: false, code: error.code, error: error.message }, error.status);

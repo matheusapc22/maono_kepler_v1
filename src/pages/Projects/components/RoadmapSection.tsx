@@ -6,6 +6,8 @@ import { isRegionAccessDenied, isRegionAuthenticationError } from "../../../comp
 import RoadmapDependencies from "./RoadmapDependencies";
 import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
+import RoadmapBoardWorkspace, { PausedStrategyPlans } from "./RoadmapBoardWorkspace";
+import { useBoardNavigation } from "./roadmap-board-navigation";
 import RoadmapPhases from "./RoadmapPhases";
 import RoadmapStrategyEditor from "./RoadmapStrategyEditor";
 import RoadmapHorizonDecision from "./RoadmapHorizonDecision";
@@ -113,9 +115,49 @@ function TaskDrawer({ open, task, bundle, canManage, canComment, onOpenPhases, o
     {task ? <section className="roadmap-comments"><h4>Comentários</h4>{comments.length ? comments.map((item) => <article key={item.id}><strong>{item.authorName || "Usuário"}</strong><time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time><p>{item.content}</p></article>) : <p>Nenhum comentário.</p>}{canComment ? <form onSubmit={sendComment}><textarea value={comment} maxLength={2000} placeholder="Adicione um comentário..." onChange={(e) => setComment(e.target.value)} /><button className="mm-button" disabled={busy || !comment.trim()}>Comentar</button></form> : null}</section> : null}</aside></div>;
 }
 
-export default function RoadmapSection({ user, organizationId, organizationName, onHome }: Props) {
+type ExecutionState = { plan: number; filters: RoadmapFilters; view: RoadmapView; scale: RoadmapScale };
+
+function LinkedTask({ bundle, task }: { bundle: RoadmapBundle; task: RoadmapTask }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  return <>
+    <h2 className="strategy-task-heading">Gantt · Tarefa #{task.id}</h2>
+    <div className="roadmap-scroll">
+      <GanttView bundle={bundle} tasks={[task]} structurePending={false} scale="week"
+        onOpen={() => { if (details.current) details.current.open = !details.current.open; }} />
+    </div>
+    <details className="strategy-task" open ref={details}>
+      <summary>{task.title}</summary>
+      <p>{task.phaseName} · {formatDate(task.startDate)} a {formatDate(task.endDate)} · {task.progress}% concluído</p>
+      {task.description && <p>{task.description}</p>}
+    </details>
+  </>;
+}
+
+export default function RoadmapSection(props: Props) {
+  return <ScopedRoadmap key={JSON.stringify([props.user?.id, props.organizationId])} {...props} />;
+}
+
+function ScopedRoadmap(props: Props) {
+  const { link, navigate } = useBoardNavigation();
+  const [previous, setPrevious] = useState<ExecutionState>();
+  const org = Number(props.organizationId);
+  const { user, organizationId } = props;
+  const canView = !!organizationId && can(user, PERMISSION.ROADMAP_VIEW, { organizationId, organization: { id: organizationId } });
+  if (link) return <RoadmapBoardWorkspace key={JSON.stringify([link.org, link.plan, link.task])}
+    allowed={canView && link.org === org && link.plan > 0} link={link} navigate={navigate}
+    renderTask={(bundle, task) => <LinkedTask bundle={bundle} task={task} />} />;
+  return <RoadmapExecution {...props} canView={canView} initial={previous}
+    openBoard={state => {
+      setPrevious(state);
+      navigate({ org, plan: state.plan, query: { search: "", horizon: "" } });
+    }} />;
+}
+
+function RoadmapExecution({ user, organizationId, organizationName, onHome, initial, openBoard, canView }: Props & {
+  initial?: ExecutionState; openBoard: (state: ExecutionState) => void; canView: boolean;
+}) {
   const context = useMemo(() => ({ organizationId: organizationId || undefined, organization: organizationId ? { id: organizationId } : undefined }), [organizationId]);
-  const canView = can(user, PERMISSION.ROADMAP_VIEW, context); const canManage = can(user, PERMISSION.ROADMAP_MANAGE, context) || can(user, PERMISSION.ROADMAP_TASK_MANAGE, context); const canComment = can(user, PERMISSION.ROADMAP_COMMENT_CREATE, context);
+  const canManage = can(user, PERMISSION.ROADMAP_MANAGE, context) || can(user, PERMISSION.ROADMAP_TASK_MANAGE, context); const canComment = can(user, PERMISSION.ROADMAP_COMMENT_CREATE, context);
   const canManagePhases = can(user, PERMISSION.ROADMAP_MANAGE, context);
   const [phasePanel, setPhasePanel] = useState<string | null>(null);
   const scopeKey = organizationId && canView ? String(organizationId) : null;
@@ -131,9 +173,9 @@ export default function RoadmapSection({ user, organizationId, organizationName,
   const [bundleState, setBundleState] = useState<{ scopeKey: string; queryKey: string; value: RoadmapBundle } | null>(null);
   // Keep the current roadmap visible during refresh, but never reuse another organization's data.
   const bundle = bundleState && bundleState.scopeKey === scopeKey && bundleState.value.roadmap.id === roadmapId ? bundleState.value : null;
-  const [filters, setFilters] = useState<RoadmapFilters>(DEFAULT_ROADMAP_FILTERS);
-  const [view, setView] = useState<RoadmapView>(() => (window.innerWidth < 760 ? "list" : "gantt"));
-  const [scale, setScale] = useState<RoadmapScale>("week");
+  const [filters, setFilters] = useState<RoadmapFilters>(initial?.filters ?? DEFAULT_ROADMAP_FILTERS);
+  const [view, setView] = useState<RoadmapView>(() => initial?.view ?? (window.innerWidth < 760 ? "list" : "gantt"));
+  const [scale, setScale] = useState<RoadmapScale>(initial?.scale ?? "week");
   const [loadingQueryKey, setLoadingQueryKey] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<{ scopeKey: string | null; queryKey: string | null; message: string } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false); const [selected, setSelected] = useState<RoadmapTask | null>(null);
@@ -226,13 +268,13 @@ export default function RoadmapSection({ user, organizationId, organizationName,
     mountedRef.current = true;
     setInterrupted(null);
     setSelection({ scopeKey, id: null }); setBundleState(null); setLoadingQueryKey(null); setErrorState(null);
-    setFilters(DEFAULT_ROADMAP_FILTERS); setDrawerOpen(false); setSelected(null); setPhasePanel(null);
-    void loadIndex();
+    setFilters(initial?.filters ?? DEFAULT_ROADMAP_FILTERS); setDrawerOpen(false); setSelected(null); setPhasePanel(null);
+    void loadIndex(initial?.plan);
     return () => {
       mountedRef.current = false;
       indexControllerRef.current?.abort(); bundleControllerRef.current?.abort();
     };
-  }, [scopeKey, loadIndex]);
+  }, [scopeKey, loadIndex, initial]);
   useEffect(() => { const adapt = () => { if (window.innerWidth < 760) setView("list"); }; adapt(); window.addEventListener("resize", adapt); return () => window.removeEventListener("resize", adapt); }, []);
   useEffect(() => {
     const timer = filters.search ? window.setTimeout(() => void loadBundle(), 250) : null;
@@ -259,6 +301,10 @@ export default function RoadmapSection({ user, organizationId, organizationName,
           {!roadmaps.length || contentPending ? <option value="">Carregando roadmaps…</option> : null}
           {!contentPending && roadmaps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </MaonoSelect> : null}
+        {bundle?.strategyBoard && <button type="button" className="mm-button"
+          onClick={() => openBoard({ plan: bundle.roadmap.id, filters, view, scale })}>Estratégia</button>}
+        {error && interrupted && <PausedStrategyPlans org={Number(organizationId)}
+          open={plan => openBoard({ plan, filters, view, scale })} />}
         {editorId && <RoadmapStrategyEditor key={`${user?.id}/${scopeKey}/${editorId}`} bundle={bundle}
           onRecover={() => void (roadmapId ? loadBundle() : loadIndex(editorId))} />}
         {editorId && <RoadmapHorizonDecision key={`decision/${user?.id}/${scopeKey}/${editorId}`} bundle={bundle}

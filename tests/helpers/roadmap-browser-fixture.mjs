@@ -6,6 +6,8 @@ import { onRequest as index } from '../../functions/api/organizations/[id]/roadm
 import { onRequest as gantt } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId].js';
 import { onRequest as editor } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId]/strategy-edit.js';
 import { onRequest as horizon } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId]/horizon.js';
+import { onRequest as board } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId]/board.js';
+import { onRequest as plans } from '../../functions/api/organizations/[id]/roadmaps/strategy-plans.js';
 
 // Build first. Serve the compiled Projects route from disk, with synthetic session
 // and navigation. All Roadmap requests use the real handlers and a disposable DB.
@@ -13,10 +15,10 @@ const dist = join(process.cwd(), 'dist');
 const origin = 'https://local.invalid';
 const isRefresh = url => url.pathname === '/api/organizations/1/roadmaps/10' && url.searchParams.get('search') === 'Tarefa';
 
-export async function openRoadmapPage(t, f, userId, inFlight = false) {
+export async function openRoadmapBrowser(t, f, userId, { viewport = { width: 1440, height: 900 } } = {}) {
   assert.ok(existsSync(join(dist, 'index.html')), 'Run npm run build before testing the compiled Roadmap');
   const browser = await chromium.launch();
-  const page = await browser.newPage({ locale: 'pt-BR', serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ locale: 'pt-BR', serviceWorkers: 'block', viewport, baseURL: origin });
   const release = Promise.withResolvers();
   const posts = [], failures = [];
   t.after(async () => {
@@ -53,12 +55,13 @@ export async function openRoadmapPage(t, f, userId, inFlight = false) {
       f.db.prepare('UPDATE sessions SET active_organization_id=? WHERE user_id=?').run(organizationId, userId);
       return route.fulfill({ json: { ok: true, ...session() } });
     }
-    const match = path.match(/^\/api\/organizations\/(\d+)\/roadmaps(?:\/(\d+)(\/strategy-edit|\/horizon)?)?$/);
+    const match = path.match(/^\/api\/organizations\/(\d+)\/roadmaps(?:\/(strategy-plans|\d+)(?:\/(strategy-edit|horizon|board))?)?$/);
     if (match) {
       if (isRefresh(url)) await release.promise;
       const request = new Request(url, { method: req.method(), headers: await req.allHeaders(), body: req.postData() });
       if (req.method() === 'POST') posts.push(path);
-      const handler = match[3] === '/horizon' ? horizon : match[3] ? editor : match[2] ? gantt : index;
+      const handler = match[3] ? { horizon, board, 'strategy-edit': editor }[match[3]]
+        : match[2] === 'strategy-plans' ? plans : match[2] ? gantt : index;
       const result = await handler({ request, env: f.env, params: { id: match[1], roadmapId: match[2] } });
       return route.fulfill({ status: result.status, headers: Object.fromEntries(result.headers), body: await result.text() });
     }
@@ -68,7 +71,12 @@ export async function openRoadmapPage(t, f, userId, inFlight = false) {
 
   const button = name => page.getByRole('button', { name, exact: true });
   const roadmap = page.locator('.mm-sidebar-item').filter({ hasText: 'Roadmap' });
-  await page.goto(origin + '/projects');
+  return { page, button, roadmap, posts, release };
+}
+
+export async function openRoadmapPage(t, f, userId, inFlight = false) {
+  const { page, button, roadmap, posts, release } = await openRoadmapBrowser(t, f, userId);
+  await page.goto('/projects');
   await roadmap.click();
   const selector = page.locator('.roadmap-header-actions select').first();
   await expect(selector.locator('option[value="10"]')).toHaveCount(1);

@@ -19,7 +19,7 @@ export type RoadmapTask = {
   sortOrder: number; version: number; createdAt: string; updatedAt: string;
 };
 export type RoadmapMetrics = { progress: number; inProgress: number; overdue: number; blocked: number; nextMilestone?: RoadmapTask | null };
-export type RoadmapBundle = { strategyEditing?: boolean; horizonDecision?: boolean; roadmap: RoadmapSummary; phases: RoadmapPhase[]; tasks: RoadmapTask[]; assignees: RoadmapPerson[]; metrics: RoadmapMetrics };
+export type RoadmapBundle = { strategyBoard?: boolean; strategyEditing?: boolean; horizonDecision?: boolean; roadmap: RoadmapSummary; phases: RoadmapPhase[]; tasks: RoadmapTask[]; assignees: RoadmapPerson[]; metrics: RoadmapMetrics };
 export type RoadmapComment = { id: number; content: string; authorId: number; authorName?: string; authorRole?: string; editedAt?: string | null; createdAt: string };
 export type RoadmapFilters = { search: string; status: "" | RoadmapTaskStatus; priority: "" | RoadmapPriority; assigneeId: string; phaseId: string; periodStart: string; periodEnd: string };
 export const DEFAULT_ROADMAP_FILTERS: RoadmapFilters = { search: "", status: "", priority: "", assigneeId: "", phaseId: "", periodStart: "", periodEnd: "" };

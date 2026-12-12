@@ -1,0 +1,192 @@
+.roadmap-strategy-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.roadmap-strategy-board :is(h2, h3, h4, p, ul, dl, dd, fieldset) { margin: 0; }
+.roadmap-strategy-board h2 { font-size: 21px; font-weight: 600; letter-spacing: -.02em; }
+.roadmap-strategy-board h3 { font-size: 16px; font-weight: 600; }
+.roadmap-strategy-board h4 { font-size: 14px; font-weight: 600; }
+.roadmap-strategy-board p { color: var(--mm-text-soft); font-size: 13px; }
+.roadmap-strategy-board :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--maono-focus-ring);
+  outline-offset: 3px;
+}
+.roadmap-strategy-board .strategy-row,
+.roadmap-strategy-board .strategy-actions,
+.strategy-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.strategy-row { justify-content: space-between; }
+.roadmap-strategy-board .strategy-actions { padding: 0; border: 0; }
+.roadmap-strategy-board .strategy-actions:empty { display: none; }
+.roadmap-strategy-board .mm-button { min-height: 38px; font-weight: 550; border-radius: 7px; }
+.roadmap-strategy-board .strategy-paused {
+  color: var(--maono-accent-text);
+  background: var(--maono-accent-surface);
+  border: 1px solid var(--maono-accent-border);
+  border-radius: 8px;
+  padding: 11px 14px;
+}
+body .roadmap-workspace .roadmap-filters.strategy-filters {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+.strategy-filters select { text-overflow: ellipsis; }
+.strategy-filters input { color: var(--mm-text); }
+.strategy-filters button:disabled { opacity: .55; cursor: default; }
+
+.strategy-lanes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.roadmap-strategy-board [data-stage="now"] { --stage: var(--maono-accent-bright); }
+.roadmap-strategy-board [data-stage="next"] { --stage: #85c6ee; }
+.roadmap-strategy-board [data-stage="later"] { --stage: #bcaaf4; }
+.roadmap-strategy-board [data-stage="unset"] { --stage: var(--mm-text-soft); }
+.strategy-lane, .strategy-detail, .strategy-objective {
+  border: 1px solid var(--mm-border);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--mm-bg-soft);
+}
+.strategy-lane { min-width: 0; padding: 12px; }
+.strategy-lane h3, .strategy-overview strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.strategy-lane h3 { padding: 2px 3px 12px; }
+.strategy-lane h3::before, .strategy-overview strong::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--stage);
+}
+.strategy-lane h3 span {
+  padding: 1px 8px;
+  color: var(--stage);
+  border: 1px solid var(--mm-border);
+  border-radius: 14px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.strategy-cards {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.strategy-lane:is(:only-child, [data-stage="unset"]) { grid-column: 1 / -1; }
+.strategy-lane:is(:only-child, [data-stage="unset"]) .strategy-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 254px), 1fr));
+}
+.strategy-lane[data-stage="unset"] { border-style: dashed; }
+.strategy-cards > p { grid-column: 1 / -1; padding: 22px 8px; text-align: center; }
+.roadmap-strategy-board .strategy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 13px;
+  background: var(--mm-surface);
+  color: var(--mm-text-soft);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  border: 1px solid var(--mm-border);
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: normal;
+}
+.roadmap-strategy-board .strategy-card:is(:hover, [aria-current="true"], :focus-visible) {
+  border-color: var(--stage);
+  background: var(--mm-surface-2);
+}
+.strategy-card-objective { color: var(--stage); font-size: 12px; }
+.strategy-card strong {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--mm-text);
+  font-size: 15px;
+  line-height: 1.35;
+}
+.strategy-card-meta, .strategy-card-meta span { display: flex; align-items: center; gap: 6px; }
+.strategy-card-meta {
+  margin-top: auto;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-top: 1px solid var(--mm-border);
+  padding-top: 9px;
+  font-size: 12px;
+}
+.strategy-more { justify-self: center; }
+
+.strategy-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.strategy-detail h3 { scroll-margin-top: 8rem; font-size: 19px; }
+.strategy-overview { gap: 4px 18px; font-size: 13px; color: var(--mm-text-soft); }
+.strategy-overview strong { color: var(--mm-text); }
+.strategy-resources {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 16px;
+  border-block: 1px solid var(--mm-border);
+  padding: 14px 0;
+}
+.strategy-resources ul { list-style: none; padding: 0; }
+.strategy-resources li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 0;
+  color: var(--mm-text-soft);
+}
+.strategy-resources li + li { border-top: 1px solid var(--mm-border); }
+.strategy-resources small { display: block; color: var(--maono-accent-text); }
+.strategy-resources a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--maono-accent-text);
+  text-underline-offset: 3px;
+  font-size: 13px;
+}
+.roadmap-strategy-board summary { cursor: pointer; font-weight: 550; }
+.strategy-objective dl { display: grid; gap: 6px 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); margin-top: 12px; }
+.strategy-objective dt { color: var(--mm-text-soft); }
+.strategy-objective dd, .strategy-hypothesis, .strategy-detail article p { white-space: pre-wrap; }
+.strategy-detail article { margin-top: 12px; border-top: 1px solid var(--mm-border); padding-top: 12px; }
+.strategy-detail article p + p { margin: 6px 0; color: var(--mm-text); }
+.strategy-detail article small { color: var(--mm-text-soft); }
+
+@container (max-width: 780px) {
+  body .roadmap-workspace .roadmap-filters.strategy-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-lanes, .strategy-resources { grid-template-columns: minmax(0, 1fr); }
+  .strategy-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 254px), 1fr)); }
+}
+@container (max-width: 510px) {
+  body .roadmap-workspace .roadmap-filters.strategy-filters, .strategy-objective dl { grid-template-columns: minmax(0, 1fr); }
+  .strategy-objective dd + dt { margin-top: 6px; }
+  .roadmap-strategy-board :is(.mm-button, .strategy-resources a, .roadmap-clear) { min-height: 44px; }
+  .roadmap-strategy-board summary { padding-block: 8px; }
+}
+
+.strategy-workspace:not([hidden]) { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.strategy-workspace .roadmap-heading { overflow-wrap: anywhere; min-width: 0; }
+.strategy-workspace .roadmap-heading > span { color: var(--mm-text-soft); font-size: 13px; }
+.strategy-workspace .strategy-task-heading { margin: 0; font-size: 18px; }
+body .roadmap-workspace .strategy-workspace .roadmap-scroll { min-height: 0; }
+.strategy-task { border-radius: 10px; border: 1px solid var(--mm-border); padding: 16px; overflow-wrap: anywhere; }
+.strategy-task summary { font-weight: 600; cursor: pointer; }
+.strategy-task p { margin: 10px 0 0; color: var(--mm-text-soft); }

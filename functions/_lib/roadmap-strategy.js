@@ -5,7 +5,7 @@ import { requireRoadmapGovernanceReady } from './roadmap-governance.js';
 
 // Read projections only. No grant to resolve a protected evidence source exists
 // yet. Never project its URL, summary, snapshots, command key or payload hash.
-const resources = {
+export const resources = {
   objectives: {
     table: 'roadmap_objectives', search: true,
     columns: 'x.title, x.problem, x.expected_outcome AS expectedOutcome, x.indicator, x.baseline, x.status, x.version',
@@ -33,11 +33,11 @@ const resources = {
   },
 };
 
-function valid(ok) {
+export function valid(ok) {
   check(ok, 'Parâmetros de consulta inválidos.', 400, 'STRATEGY_INVALID_QUERY');
 }
 
-function positive(value) {
+export function positive(value) {
   valid(/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)));
   return Number(value);
 }
@@ -74,24 +74,23 @@ function parseQuery(params, url) {
 // it by explicit scope while the membership AND permission remain valid.
 // Only administrative roles come from the account. Resolve all other roles
 // from this membership (including the legacy client alias), also for cursors.
-const scopeSql = `WITH scope AS (
-  SELECT r.organization_id, r.id AS roadmap_id, o.active, g.version AS governance_version, g.operational_epoch,
+export const organizationScopeSql = `WITH scope AS (
+  SELECT o.id AS organization_id, o.active, g.version AS governance_version, g.operational_epoch,
     u.id AS actor_id, s.active_organization_id, m.id AS membership,
     CASE
       WHEN lower(trim(u.role)) IN ('admin','super_admin') THEN lower(trim(u.role))
       WHEN lower(trim(m.access_level))='client' THEN 'owner'
       WHEN lower(trim(m.access_level)) IN ('owner','editor','viewer') THEN lower(trim(m.access_level))
     END AS role
-  FROM organization_roadmaps r
-  JOIN organizations o ON o.id=r.organization_id
+  FROM organizations o
   JOIN roadmap_governance g ON g.organization_id=o.id
   JOIN sessions s ON s.token_hash=? AND julianday(s.expires_at)>julianday('now')
   JOIN users u ON u.id=s.user_id AND u.id=? AND u.active=1
   LEFT JOIN organization_users m ON m.organization_id=o.id AND m.user_id=u.id
-  WHERE r.organization_id=? AND r.id=? AND r.status<>'archived'
+  WHERE o.id=?
     AND NOT EXISTS (SELECT 1 FROM organization_deletions d WHERE d.organization_id=o.id)
-), authorized AS (
-  SELECT c.organization_id, c.roadmap_id, c.active, c.governance_version, c.operational_epoch, c.membership, c.role
+), authorized_org AS (
+  SELECT c.organization_id, c.active, c.governance_version, c.operational_epoch, c.membership, c.role
   FROM scope c
   WHERE c.role='super_admin' OR (
     c.membership IS NOT NULL AND (c.active_organization_id=c.organization_id OR c.active=0)
@@ -110,15 +109,15 @@ const scopeSql = `WITH scope AS (
   )
 )`;
 
+export const scopeSql = `${organizationScopeSql}, authorized AS (
+  SELECT a.*, r.id AS roadmap_id FROM authorized_org a
+  JOIN organization_roadmaps r ON r.organization_id=a.organization_id AND r.id=? AND r.status<>'archived'
+)`;
+
 // The editor is a strict subset of the existing read scope. Neither a role
 // grant, a global grant, a project grant nor a nomination is an edit grant.
-// The last committed strategy event is the revision of this plan's form,
-// including evidence and task links which have no mutable row version.
-export const editorScopeSql = `${scopeSql}, editor AS (
-  SELECT a.*, COALESCE((SELECT MAX(e.id) FROM roadmap_events e
-    WHERE e.organization_id=a.organization_id AND e.roadmap_id=a.roadmap_id
-      AND e.event_type GLOB 'strategy.*'),0) AS strategy_version
-  FROM authorized a JOIN scope c ON c.organization_id=a.organization_id AND c.roadmap_id=a.roadmap_id
+const editAccess = `can_edit AS (
+  SELECT a.* FROM authorized a JOIN scope c ON c.organization_id=a.organization_id
   WHERE a.role='super_admin' OR (a.role='admin'
     AND EXISTS (SELECT 1 FROM user_permissions p WHERE p.user_id=c.actor_id
       AND p.organization_id=a.organization_id AND p.project_id IS NULL
@@ -128,19 +127,34 @@ export const editorScopeSql = `${scopeSql}, editor AS (
       AND d.organization_id=a.organization_id AND d.permission='roadmap.strategy.edit'))
 )`;
 
+// The last committed strategy event is the revision of this plan's form,
+// including evidence and task links which have no mutable row version.
+export const editorScopeSql = `${scopeSql}, ${editAccess}, editor AS (
+  SELECT a.*, COALESCE((SELECT MAX(e.id) FROM roadmap_events e
+    WHERE e.organization_id=a.organization_id AND e.roadmap_id=a.roadmap_id
+      AND e.event_type GLOB 'strategy.*'),0) AS strategy_version
+  FROM can_edit a
+)`;
+
 // The decision scope is independent from the editor. A paused organization
 // still admits an authorized GET, but never a mutation. Resolve the effective
 // mode in the same snapshot as the actor, membership, page and its count.
-export const decisionScopeSql = `${scopeSql}, decision AS (
-  SELECT a.*, CASE WHEN a.role='admin' THEN 'manager'
-      WHEN manager.id IS NULL THEN 'fallback' ELSE 'intervention' END AS authority
-  FROM authorized a JOIN scope c ON c.organization_id=a.organization_id AND c.roadmap_id=a.roadmap_id
-  JOIN roadmap_governance g ON g.organization_id=a.organization_id
+const decisionAccess = `assignment AS (
+  SELECT a.organization_id, manager.id AS manager_id, manager.name AS manager_name
+  FROM authorized a JOIN roadmap_governance g ON g.organization_id=a.organization_id
   LEFT JOIN organization_users member ON member.id=g.membership_id
     AND member.organization_id=g.organization_id AND member.user_id=g.manager_user_id
   LEFT JOIN users manager ON manager.id=member.user_id AND manager.active=1 AND lower(trim(manager.role))='admin'
-  WHERE a.role='super_admin' OR (a.role='admin' AND c.actor_id=manager.id)
+), decision AS (
+  SELECT a.*, CASE WHEN a.role='admin' THEN 'manager'
+      WHEN d.manager_id IS NULL THEN 'fallback' ELSE 'intervention' END AS authority
+  FROM authorized a JOIN scope c ON c.organization_id=a.organization_id
+  JOIN assignment d ON d.organization_id=a.organization_id
+  WHERE a.role='super_admin' OR (a.role='admin' AND c.actor_id=d.manager_id)
 )`;
+
+export const decisionScopeSql = `${scopeSql}, ${decisionAccess}`;
+export const boardScopeSql = `${decisionScopeSql}, ${editAccess}`;
 
 function selectPage(db, userId, tokenHash, query, access) {
   const editing = access === 'edit';
@@ -177,13 +191,13 @@ function selectPage(db, userId, tokenHash, query, access) {
     FROM target a LEFT JOIN page ON 1 ORDER BY page.id DESC`).bind(...args).all();
 }
 
-export async function strategyContext({ env, request, params }, access) {
+export async function strategyContext({ env, request, params }, access, parse = parseQuery) {
   const actor = await requireSession(env, request);
   check(env.ROADMAP_STRATEGY_V1 === 'true', 'Estratégia indisponível.', 503, 'STRATEGY_DISABLED');
   if (access === 'horizon') check(env.ROADMAP_HORIZON_V1 === 'true', 'Decisão indisponível.', 503, 'HORIZON_DISABLED');
   if (access === 'edit') check(env.ROADMAP_STRATEGY_EDIT_V1 === 'true', 'Edição indisponível.', 503, 'STRATEGY_EDIT_DISABLED');
   await requireRoadmapGovernanceReady(env);
-  const query = parseQuery(params, request.url);
+  const query = parse(params, request.url);
   if (access === 'horizon') valid(['initiatives', 'history', 'evidence'].includes(query.resource));
   const tokenHash = await sha256Hex(getCookie(request, SESSION_COOKIE_NAME));
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
