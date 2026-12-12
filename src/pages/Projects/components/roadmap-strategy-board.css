@@ -46,10 +46,10 @@ body .roadmap-workspace .roadmap-filters.strategy-filters {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
-.roadmap-strategy-board [data-stage="now"] { --stage: var(--maono-accent-bright); }
-.roadmap-strategy-board [data-stage="next"] { --stage: #85c6ee; }
-.roadmap-strategy-board [data-stage="later"] { --stage: #bcaaf4; }
-.roadmap-strategy-board [data-stage="unset"] { --stage: var(--mm-text-soft); }
+.roadmap-strategy-board [data-horizon="now"] { --horizon-color: var(--maono-accent-bright); }
+.roadmap-strategy-board [data-horizon="next"] { --horizon-color: #85c6ee; }
+.roadmap-strategy-board [data-horizon="later"] { --horizon-color: #bcaaf4; }
+.roadmap-strategy-board [data-horizon="unset"] { --horizon-color: var(--mm-text-soft); }
 .strategy-lane, .strategy-detail, .strategy-objective {
   border: 1px solid var(--mm-border);
   border-radius: 10px;
@@ -68,11 +68,11 @@ body .roadmap-workspace .roadmap-filters.strategy-filters {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--stage);
+  background: var(--horizon-color);
 }
 .strategy-lane h3 span {
   padding: 1px 8px;
-  color: var(--stage);
+  color: var(--horizon-color);
   border: 1px solid var(--mm-border);
   border-radius: 14px;
   font-size: 12px;
@@ -83,11 +83,11 @@ body .roadmap-workspace .roadmap-filters.strategy-filters {
   gap: 10px;
   grid-template-columns: minmax(0, 1fr);
 }
-.strategy-lane:is(:only-child, [data-stage="unset"]) { grid-column: 1 / -1; }
-.strategy-lane:is(:only-child, [data-stage="unset"]) .strategy-cards {
+.strategy-lane:is(:only-child, [data-horizon="unset"]) { grid-column: 1 / -1; }
+.strategy-lane:is(:only-child, [data-horizon="unset"]) .strategy-cards {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 254px), 1fr));
 }
-.strategy-lane[data-stage="unset"] { border-style: dashed; }
+.strategy-lane[data-horizon="unset"] { border-style: dashed; }
 .strategy-cards > p { grid-column: 1 / -1; padding: 22px 8px; text-align: center; }
 .roadmap-strategy-board .strategy-card {
   display: flex;
@@ -106,10 +106,10 @@ body .roadmap-workspace .roadmap-filters.strategy-filters {
   white-space: normal;
 }
 .roadmap-strategy-board .strategy-card:is(:hover, [aria-current="true"], :focus-visible) {
-  border-color: var(--stage);
+  border-color: var(--horizon-color);
   background: var(--mm-surface-2);
 }
-.strategy-card-objective { color: var(--stage); font-size: 12px; }
+.strategy-card-objective { color: var(--horizon-color); font-size: 12px; }
 .strategy-card strong {
   display: flex;
   align-items: center;

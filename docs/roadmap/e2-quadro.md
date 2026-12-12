@@ -28,11 +28,16 @@ Use o ambiente de testes do repositório com dependências e navegadores Playwri
 
 ```bash
 set -eu
-npm run build
+VITE_MAONO_MAP_SHELL_V1=true VITE_MAONO_LAYER_MANAGER_V1=true VITE_MAONO_MAP_OVERLAY_V1=true npm run build
 node --experimental-strip-types --test tests/roadmap*.test.mjs tests/organization-switcher-redesign.test.mjs
 node --test tests/roadmap-board.browser.mjs tests/roadmap-horizon.browser.mjs tests/roadmap-strategy-edit.browser.mjs tests/roadmap-strategy-refresh.browser.mjs
+E2_BROWSER=firefox node --test tests/roadmap-board.browser.mjs
+E2_BROWSER=webkit node --test tests/roadmap-board.browser.mjs
+node scripts/audit-user-error-sinks.mjs --baseline scripts/user-error-sink-baseline.json --strict-baseline
 node node_modules/playwright/cli.js test --config=playwright.roadmap.config.ts
 ```
+
+O primeiro ensaio usa Chromium. No WebKit, a interceptação local pode omitir o cabeçalho de cookie. Somente para a origem simulada, o teste recupera a sessão fictícia já presente nesse contexto. A autenticação da aplicação permanece igual.
 
 Compare o registro completo de tarefas, fases, dependências e comentários antes e depois. Navegação só lê. Um vínculo registra a operação da E1-B. Uma confirmação válida gera um evento de horizonte. A tentativa obsoleta após uma pausa não altera o horizonte nem cria evento de sucesso.
 

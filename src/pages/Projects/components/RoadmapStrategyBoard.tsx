@@ -73,7 +73,7 @@ function InitiativeDetail({ detail, active, taskHref, onTask, close }: Pick<Boar
       <button className="mm-button ghost" type="button" onClick={close}><DocumentIcon name="close" />Fechar detalhe</button>
     </div>
     <div className="strategy-overview">
-      <strong data-stage={detail.horizon ?? "unset"}>{lanes[detail.horizon ?? "unset"]}</strong>
+      <strong data-horizon={detail.horizon ?? "unset"}>{lanes[detail.horizon ?? "unset"]}</strong>
       <span>Responsável · {detail.ownerName || "Não definido"}</span>
       <span>{detail.nextReviewOn ? "Próxima revisão em " + date(detail.nextReviewOn) : "Sem revisão agendada"}</span>
     </div>
@@ -126,7 +126,7 @@ export default function RoadmapStrategyBoard(props: BoardProps) {
 
   const lane = (key: keyof typeof lanes) => {
     const rows = data.items.filter(item => (item.horizon ?? "unset") === key);
-    return <section key={key} className="strategy-lane" aria-label={lanes[key]} data-horizon={key} data-stage={key}>
+    return <section key={key} className="strategy-lane" aria-label={lanes[key]} data-horizon={key}>
       <h3>{lanes[key]}<span>{data.counts[key]}</span></h3>
       <div className="strategy-cards">
         {rows.map(item => <button type="button" key={item.id} data-initiative-id={item.id}

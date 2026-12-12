@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { expect } from '@playwright/test';
 import { onRequest as session } from '../functions/api/session.js';
-import { openRoadmapBrowser, openRoadmapPage } from './helpers/roadmap-browser-fixture.mjs';
+import { localRequest, openRoadmapBrowser, openRoadmapPage } from './helpers/roadmap-browser-fixture.mjs';
 import { roadmapStrategyEditFixture } from './helpers/roadmap-strategy-edit-fixture.mjs';
 
 const detailUrl = '/projects?rm_org=1&rm_plan=10&rm_initiative=10';
@@ -289,9 +289,8 @@ test('E2: failed Gantt discovery during a pause can still open an authorized pla
 });
 
 async function serveSession(page, f) {
-  await page.route('**/api/session', async route => {
-    const req = route.request();
-    const response = await session({ request: new Request(req.url(), { headers: await req.allHeaders() }), env: f.env });
+  await page.route('https://local.invalid/api/session', async route => {
+    const response = await session({ request: await localRequest(page, route.request()), env: f.env });
     await route.fulfill({ status: response.status, json: await response.json() });
   });
 }

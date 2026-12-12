@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, firefox, webkit } from '@playwright/test';
 import { onRequest as index } from '../../functions/api/organizations/[id]/roadmaps.js';
 import { onRequest as gantt } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId].js';
 import { onRequest as editor } from '../../functions/api/organizations/[id]/roadmaps/[roadmapId]/strategy-edit.js';
@@ -13,16 +13,34 @@ import { onRequest as plans } from '../../functions/api/organizations/[id]/roadm
 // and navigation. All Roadmap requests use the real handlers and a disposable DB.
 const dist = join(process.cwd(), 'dist');
 const origin = 'https://local.invalid';
+const engine = new Map([['chromium', chromium], ['firefox', firefox], ['webkit', webkit]])
+  .get(process.env.E2_BROWSER ?? 'chromium');
 const isRefresh = url => url.pathname === '/api/organizations/1/roadmaps/10' && url.searchParams.get('search') === 'Tarefa';
+
+// WebKit omits Cookie on intercepted requests. Only forward the disposable
+// session actually present in this context for this exact mock origin.
+export async function localRequest(page, req) {
+  const url = new URL(req.url());
+  assert.equal(url.origin, origin);
+  const headers = await req.allHeaders();
+  if (engine === webkit && !headers.cookie) {
+    const cookies = await page.context().cookies(url.href);
+    const session = cookies.find(c => c.name === 'maono_session' && /^offline-session-\d+$/.test(c.value));
+    if (session) headers.cookie = 'maono_session=' + session.value;
+  }
+  return new Request(url, { method: req.method(), headers, body: req.postData() });
+}
 
 export async function openRoadmapBrowser(t, f, userId, { viewport = { width: 1440, height: 900 } } = {}) {
   assert.ok(existsSync(join(dist, 'index.html')), 'Run npm run build before testing the compiled Roadmap');
-  const browser = await chromium.launch();
+  assert.ok(engine, 'Expected E2_BROWSER to be chromium, firefox or webkit');
+  const browser = await engine.launch();
   const page = await browser.newPage({ locale: 'pt-BR', serviceWorkers: 'block', viewport, baseURL: origin });
   const release = Promise.withResolvers();
   const posts = [], failures = [];
   t.after(async () => {
     release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
     await browser.close();
     assert.deepEqual(failures, []);
   });
@@ -58,7 +76,7 @@ export async function openRoadmapBrowser(t, f, userId, { viewport = { width: 144
     const match = path.match(/^\/api\/organizations\/(\d+)\/roadmaps(?:\/(strategy-plans|\d+)(?:\/(strategy-edit|horizon|board))?)?$/);
     if (match) {
       if (isRefresh(url)) await release.promise;
-      const request = new Request(url, { method: req.method(), headers: await req.allHeaders(), body: req.postData() });
+      const request = await localRequest(page, req);
       if (req.method() === 'POST') posts.push(path);
       const handler = match[3] ? { horizon, board, 'strategy-edit': editor }[match[3]]
         : match[2] === 'strategy-plans' ? plans : match[2] ? gantt : index;
