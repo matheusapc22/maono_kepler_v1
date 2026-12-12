@@ -780,3 +780,36 @@ test('local D1: E1-C commits the horizon and its journal once under concurrent d
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
   assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
 });
+
+test('P1: real local D1 grants, cross-organization isolation, snapshot and unlink', {timeout:120000}, async t => {
+  const {readPanel,changeGrant} = await import('../functions/_lib/roadmap-panel.js');
+  const {db,setup,organization} = await fixture(t);
+  for (const file of ['0011_roadmap_gantt','0047_roadmap_strategy','0048_roadmap_panel']) {
+    await setup(read('migrations/'+file+'.sql'));
+  }
+  const a = await organization(), b = await organization();
+  const env = {...enabled(db),APP_ENV:'local',ROADMAP_STRATEGY_V1:'true'};
+  const token = id => 'synthetic-panel-'+id;
+  for (const id of [1,a.manager]) {
+    await db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')")
+      .bind(createHash('sha256').update(token(id)).digest('hex'),id,a.id).run();
+  }
+  await db.prepare("INSERT INTO organization_users(user_id,organization_id,access_level) VALUES(?,?,'viewer')").bind(a.manager,b.id).run();
+  for (const org of [a,b]) {
+    await db.prepare("INSERT INTO organization_roadmaps(organization_id,name,start_date,end_date,created_by) VALUES(?,?,'2026-01-01','2026-12-31',1)")
+      .bind(org.id,'Plan '+org.id).run();
+  }
+  const ctx = id => ({env,request:new Request('https://local.invalid/api/roadmap-panel',{headers:{Cookie:'maono_session='+token(id)}})});
+  const grant = {action:'grant',userId:a.manager,org:a.id,membership:a.membership,version:0};
+  const race = await Promise.allSettled([changeGrant(ctx(1),grant),changeGrant(ctx(1),grant)]);
+  assert.equal(race.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(race));
+  const panel = () => readPanel(ctx(a.manager),'admin');
+  assert.deepEqual((await panel()).rows.map(r=>r.org),[a.id]);
+  await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id).run();
+  assert.equal((await panel()).rows[0].active,0);
+  await db.prepare('DELETE FROM organization_users WHERE id=?').bind(a.membership).run();
+  await assert.rejects(panel(),{code:'PANEL_FORBIDDEN'});
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM roadmap_panel_events').first('n'),2);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results,[]);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'),'ok');
+});
