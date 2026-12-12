@@ -7,6 +7,7 @@ import RoadmapDependencies from "./RoadmapDependencies";
 import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import RoadmapPhases from "./RoadmapPhases";
+import RoadmapStrategyEditor from "./RoadmapStrategyEditor";
 import { DocumentIcon } from "./DocumentsUi";
 import DocumentsPagination from "./DocumentsPagination";
 import { paginateRoadmapTasks, reconcileRoadmapPagination, roadmapPaginationKey, type RoadmapPaginationState } from "./roadmap-pagination";
@@ -247,6 +248,7 @@ export default function RoadmapSection({ user, organizationId, organizationName,
           {!roadmaps.length || contentPending ? <option value="">Carregando roadmaps…</option> : null}
           {!contentPending && roadmaps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </MaonoSelect> : null}
+        {bundle?.strategyEditing === true && <RoadmapStrategyEditor key={`${user?.id}/${scopeKey}/${bundle.roadmap.id}`} bundle={bundle} />}
         {bundle && canManagePhases ? <button type="button" className="mm-button" onClick={openPhases}>Fases</button> : null}
         {canManage ? <button className="mm-button roadmap-primary-action" type="button" disabled={!bundle && (indexPending || Boolean(roadmapId) || index.status === "error")} onClick={() => bundle ? openTask(null) : void quickCreateRoadmap()}>
           <DocumentIcon name="plus" /><StaticLoadingText pending={structurePending}>{indexPending || roadmapId ? "Nova tarefa" : "Criar roadmap"}</StaticLoadingText>

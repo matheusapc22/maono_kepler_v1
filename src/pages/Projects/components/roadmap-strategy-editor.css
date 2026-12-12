@@ -1,0 +1,66 @@
+dialog.strategy-editor {
+  color-scheme: dark;
+  --line: var(--mm-border-strong, #48515c);
+  --gold: var(--maono-accent-bright, #f8d474);
+  width: min(40rem, calc(100vw - 1.5rem));
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--mm-bg-soft, #1b1c20);
+  color: var(--mm-text, #edf0f2);
+  font: 14px/1.4 Inter, system-ui, sans-serif;
+  box-shadow: 0 18px 64px rgb(0 0 0 / .35);
+}
+.strategy-editor::backdrop { background: rgb(4 7 11 / .65); }
+.strategy-editor, .strategy-editor * { box-sizing: border-box; }
+.strategy-editor :is(header, footer, nav) { display: flex; align-items: center; gap: 8px; }
+.strategy-editor :is(header, footer) { justify-content: space-between; padding: 1rem 1.25rem; }
+.strategy-editor header { gap: 20px; }
+.strategy-editor h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; font-weight: 600; }
+.strategy-editor small, .strategy-editor p { color: var(--mm-muted, #c4cad3); margin: 0; font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.strategy-editor nav { padding: 0 1.25rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.strategy-editor button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+  font: inherit;
+  font-weight: 550;
+  padding: 6px 12px;
+  min-height: 38px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.strategy-editor button:disabled { opacity: .6; cursor: default; }
+.strategy-editor button:not(:disabled):hover { border-color: var(--gold); color: var(--gold); }
+.strategy-editor nav button { border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding-inline: 6px; }
+.strategy-editor nav button[aria-pressed=true] { border-color: var(--gold); color: var(--gold); }
+.strategy-editor :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.strategy-editor fieldset, .strategy-editor .strategy-fields {
+  display: grid; gap: 14px; min-width: 0; margin: 0; border: 0;
+}
+.strategy-editor fieldset { padding: 1.125rem 1.25rem; grid-template-columns: minmax(0, 1fr); }
+.strategy-editor .strategy-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.strategy-editor .full { grid-column: 1/-1; }
+.strategy-editor label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; min-width: 0; }
+.strategy-editor label :is(input, select, textarea) {
+  min-height: 38px; min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 7px;
+  padding: 8px 10px; background: var(--mm-bg, #14161a); color: inherit; line-height: 1.4;
+}
+.strategy-editor label :is(input, select, textarea) { font-family: inherit; font-size: 14px; font-weight: 400; }
+.strategy-editor label select { padding-right: 32px; text-overflow: ellipsis; }
+.strategy-editor textarea { resize: vertical; }
+.strategy-editor footer { border-top: 1px solid var(--line); font-size: 13px; }
+.strategy-editor footer [role="alert"] { color: var(--gold); }
+.strategy-editor footer button { flex: none; min-width: 104px; }
+.strategy-editor footer button:not(:disabled) { background: var(--gold); color: #1d2026; border-color: var(--gold); }
+.strategy-editor footer button:not(:disabled):hover { color: #131411; filter: brightness(1.08); }
+@media (max-width: 560px) {
+  .strategy-editor nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-editor .strategy-fields { grid-template-columns: minmax(0, 1fr); }
+  .strategy-editor button { min-height: 44px; }
+  .strategy-editor footer { flex-wrap: wrap; }
+  .strategy-editor footer button { width: 100%; }
+}
