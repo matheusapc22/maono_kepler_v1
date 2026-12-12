@@ -56,7 +56,7 @@ async function get(f, query = '', options) {
   const { status, body } = await f.callStrategy(query, options);
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.readOnly, true);
-  assert.doesNotMatch(JSON.stringify(body), /private-|@example|@offline|membership|payload_hash|source_ref|summary/);
+  assert.doesNotMatch(JSON.stringify(body), /private-|@example|@offline|membership|actor_id|active_organization_id|payload_hash|source_ref|summary/);
   return body;
 }
 
@@ -187,11 +187,82 @@ test('E1-A: paused strategy remains readable for authorized users only, with no 
   assert.equal(f.state().manager_user_id, 5);
 });
 
+for (const paused of [false, true]) {
+  for (const [user, accountRole, levelA, levelB] of [
+    [5, 'editor', 'viewer', 'editor'],
+    [6, 'viewer', 'editor', 'viewer'],
+  ]) {
+    test(`E1-A: membership in ${paused ? 'paused' : 'active'} A is ${levelA} despite ${accountRole} account and ${levelB} in B`, async t => {
+      const f = seeded(t);
+      f.db.exec("DELETE FROM role_permissions WHERE role='viewer' AND permission='roadmap.view'");
+      f.db.prepare('UPDATE users SET role=? WHERE id=?').run(accountRole, user);
+      f.db.prepare('UPDATE organization_users SET access_level=? WHERE organization_id=1 AND user_id=?').run(levelA, user);
+      f.db.prepare('INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(2,?,?)').run(user, levelB);
+      f.db.prepare('UPDATE sessions SET active_organization_id=2 WHERE user_id=?').run(user);
+      const b = { user, org: 2, plan: 20 };
+      if (levelB === 'viewer') await absent(f, '', b);
+      else assert.deepEqual((await get(f, '', b)).items.map(row => row.id), [20]);
+
+      // While A is paused the session stays on B, whose access is the opposite.
+      if (paused) f.db.exec('UPDATE organizations SET active=0 WHERE id=1');
+      else f.db.prepare('UPDATE sessions SET active_organization_id=1 WHERE user_id=?').run(user);
+      if (levelA === 'viewer') {
+        for (const q of ['', 'search=Alfa', 'id=10', 'resource=history&initiativeId=10']) await absent(f, q, { user });
+      } else {
+        const page = await get(f, '', { user });
+        assert.equal(page.organizationActive, !paused);
+        assert.equal(page.total, 2);
+        assert.deepEqual(page.items.map(row => row.id), [99, 10]);
+        await absent(f, 'id=20', { user });
+        f.db.exec("DELETE FROM role_permissions WHERE role='editor' AND permission='roadmap.view'");
+        await absent(f, '', { user });
+      }
+    });
+  }
+}
+
+test('E1-A: only a local owner or an administrative account has native access without a grant', async t => {
+  const f = seeded(t);
+  f.db.exec("DELETE FROM role_permissions WHERE permission='roadmap.view'");
+  for (const active of [1, 0]) {
+    f.db.prepare('UPDATE organizations SET active=? WHERE id=1').run(active);
+    assert.equal((await get(f, '', { user: 5 })).total, 2); // Admin with viewer membership.
+    assert.equal((await get(f, '', { user: 1, org: 2, plan: 20 })).total, 1); // Super Admin without membership.
+    for (const role of ['owner', 'client']) {
+      f.db.prepare('UPDATE users SET role=? WHERE id=6').run(role);
+      for (const level of ['viewer', 'editor', '', 'invalid', 'admin', 'super_admin']) {
+        f.db.prepare('UPDATE organization_users SET access_level=? WHERE user_id=6 AND organization_id=1').run(level);
+        await absent(f, '', { user: 6 });
+      }
+    }
+    f.db.exec("UPDATE users SET role='viewer' WHERE id=6");
+    for (const level of ['owner', 'client']) {
+      f.db.prepare('UPDATE organization_users SET access_level=? WHERE user_id=6 AND organization_id=1').run(level);
+      assert.equal((await get(f, '', { user: 6 })).total, 2);
+    }
+  }
+});
+
+test('E1-A: pagination follows the effective membership level on every read', async t => {
+  const f = seeded(t);
+  f.db.exec("UPDATE users SET role='viewer' WHERE id=6");
+  const cursor = (await get(f, 'limit=1', { user: 6 })).nextCursor;
+  const next = 'limit=1&cursor=' + cursor;
+  f.db.exec("UPDATE users SET role='owner' WHERE id=6");
+  assert.equal((await get(f, next, { user: 6 })).items[0].id, 10);
+  f.db.exec("UPDATE organization_users SET access_level='viewer' WHERE user_id=6 AND organization_id=1");
+  assert.equal((await f.callStrategy(next, { user: 6 })).status, 400);
+  assert.equal((await get(f, '', { user: 6 })).total, 2);
+  f.db.exec("DELETE FROM role_permissions WHERE role='viewer' AND permission='roadmap.view'");
+  await absent(f, next, { user: 6 });
+});
+
 test('E1-A: nomination or management rights never override a denial, an expired grant or a missing membership', async t => {
   const f = seeded(t);
   await f.nominate();
   f.db.exec(`INSERT INTO user_permission_denials(user_id,organization_id,permission) VALUES(5,1,'roadmap.view');
     UPDATE users SET role='viewer' WHERE id=6;
+    UPDATE organization_users SET access_level='viewer' WHERE user_id=6 AND organization_id=1;
     DELETE FROM role_permissions WHERE role='viewer' AND permission='roadmap.view';
     INSERT INTO user_permissions(user_id,organization_id,permission,expires_at)
       VALUES(6,1,'roadmap.manage',NULL),(6,1,'roadmap.view','2001-01-01'),(6,2,'roadmap.view',NULL);`);
@@ -201,6 +272,9 @@ test('E1-A: nomination or management rights never override a denial, an expired 
   await absent(f, '');
   f.db.exec("UPDATE user_permissions SET expires_at='2099-01-01' WHERE user_id=6 AND organization_id=1");
   assert.equal((await get(f, '', { user: 6 })).total, 2);
+  f.db.exec("INSERT INTO user_permission_denials(user_id,organization_id,permission) VALUES(6,1,'roadmap.view')");
+  await absent(f, '', { user: 6 });
+  f.db.exec('DELETE FROM user_permission_denials WHERE user_id=6');
   f.db.exec('DELETE FROM organization_users WHERE user_id=6');
   await absent(f, '', { user: 6 });
 });
@@ -226,6 +300,8 @@ test('E1-A: role grants and explicit denials are checked on every read, includin
   const f = seeded(t);
   for (const role of ['viewer', 'editor', 'owner', 'client', 'admin']) {
     f.db.prepare('UPDATE users SET role=? WHERE id=6').run(role);
+    f.db.prepare('UPDATE organization_users SET access_level=? WHERE user_id=6 AND organization_id=1')
+      .run(role === 'admin' ? 'viewer' : role);
     assert.equal((await get(f, '', { user: 6 })).total, 2);
     f.db.exec('UPDATE organizations SET active=0 WHERE id=1');
     assert.equal((await get(f, '', { user: 6 })).organizationActive, false);

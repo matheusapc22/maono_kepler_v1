@@ -492,7 +492,14 @@ test('local D1: E1-A isolates strategy and preserves authorized reads only durin
 
   const env = { ...enabled(db), APP_ENV: 'local', ORGANIZATION_MANAGEMENT_V1: 'true', ROADMAP_STRATEGY_V1: 'true' };
   const token = id => 'synthetic-strategy-session-' + id;
-  for (const userId of [1, a.manager]) {
+  await db.batch([
+    db.prepare("UPDATE users SET role='viewer' WHERE id=?").bind(a.replacement),
+    db.prepare("UPDATE users SET role='editor' WHERE id=?").bind(b.replacement),
+    db.prepare("INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(?,?,'viewer'),(?,?,'viewer')")
+      .bind(a.id, b.replacement, b.id, a.replacement),
+    db.prepare("DELETE FROM role_permissions WHERE role='viewer' AND permission='roadmap.view'"),
+  ]);
+  for (const userId of [1, a.manager, a.replacement, b.replacement]) {
     await db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')")
       .bind(createHash('sha256').update(token(userId)).digest('hex'), userId, a.id).run();
   }
@@ -526,9 +533,17 @@ test('local D1: E1-A isolates strategy and preserves authorized reads only durin
   await get(1, a, 20, '', 404);
   await get(1, a, 10, '?id=22', 404);
   await get(1, a, 10, '?objectiveId=21', 404);
-  await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id).run();
+  assert.equal((await get(a.replacement, a, 10, '', 200)).organizationActive, true);
+  await get(b.replacement, a, 10, '', 404);
+  await db.batch([
+    db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id),
+    db.prepare('UPDATE sessions SET active_organization_id=? WHERE user_id IN (?,?)').bind(b.id, a.replacement, b.replacement),
+  ]);
+  await get(b.replacement, a, 10, '?id=12', 404);
+  await get(a.replacement, b, 20, '', 404);
+  assert.equal((await get(b.replacement, b, 20, '', 200)).total, 1);
   await assert.rejects(db.prepare("UPDATE roadmap_initiatives SET title='Blocked' WHERE id=12").run(), /ROADMAP_STRATEGY_READ_ONLY/);
-  for (const actor of [a.manager, 1]) {
+  for (const actor of [a.manager, 1, a.replacement]) {
     const page = await get(actor, a, 10, '', 200);
     assert.equal(page.organizationActive, false);
     assert.equal(page.readOnly, true);

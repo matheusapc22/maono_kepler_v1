@@ -72,9 +72,16 @@ function parseQuery(params, url) {
 // session-only memberships. Neither exception belongs in a strategy read.
 // A paused org can disappear from the active selector. Only this GET may read
 // it by explicit scope while the membership AND permission remain valid.
+// Only administrative roles come from the account. Resolve all other roles
+// from this membership (including the legacy client alias), also for cursors.
 const scopeSql = `WITH scope AS (
   SELECT r.organization_id, r.id AS roadmap_id, o.active, g.version AS governance_version, g.operational_epoch,
-    m.id AS membership, lower(trim(u.role)) AS role
+    u.id AS actor_id, s.active_organization_id, m.id AS membership,
+    CASE
+      WHEN lower(trim(u.role)) IN ('admin','super_admin') THEN lower(trim(u.role))
+      WHEN lower(trim(m.access_level))='client' THEN 'owner'
+      WHEN lower(trim(m.access_level)) IN ('owner','editor','viewer') THEN lower(trim(m.access_level))
+    END AS role
   FROM organization_roadmaps r
   JOIN organizations o ON o.id=r.organization_id
   JOIN roadmap_governance g ON g.organization_id=o.id
@@ -83,21 +90,24 @@ const scopeSql = `WITH scope AS (
   LEFT JOIN organization_users m ON m.organization_id=o.id AND m.user_id=u.id
   WHERE r.organization_id=? AND r.id=? AND r.status<>'archived'
     AND NOT EXISTS (SELECT 1 FROM organization_deletions d WHERE d.organization_id=o.id)
-    AND (lower(trim(u.role))='super_admin' OR (
-      m.id IS NOT NULL AND (s.active_organization_id=o.id OR o.active=0)
-      AND NOT EXISTS (SELECT 1 FROM user_permission_denials d
-        WHERE d.user_id=u.id AND d.organization_id=o.id AND d.permission='roadmap.view')
-      AND (lower(trim(u.role)) IN ('admin','owner','client') OR
-        (lower(trim(u.role)) IN ('editor','viewer') AND (
-          EXISTS (SELECT 1 FROM role_permissions p WHERE p.role=lower(trim(u.role))
-            AND p.permission='roadmap.view' AND p.active=1 AND p.scope_type IN ('global','organization'))
-          OR EXISTS (SELECT 1 FROM user_permissions p WHERE p.user_id=u.id AND p.active=1
-            AND p.permission='roadmap.view' AND p.project_id IS NULL
-            AND (p.organization_id IS NULL OR p.organization_id=o.id)
-            AND (p.expires_at IS NULL OR julianday(p.expires_at)>julianday('now')))
-        ))
-      )
-    ))
+), authorized AS (
+  SELECT c.organization_id, c.roadmap_id, c.active, c.governance_version, c.operational_epoch, c.membership, c.role
+  FROM scope c
+  WHERE c.role='super_admin' OR (
+    c.membership IS NOT NULL AND (c.active_organization_id=c.organization_id OR c.active=0)
+    AND NOT EXISTS (SELECT 1 FROM user_permission_denials d
+      WHERE d.user_id=c.actor_id AND d.organization_id=c.organization_id AND d.permission='roadmap.view')
+    AND (c.role IN ('admin','owner') OR
+      (c.role IN ('editor','viewer') AND (
+        EXISTS (SELECT 1 FROM role_permissions p WHERE p.role=c.role
+          AND p.permission='roadmap.view' AND p.active=1 AND p.scope_type IN ('global','organization'))
+        OR EXISTS (SELECT 1 FROM user_permissions p WHERE p.user_id=c.actor_id AND p.active=1
+          AND p.permission='roadmap.view' AND p.project_id IS NULL
+          AND (p.organization_id IS NULL OR p.organization_id=c.organization_id)
+          AND (p.expires_at IS NULL OR julianday(p.expires_at)>julianday('now')))
+      ))
+    )
+  )
 )`;
 
 function selectPage(db, userId, tokenHash, query) {
@@ -118,7 +128,7 @@ function selectPage(db, userId, tokenHash, query) {
   if (before) args.push(before);
   args.push(limit + 1);
   return db.prepare(`${scopeSql},
-    target AS (SELECT s.* FROM scope s ${joinParent}),
+    target AS (SELECT s.* FROM authorized s ${joinParent}),
     matches AS (
       SELECT x.${key} AS id, ${spec.columns}
       FROM target a JOIN ${spec.table} x ON x.organization_id=a.organization_id AND x.roadmap_id=a.roadmap_id

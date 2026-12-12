@@ -26,7 +26,7 @@ A busca usa o comportamento de `lower` do SQLite. A contagem considera o conjunt
 autorizado após os filtros, antes da paginação. O servidor ordena por ID decrescente.
 Para continuar, passar `nextCursor` como `cursor` com os mesmos filtros. O cursor só
 indica posição. O servidor volta a verificar o acesso e recusa cursores de outro
-ator, vínculo, escopo, recurso, filtro ou ciclo operacional.
+ator, vínculo, nível efetivo de acesso, escopo, recurso, filtro ou ciclo operacional.
 
 A resposta inclui `items`, `total`, `nextCursor`, organização, Roadmap, recurso,
 `organizationActive`, `governanceVersion` e `operationalEpoch`. A versão da entidade
@@ -48,11 +48,15 @@ A permissão reutilizada é `roadmap.view`. A leitura verifica na mesma instruç
 SQL a sessão viva, a conta, a organização, o Roadmap, o vínculo e a autorização.
 O Super Admin pode consultar qualquer organização pelo escopo explícito. Para
 os demais perfis é exigido vínculo atual e ausência de negativa explícita.
-Admin, proprietário e o alias legado client têm a leitura nativa. Editor e
-viewer precisam de autorização válida do perfil ou da conta, sem transformar
-permissão de um projeto em acesso à organização. Ser gestor ou ter concessão
-do P1 não substitui essas verificações. Organizações em exclusão e Roadmaps
-arquivados ficam fora da consulta.
+O Admin vinculado tem leitura nativa. Para contas sem perfil administrativo,
+somente `organization_users.access_level` da organização consultada define o
+nível efetivo, inclusive durante a pausa. O perfil global e o vínculo de outra
+organização não substituem esse nível. Um nível ausente ou inválido impede a
+leitura. O nível `owner` (inclusive seu alias legado `client`) tem leitura
+nativa. Os níveis `editor` e `viewer` exigem `roadmap.view` pelo nível local
+ou por concessão direta válida para o escopo. Permissão de projeto, nomeação
+de gestor e consulta pelo P1 não concedem esse acesso. Organizações em
+exclusão e Roadmaps arquivados ficam fora da consulta.
 
 Em organização ativa, o contexto selecionado precisa corresponder à organização
 para quem não é Super Admin. Durante a pausa ela pode sair do seletor ativo.
