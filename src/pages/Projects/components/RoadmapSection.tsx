@@ -8,6 +8,7 @@ import { Link } from "react-router";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import RoadmapPhases from "./RoadmapPhases";
 import RoadmapStrategyEditor from "./RoadmapStrategyEditor";
+import RoadmapHorizonDecision from "./RoadmapHorizonDecision";
 import { DocumentIcon } from "./DocumentsUi";
 import DocumentsPagination from "./DocumentsPagination";
 import { paginateRoadmapTasks, reconcileRoadmapPagination, roadmapPaginationKey, type RoadmapPaginationState } from "./roadmap-pagination";
@@ -259,6 +260,8 @@ export default function RoadmapSection({ user, organizationId, organizationName,
           {!contentPending && roadmaps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </MaonoSelect> : null}
         {editorId && <RoadmapStrategyEditor key={`${user?.id}/${scopeKey}/${editorId}`} bundle={bundle}
+          onRecover={() => void (roadmapId ? loadBundle() : loadIndex(editorId))} />}
+        {editorId && <RoadmapHorizonDecision key={`decision/${user?.id}/${scopeKey}/${editorId}`} bundle={bundle}
           onRecover={() => void (roadmapId ? loadBundle() : loadIndex(editorId))} />}
         {bundle && canManagePhases ? <button type="button" className="mm-button" onClick={openPhases}>Fases</button> : null}
         {canManage ? <button className="mm-button roadmap-primary-action" type="button" disabled={!bundle && (indexPending || Boolean(roadmapId) || index.status === "error")} onClick={() => bundle ? openTask(null) : void quickCreateRoadmap()}>

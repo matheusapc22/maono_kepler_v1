@@ -86,7 +86,7 @@ export async function showStrategyEditor(context) {
     || context.env.ROADMAP_GOVERNANCE_V1 !== 'true') return false;
   try {
     const request = new Request(new URL(context.request.url).origin, { headers: context.request.headers });
-    await current(await strategyContext({ ...context, request }, true));
+    await current(await strategyContext({ ...context, request }, 'edit'));
     return true;
   } catch { return false; }
 }
@@ -151,7 +151,7 @@ function writes(ctx, input, command) {
 }
 
 export async function editStrategy(context, input) {
-  const ctx = await strategyContext(context, true);
+  const ctx = await strategyContext(context, 'edit');
   const { db, userId, query } = ctx;
   const scope = await current(ctx);
   const command = parse(input, userId);

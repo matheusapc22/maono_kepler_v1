@@ -128,7 +128,24 @@ export const editorScopeSql = `${scopeSql}, editor AS (
       AND d.organization_id=a.organization_id AND d.permission='roadmap.strategy.edit'))
 )`;
 
-function selectPage(db, userId, tokenHash, query, editing) {
+// The decision scope is independent from the editor. A paused organization
+// still admits an authorized GET, but never a mutation. Resolve the effective
+// mode in the same snapshot as the actor, membership, page and its count.
+export const decisionScopeSql = `${scopeSql}, decision AS (
+  SELECT a.*, CASE WHEN a.role='admin' THEN 'manager'
+      WHEN manager.id IS NULL THEN 'fallback' ELSE 'intervention' END AS authority
+  FROM authorized a JOIN scope c ON c.organization_id=a.organization_id AND c.roadmap_id=a.roadmap_id
+  JOIN roadmap_governance g ON g.organization_id=a.organization_id
+  LEFT JOIN organization_users member ON member.id=g.membership_id
+    AND member.organization_id=g.organization_id AND member.user_id=g.manager_user_id
+  LEFT JOIN users manager ON manager.id=member.user_id AND manager.active=1 AND lower(trim(manager.role))='admin'
+  WHERE a.role='super_admin' OR (a.role='admin' AND c.actor_id=manager.id)
+)`;
+
+function selectPage(db, userId, tokenHash, query, access) {
+  const editing = access === 'edit';
+  const [prefix, source] = access === 'horizon' ? [decisionScopeSql, 'decision']
+    : editing ? [editorScopeSql, 'editor'] : [scopeSql, 'authorized'];
   const { organizationId, roadmapId, spec, parentId, search, id, before, limit } = query;
   const args = [tokenHash, userId, organizationId, roadmapId];
   const key = spec.key ?? 'id';
@@ -145,11 +162,12 @@ function selectPage(db, userId, tokenHash, query, editing) {
   if (search) { filters.push('instr(lower(x.title),lower(?))>0'); args.push(search); }
   if (before) args.push(before);
   args.push(limit + 1);
-  const owner = editing && spec.search ? ', x.owner_id AS ownerId' : '';
-  return db.prepare(`${editing ? editorScopeSql : scopeSql},
-    target AS (SELECT s.* FROM ${editing ? 'editor' : 'authorized'} s ${joinParent}),
+  const extra = editing && spec.search ? ', x.owner_id AS ownerId'
+    : access === 'horizon' && query.resource === 'history' ? ', x.evidence_id AS evidenceId' : '';
+  return db.prepare(`${prefix},
+    target AS (SELECT s.* FROM ${source} s ${joinParent}),
     matches AS (
-      SELECT x.${key} AS id, ${spec.columns}${owner}
+      SELECT x.${key} AS id, ${spec.columns}${extra}
       FROM target a JOIN ${spec.table} x ON x.organization_id=a.organization_id AND x.roadmap_id=a.roadmap_id
       ${spec.join ?? ''}
       ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
@@ -159,12 +177,14 @@ function selectPage(db, userId, tokenHash, query, editing) {
     FROM target a LEFT JOIN page ON 1 ORDER BY page.id DESC`).bind(...args).all();
 }
 
-export async function strategyContext({ env, request, params }, editing) {
+export async function strategyContext({ env, request, params }, access) {
   const actor = await requireSession(env, request);
   check(env.ROADMAP_STRATEGY_V1 === 'true', 'Estratégia indisponível.', 503, 'STRATEGY_DISABLED');
-  if (editing) check(env.ROADMAP_STRATEGY_EDIT_V1 === 'true', 'Edição indisponível.', 503, 'STRATEGY_EDIT_DISABLED');
+  if (access === 'horizon') check(env.ROADMAP_HORIZON_V1 === 'true', 'Decisão indisponível.', 503, 'HORIZON_DISABLED');
+  if (access === 'edit') check(env.ROADMAP_STRATEGY_EDIT_V1 === 'true', 'Edição indisponível.', 503, 'STRATEGY_EDIT_DISABLED');
   await requireRoadmapGovernanceReady(env);
   const query = parseQuery(params, request.url);
+  if (access === 'horizon') valid(['initiatives', 'history', 'evidence'].includes(query.resource));
   const tokenHash = await sha256Hex(getCookie(request, SESSION_COOKIE_NAME));
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
   const tables = Object.values(resources).map(spec => spec.table);
@@ -172,7 +192,8 @@ export async function strategyContext({ env, request, params }, editing) {
     'org_delete_guard_' + table + '_insert', 'org_delete_guard_' + table + '_update', table + '_delete_guard',
   ]);
   const indexes = ['idx_strategy_roadmap_scope', 'idx_strategy_task_scope', 'idx_strategy_one_primary'];
-  if (editing) tables.push('roadmap_events', 'project_save_transaction_guard');
+  if (access === 'edit') tables.push('roadmap_events');
+  if (access === 'edit' || access === 'horizon') tables.push('project_save_transaction_guard');
   const schema = await db.prepare(`SELECT count(*) AS n FROM sqlite_master
     WHERE (type='table' AND name IN (${tables.map(() => '?').join(',')}))
       OR (type='trigger' AND name IN (${guards.map(() => '?').join(',')}))
@@ -182,9 +203,11 @@ export async function strategyContext({ env, request, params }, editing) {
   return { db, userId: actor.id, tokenHash, query };
 }
 
-export async function readStrategy(context, editing = false) {
-  const { db, userId, tokenHash, query } = await strategyContext(context, editing);
-  const { results } = await selectPage(db, userId, tokenHash, query, editing);
+export async function readStrategy(context, access = 'read') {
+  const editing = access === 'edit';
+  const deciding = access === 'horizon';
+  const { db, userId, tokenHash, query } = await strategyContext(context, access);
+  const { results } = await selectPage(db, userId, tokenHash, query, access);
   const scope = results[0];
   check(scope && (!query.id || scope.id != null), 'Recurso não encontrado.', 404, 'STRATEGY_NOT_FOUND');
   const { organizationId, roadmapId, resource, parentId, search, cursor, before, limit } = query;
@@ -192,18 +215,20 @@ export async function readStrategy(context, editing = false) {
   const position = async id => id + '.' + await sha256Hex(JSON.stringify([
     userId, scope.role, scope.membership, organizationId, roadmapId, scope.operational_epoch,
     ...(editing ? ['edit', scope.strategy_version] : []),
+    ...(deciding ? ['horizon', scope.authority] : []),
     scope.governance_version, resource, parentId, search, id,
   ]));
   if (cursor) valid(cursor === await position(before));
   const items = results.filter(row => row.id != null).slice(0, limit).map(row => {
-    const { organization_id, roadmap_id, active, governance_version, operational_epoch, strategy_version, membership, role, total, ...item } = row;
+    const { organization_id, roadmap_id, active, governance_version, operational_epoch, strategy_version, membership, role, authority, total, ...item } = row;
     if (resource === 'tasks') item.isPrimary = Boolean(item.isPrimary);
     return item;
   });
   return {
     organizationId, roadmapId, resource, items, total: scope.total,
     nextCursor: results.length > limit ? await position(items.at(-1).id) : null,
-    organizationActive: scope.active === 1, readOnly: !editing || scope.active !== 1,
+    organizationActive: scope.active === 1, readOnly: (!editing && !deciding) || scope.active !== 1,
+    ...(deciding ? { decisionMode: scope.authority } : {}),
     ...(editing ? { canEdit: scope.active === 1, strategyVersion: scope.strategy_version } : {}),
     governanceVersion: scope.governance_version, operationalEpoch: scope.operational_epoch,
   };

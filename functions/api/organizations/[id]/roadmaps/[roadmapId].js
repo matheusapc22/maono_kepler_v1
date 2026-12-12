@@ -1,4 +1,5 @@
 import { requireOrganizationPermission } from "../../../../_lib/permissions.js";
+import { showHorizonDecision } from "../../../../_lib/roadmap-horizon.js";
 import { showStrategyEditor } from "../../../../_lib/roadmap-strategy-edit.js";
 import { getRouteParam, jsonResponse, methodNotAllowed, parsePositiveInteger, readJsonBody } from "../../../../_lib/organizations.js";
 import { assertRoadmapSchema, getRoadmapBundle, roadmapErrorResponse, updateRoadmap } from "../../../../_lib/roadmaps.js";
@@ -16,7 +17,9 @@ export async function onRequest(context) {
     const url = new URL(request.url);
     const filters = Object.fromEntries(["status", "priority", "assigneeId", "phaseId", "search", "periodStart", "periodEnd"].map((key) => [key, url.searchParams.get(key) || ""]));
     const bundle = await getRoadmapBundle(env, organizationId, roadmapId, filters);
-    if (await showStrategyEditor(context)) bundle.strategyEditing = true;
+    const [editor, decision] = await Promise.all([showStrategyEditor(context), showHorizonDecision(context)]);
+    if (editor) bundle.strategyEditing = true;
+    if (decision) bundle.horizonDecision = true;
     return jsonResponse({ ok: true, ...bundle });
   } catch (error) { return roadmapErrorResponse(error, request); }
 }
