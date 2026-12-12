@@ -1,10 +1,10 @@
+import { listOrganizationUsers } from "../../../_lib/roadmap-strategy-access.js";
 import { requireOrganizationPermission } from "../../../_lib/permissions.js";
 import {
   createOrganizationUser,
   getRouteParam,
   handleApiError,
   jsonResponse,
-  listOrganizationUsers,
   methodNotAllowed,
   parsePositiveInteger,
   readJsonBody,

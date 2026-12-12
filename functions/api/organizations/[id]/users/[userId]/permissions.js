@@ -1,8 +1,8 @@
+import { grantOrganizationPermission } from "../../../../../_lib/roadmap-strategy-access.js";
 import { requireSession } from "../../../../../_lib/auth.js";
 import { authorizeOrganizationPermissionMutation } from "../../../../../_lib/access-governance.js";
 import {
   getRouteParam,
-  grantOrganizationPermission,
   handleApiError,
   jsonResponse,
   methodNotAllowed,

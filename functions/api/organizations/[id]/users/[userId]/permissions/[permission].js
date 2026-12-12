@@ -1,3 +1,4 @@
+import { revokeOrganizationPermission } from "../../../../../../_lib/roadmap-strategy-access.js";
 import {
   normalizeRole,
   requireSession,
@@ -11,7 +12,6 @@ import {
   listOrganizationUsers,
   methodNotAllowed,
   parsePositiveInteger,
-  revokeOrganizationPermission,
 } from "../../../../../../_lib/organizations.js";
 
 const CRITICAL_OWNER_OPERATION_PERMISSIONS = new Set([

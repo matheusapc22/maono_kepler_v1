@@ -558,3 +558,102 @@ test('local D1: E1-A isolates strategy and preserves authorized reads only durin
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
   assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
 });
+
+test('local D1: E1-B-01 rejects paused, stale and revoked edits and transfers the primary task link atomically', { timeout: 120000 }, async t => {
+  const { onRequest: edit } = await import('../functions/api/organizations/[id]/roadmaps/[roadmapId]/strategy-edit.js');
+  const { db, setup, organization } = await fixture(t);
+  await setup(read('migrations/0011_roadmap_gantt.sql'));
+  await setup(read('migrations/0047_roadmap_strategy.sql'));
+  const { id, manager: editor, replacement: reader } = await organization();
+  const env = { ...enabled(db), APP_ENV: 'local', ORGANIZATION_MANAGEMENT_V1: 'true',
+    ROADMAP_STRATEGY_V1: 'true', ROADMAP_STRATEGY_EDIT_V1: 'true' };
+  const token = actor => 'local-edit-session-' + actor;
+  await db.batch([
+    ...[1, editor, reader].map(actor => db.prepare(
+      "INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')"
+    ).bind(createHash('sha256').update(token(actor)).digest('hex'), actor, id)),
+    db.prepare(`INSERT INTO user_permissions(user_id,organization_id,permission)
+      VALUES(?,?,'roadmap.strategy.edit'),(?,?,'roadmap.panel.view')`).bind(editor, id, reader, id),
+    db.prepare(`INSERT INTO organization_roadmaps(id,organization_id,name,start_date,end_date,created_by)
+      VALUES(10,?,'Local','2026-01-01','2026-12-31',1)`).bind(id),
+    db.prepare("INSERT INTO roadmap_objectives(id,organization_id,roadmap_id,title) VALUES(11,?,10,'Initial')").bind(id),
+    db.prepare(`INSERT INTO roadmap_initiatives(id,organization_id,roadmap_id,objective_id,title)
+      VALUES(12,?,10,11,'First'),(13,?,10,11,'Second')`).bind(id, id),
+    db.prepare("INSERT INTO roadmap_phases(id,organization_id,roadmap_id,name) VALUES(14,?,10,'Planning')").bind(id),
+    db.prepare(`INSERT INTO roadmap_tasks(id,organization_id,roadmap_id,phase_id,title,start_date,end_date,progress,created_by)
+      VALUES(15,?,10,14,'Same task','2026-01-02','2026-01-03',35,1)`).bind(id),
+  ]);
+  const url = `https://local.invalid/api/organizations/${id}/roadmaps/10/strategy-edit`;
+  async function call(actor, body) {
+    const request = new Request(body ? url : url + '?resource=objectives', {
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { Cookie: `maono_session=${token(actor)}`, Origin: 'https://local.invalid',
+        'Content-Type': 'application/json', 'X-Maono-Strategy': '1' },
+    });
+    const response = await edit({ env, request, params: { id: String(id), roadmapId: '10' } });
+    const data = await response.json();
+    assert.equal(data.ok, response.status === 200, JSON.stringify(data));
+    return { status: response.status, data };
+  }
+  const open = async (actor, active = true) => {
+    const { status, data } = await call(actor);
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.equal(data.canEdit, active);
+    return { operationalEpoch: data.operationalEpoch, strategyVersion: data.strategyVersion };
+  };
+  const auditCount = () => db.prepare("SELECT count(*) AS n FROM roadmap_events WHERE event_type LIKE 'strategy.%'").first('n');
+  const objective = () => db.prepare('SELECT title, version FROM roadmap_objectives WHERE id=11').first();
+  const draft = { resource: 'objectives', id: 11, version: 1, title: 'Reviewed' };
+  const forms = new Map();
+  for (const actor of [editor, 1]) forms.set(actor, { ...await open(actor), ...draft });
+  await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(id).run();
+  for (const [actor, form] of forms) {
+    await open(actor, false);
+    assert.equal((await call(actor, form)).status, 409);
+  }
+  await db.prepare('UPDATE organizations SET active=1 WHERE id=?').bind(id).run();
+  for (const [actor, form] of forms) assert.equal((await call(actor, form)).status, 409);
+  const reloaded = await open(editor);
+  assert.equal(reloaded.operationalEpoch, forms.get(editor).operationalEpoch + 2);
+  assert.equal(reloaded.strategyVersion, forms.get(editor).strategyVersion);
+  assert.deepEqual(await objective(), { title: 'Initial', version: 1 });
+  assert.equal(await auditCount(), 0);
+  const confirmed = { ...reloaded, ...draft };
+  assert.equal((await call(editor, confirmed)).status, 200);
+  assert.equal((await call(editor, confirmed)).status, 409);
+  const next = { ...await open(editor), ...draft, version: 2, title: 'Forbidden' };
+  await db.prepare('UPDATE user_permissions SET active=0 WHERE user_id=?').bind(editor).run();
+  for (const actor of [editor, reader]) assert.ok([403, 404].includes((await call(actor, next)).status));
+  assert.deepEqual(await objective(), { title: 'Reviewed', version: 2 });
+  assert.equal(await auditCount(), 1);
+
+  const task = () => db.prepare('SELECT * FROM roadmap_tasks WHERE id=15').first();
+  const original = await task();
+  const links = async () => (await db.prepare('SELECT initiative_id, is_primary FROM roadmap_initiative_tasks WHERE task_id=15').all()).results;
+  const link = { ...await open(1), resource: 'tasks', action: 'link', taskId: 15, isPrimary: true };
+  const attempts = await Promise.all([12, 13].map(initiativeId => call(1, { ...link, initiativeId })));
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409], JSON.stringify(attempts));
+  const winner = attempts[0].status === 200 ? 12 : 13;
+  const other = winner === 12 ? 13 : 12;
+  const before = [{ initiative_id: winner, is_primary: 1 }];
+  assert.deepEqual(await links(), before);
+  assert.equal(await auditCount(), 2);
+  const transfer = { ...link, ...await open(1), initiativeId: other };
+  for (const failure of ["ABORT,'SYNTHETIC_AUDIT_FAILURE'", 'IGNORE']) {
+    await setup(`CREATE TRIGGER synthetic_fail_strategy_event BEFORE INSERT ON roadmap_events
+      WHEN NEW.event_type LIKE 'strategy.%' BEGIN SELECT RAISE(${failure}); END;`);
+    assert.notEqual((await call(1, transfer)).status, 200);
+    assert.deepEqual(await links(), before);
+    assert.equal(await auditCount(), 2);
+    await setup('DROP TRIGGER synthetic_fail_strategy_event;');
+  }
+  assert.equal((await call(1, transfer)).status, 200);
+  assert.equal((await call(1, transfer)).status, 409);
+  assert.deepEqual((await links()).sort((a, b) => a.is_primary - b.is_primary), [
+    { initiative_id: winner, is_primary: 0 }, { initiative_id: other, is_primary: 1 },
+  ]);
+  assert.equal(await auditCount(), 3);
+  assert.deepEqual(await task(), original);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
+});
