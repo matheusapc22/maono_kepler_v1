@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getAccessGovernanceCapabilities } from '../functions/_lib/access-governance.js';
-import { listOrganizationUsers } from '../functions/_lib/organizations.js';
+import { onRequestGet } from '../functions/api/organizations/[id]/users.js';
 import { onRequestPost } from '../functions/api/organizations/[id]/users/[userId]/permissions.js';
 import { onRequestDelete } from '../functions/api/organizations/[id]/users/[userId]/permissions/[permission].js';
 import { roadmapStrategyEditFixture } from './helpers/roadmap-strategy-edit-fixture.mjs';
@@ -22,10 +22,16 @@ function setup(t) {
     const response = await handler({ env: f.env, request, params: { id: String(org), userId: String(user), permission } });
     return response.status;
   }
-  const granted = async org => (await listOrganizationUsers(f.env, org))
-    .find(person => person.id === 6).permissions.includes(permission);
+  async function listed(org = 1) {
+    const request = new Request(`https://local.invalid/api/organizations/${org}/users`, { headers: f.headers(1) });
+    const response = await onRequestGet({ env: f.env, request, params: { id: String(org) } });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result.users.find(person => person.id === 6).permissions;
+  }
+  const granted = async org => (await listed(org)).includes(permission);
   const capabilities = () => getAccessGovernanceCapabilities(f.env, 1, f.actor);
-  return { ...f, change, granted, capabilities };
+  return { ...f, change, granted, listed, capabilities };
 }
 
 test('E1-B: explicit per-organization grant and revoke through the existing Super Admin routes', async t => {
@@ -75,4 +81,36 @@ test('E1-B: a failed access receipt rolls the grant or revocation back', async t
   f.db.exec("CREATE TRIGGER omit_revoke BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(IGNORE); END");
   assert.equal(await f.change({ grant: false }), 409);
   assert.equal(await f.granted(1), true);
+});
+
+test('E1-B: the users route excludes project, inactive and expired strategy grants and preserves other codes', async t => {
+  const f = setup(t);
+  f.db.exec(`
+    INSERT INTO projects(id,organization_id,name,slug,dropbox_root_path) VALUES(77,1,'Fictício','synthetic-access','/offline/77');
+    INSERT INTO user_permissions(user_id,organization_id,project_id,permission,active,expires_at) VALUES
+      (6,1,77,'roadmap.strategy.edit',1,NULL),
+      (6,1,NULL,'roadmap.strategy.edit',0,NULL),
+      (6,1,NULL,'roadmap.strategy.edit',1,'2000-01-01T00:00:00Z'),
+      (6,1,NULL,'document.upload',1,NULL);`);
+  const other = await f.listed();
+  assert.ok(other.includes('document.upload'));
+  assert.ok(!other.includes(permission));
+  assert.equal(await f.change(), 201);
+  assert.deepEqual(await f.listed(), [...other, permission].sort());
+  delete f.env.ROADMAP_STRATEGY_EDIT_V1;
+  assert.deepEqual(await f.listed(), other);
+  assert.equal(await f.change({ grant: false }), 403);
+  f.env.ROADMAP_STRATEGY_EDIT_V1 = 'true';
+  assert.equal(await f.change({ grant: false }), 200);
+  assert.deepEqual(await f.listed(), other);
+  assert.equal(f.db.prepare('SELECT active FROM user_permissions WHERE project_id=77').get().active, 1);
+});
+
+test('E1-B: the generic permission writer rejects strategy codes before any mutation', async t => {
+  const f = setup(t);
+  const { grantOrganizationPermission, revokeOrganizationPermission } = await import('../functions/_lib/organizations.js');
+  for (const write of [grantOrganizationPermission, revokeOrganizationPermission]) {
+    await assert.rejects(write(f.env, 1, 6, permission, f.actor), {code: 'UNKNOWN_PERMISSION'});
+  }
+  assert.equal(await f.granted(1), false);
 });

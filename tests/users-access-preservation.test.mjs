@@ -41,9 +41,42 @@ const baselineModel = modelFor(usersAccessBaseline.source);
 test('redesigned overview preserves independently pinned helpers, gates, filters, metrics and manager wiring', () => {
   assertUsersAccessPreserved(source);
 });
+// E1-B moves only these three imports out of the shared historical runtime.
+// Reconstruct the old import at its exact position before the existing digest.
+// The HTTP guards, payloads and call sites remain covered byte for byte.
+const strategyRoutes = new Map([
+  ['functions/api/organizations/[id]/users.js', ['listOrganizationUsers', '../../../', 'jsonResponse']],
+  ['functions/api/organizations/[id]/users/[userId]/permissions.js',
+    ['grantOrganizationPermission', '../../../../../', 'getRouteParam']],
+  ['functions/api/organizations/[id]/users/[userId]/permissions/[permission].js',
+    ['revokeOrganizationPermission', '../../../../../../', 'parsePositiveInteger']],
+]);
+function restoreStrategyImport(path, source) {
+  if (!strategyRoutes.has(path)) return source;
+  const [symbol, prefix, previous] = strategyRoutes.get(path);
+  const line = `import { ${symbol} } from "${prefix}_lib/roadmap-strategy-access.js";\n`;
+  const anchor = `  ${previous},\n`;
+  assert.ok(source.startsWith(line), 'exact E1-B import: ' + path);
+  assert.equal(source.split(line).length, 2);
+  assert.equal(source.split(anchor).length, 2);
+  return source.slice(line.length).replace(anchor, anchor + `  ${symbol},\n`);
+}
+
+test('E1-B import inverse rejects other modules, duplicate imports and changed authorization', () => {
+  for (const path of strategyRoutes.keys()) {
+    const source = read(path);
+    assert.throws(() => restoreStrategyImport(path, source.replace('roadmap-strategy-access', 'organizations')));
+    assert.throws(() => restoreStrategyImport(path, source.slice(0, source.indexOf('\n') + 1) + source));
+    const mutated = source.replace('await requireOrganizationPermission(', 'await other(')
+      .replace('await authorizeOrganizationPermissionMutation(', 'await other(');
+    assert.notEqual(mutated, source);
+    assert.notEqual(digest(restoreStrategyImport(path, mutated)), digest(restoreStrategyImport(path, source)));
+  }
+});
+
 for (const [path, expected] of Object.entries(usersAccessBaseline.unchangedFiles)) {
   test(`domain source preserves 158e2b3 outside the reviewed password fix: ${path}`, () => {
-    let value=restorePasswordManagement(path, restoreOrganizationManagementDomain(path, restoreLintModuleExtraction(path, restoreOperationAuditReceipts(path, read(path)))));
+    let value=restorePasswordManagement(path, restoreOrganizationManagementDomain(path, restoreLintModuleExtraction(path, restoreOperationAuditReceipts(path, restoreStrategyImport(path, read(path))))));
     if(path === "src/lib/api.ts") {
       const marker="export function listOrganizationFiles(";
       assert.equal(value.split(marker).length,2);
