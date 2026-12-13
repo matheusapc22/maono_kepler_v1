@@ -258,6 +258,13 @@ export const COMMERCIAL_ACCESSES: CommercialAccess[] = [
     risk: "operational",
   },
   {
+    code: "roadmap.strategy.edit",
+    name: "Editar estratégia",
+    description: "Editar objetivos, iniciativas, evidências e vínculos com tarefas desta organização. A decisão de horizonte é independente.",
+    group: "Roadmap",
+    risk: "operational",
+  },
+  {
     code: "roadmap.task.manage",
     name: "Gerenciar tarefas",
     description: "Criar e atualizar tarefas do roadmap.",

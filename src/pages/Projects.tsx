@@ -31,6 +31,8 @@ import ProjectsSidebar, {
 import AdminShortcutSection from "./Projects/components/AdminShortcutSection";
 import AuditShortcutSection from "./Projects/components/AuditShortcutSection";
 import DocumentsSection from "./Projects/components/DocumentsSection";
+import PausedRoadmapLink from "./Projects/components/PausedRoadmapLink";
+import { useRoadmapLinkSection } from "./Projects/components/roadmap-board-navigation";
 import RoadmapSection from "./Projects/components/RoadmapSection";
 import LimitsPlansSection from "./Projects/components/LimitsPlansSection";
 import OrganizationSection from "./Projects/components/OrganizationSection";
@@ -302,6 +304,7 @@ const ProjectsPage: React.FC = () => {
       getOrganizationIdFromContext(organizationContext),
     [activeOrganization?.id, organizationContext],
   );
+  const directRoadmap = useRoadmapLinkSection(setSidebarSection, sidebarSection, organizationTransitionPending);
   const [ticketLinkRestoring, setTicketLinkRestoring] = useState(false);
   const [ticketLinkError, setTicketLinkError] = useState<string | null>(null);
   const ticketLinkInitialized = useRef(false);
@@ -742,7 +745,10 @@ const ProjectsPage: React.FC = () => {
 
           <div className="mm-projects-content">
             {ticketLinkError ? <p role="alert">{ticketLinkError}</p> : null}
-            {ticketLinkRestoring ? <p role="status">Abrindo contexto do chamado…</p> : !activeOrganization ? (
+            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
+              <PausedRoadmapLink key={JSON.stringify([user?.id, activeOrganizationId, directRoadmap.org, directRoadmap.plan])}
+                onExit={() => setSidebarSection("all")} /> :
+            ticketLinkRestoring ? <p role="status">Abrindo contexto do chamado…</p> : !activeOrganization ? (
               <section className="mm-empty-state">
                 <div>◇</div>
                 <h2>Nenhuma organização disponível</h2>
