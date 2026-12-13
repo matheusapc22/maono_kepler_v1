@@ -1,3 +1,4 @@
+import { restorePanelNavigation } from './roadmap-panel-preservation.mjs';
 import { restoreAdminProjectsInventory } from './admin-projects-inventory-preservation.mjs';
 import { restoreAdminRequests } from './admin-requests-preservation.mjs';
 import { restoreAdminAudit } from './admin-audit-preservation.mjs';
@@ -50,6 +51,7 @@ const changes = [
 ];
 
 export function restoreApprovedAdminWorkspace(path, source) {
+  if (path === 'src/pages/Admin.tsx') source = restorePanelNavigation(path, source);
   source = restoreOrganizationManagement(path, source);
   if (path !== 'src/pages/Admin.tsx') return source;
   source = restoreAdminProjectsInventory(path, source);

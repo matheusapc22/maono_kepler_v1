@@ -10,6 +10,7 @@ import { resolve, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getRoadmapGovernance, mutateRoadmapGovernance, resolveStrategyCapabilities, horizonMutationGuard } from '../functions/_lib/roadmap-governance.js';
 import { onRequest as management } from '../functions/api/admin/organization-management/[[path]].js';
+import { onRequest as strategy } from '../functions/api/organizations/[id]/roadmaps/[roadmapId]/strategy.js';
 
 const packageDir = resolve(process.env.G1_WRANGLER_PACKAGE || '.tmp/roadmap-governance-d1/node_modules/wrangler');
 const require = createRequire(join(packageDir, 'package.json'));
@@ -476,4 +477,339 @@ test('G1 migration and authority invariants on pinned local workerd D1', { timeo
     assert.deepEqual(await state(b.id), beforeB);
     assert.deepEqual(await events(b.id), []);
   });
+});
+
+test('local D1: E1-A isolates strategy and preserves authorized reads only during a pause', { timeout: 120000 }, async t => {
+  const { db, setup, organization, appoint, state, events } = await fixture(t);
+  // The Gantt schema is a separate migration, absent from the management bootstrap.
+  await setup(read('migrations/0011_roadmap_gantt.sql'));
+  const a = await organization(), b = await organization();
+  await appoint(a);
+  const initial = await state(a.id), journal = await events(a.id);
+  await setup(read('migrations/0047_roadmap_strategy.sql'));
+  assert.deepEqual(await state(a.id), initial);
+  assert.deepEqual(await events(a.id), journal);
+
+  const env = { ...enabled(db), APP_ENV: 'local', ORGANIZATION_MANAGEMENT_V1: 'true', ROADMAP_STRATEGY_V1: 'true' };
+  const token = id => 'synthetic-strategy-session-' + id;
+  await db.batch([
+    db.prepare("UPDATE users SET role='viewer' WHERE id=?").bind(a.replacement),
+    db.prepare("UPDATE users SET role='editor' WHERE id=?").bind(b.replacement),
+    db.prepare("INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(?,?,'viewer'),(?,?,'viewer')")
+      .bind(a.id, b.replacement, b.id, a.replacement),
+    db.prepare("DELETE FROM role_permissions WHERE role='viewer' AND permission='roadmap.view'"),
+  ]);
+  for (const userId of [1, a.manager, a.replacement, b.replacement]) {
+    await db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')")
+      .bind(createHash('sha256').update(token(userId)).digest('hex'), userId, a.id).run();
+  }
+  for (const [org, roadmap, title] of [[a, 10, 'Local'], [b, 20, 'External']]) {
+    await db.batch([
+      db.prepare("INSERT INTO organization_roadmaps(id,organization_id,name,start_date,end_date,created_by) VALUES(?,?,?,'2026-01-01','2026-12-31',1)")
+        .bind(roadmap, org.id, title),
+      db.prepare('INSERT INTO roadmap_objectives(id,organization_id,roadmap_id,title) VALUES(?,?,?,?)')
+        .bind(roadmap + 1, org.id, roadmap, title),
+      db.prepare('INSERT INTO roadmap_initiatives(id,organization_id,roadmap_id,objective_id,title,version) VALUES(?,?,?,?,?,3)')
+        .bind(roadmap + 2, org.id, roadmap, roadmap + 1, title),
+    ]);
+  }
+  async function get(userId, org, roadmap, query, expected) {
+    const request = new Request(`https://local.invalid/api/organizations/${org.id}/roadmaps/${roadmap}/strategy${query}`, {
+      headers: { Cookie: `maono_session=${token(userId)}` },
+    });
+    const result = await strategy({ env, request, params: { id: String(org.id), roadmapId: String(roadmap) } });
+    const data = await result.json();
+    assert.equal(result.status, expected, JSON.stringify(data));
+    assert.equal(result.headers.get('Cache-Control'), 'private, no-store');
+    if (expected !== 200) {
+      assert.equal(data.items, undefined);
+      assert.equal(data.total, undefined);
+    }
+    return data;
+  }
+  assert.equal((await get(a.manager, a, 10, '', 200)).organizationActive, true);
+  assert.equal((await get(a.manager, a, 10, '?search=External', 200)).total, 0);
+  await get(a.manager, b, 20, '', 404);
+  await get(1, a, 20, '', 404);
+  await get(1, a, 10, '?id=22', 404);
+  await get(1, a, 10, '?objectiveId=21', 404);
+  assert.equal((await get(a.replacement, a, 10, '', 200)).organizationActive, true);
+  await get(b.replacement, a, 10, '', 404);
+  await db.batch([
+    db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id),
+    db.prepare('UPDATE sessions SET active_organization_id=? WHERE user_id IN (?,?)').bind(b.id, a.replacement, b.replacement),
+  ]);
+  await get(b.replacement, a, 10, '?id=12', 404);
+  await get(a.replacement, b, 20, '', 404);
+  assert.equal((await get(b.replacement, b, 20, '', 200)).total, 1);
+  await assert.rejects(db.prepare("UPDATE roadmap_initiatives SET title='Blocked' WHERE id=12").run(), /ROADMAP_STRATEGY_READ_ONLY/);
+  for (const actor of [a.manager, 1, a.replacement]) {
+    const page = await get(actor, a, 10, '', 200);
+    assert.equal(page.organizationActive, false);
+    assert.equal(page.readOnly, true);
+    assert.equal(page.operationalEpoch, 1);
+    assert.equal(page.governanceVersion, initial.version);
+    assert.equal(page.total, 1);
+    assert.deepEqual(page.items.map(x => [x.id, x.title, x.version]), [[12, 'Local', 3]]);
+  }
+  assert.equal((await state(a.id)).manager_user_id, a.manager);
+  delete env.ROADMAP_GOVERNANCE_V1;
+  assert.equal((await get(1, a, 10, '', 503)).code, 'ROADMAP_GOVERNANCE_DISABLED');
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
+});
+
+test('local D1: E1-B-01 rejects paused, stale and revoked edits and transfers the primary task link atomically', { timeout: 120000 }, async t => {
+  const { onRequest: edit } = await import('../functions/api/organizations/[id]/roadmaps/[roadmapId]/strategy-edit.js');
+  const { db, setup, organization } = await fixture(t);
+  await setup(read('migrations/0011_roadmap_gantt.sql'));
+  await setup(read('migrations/0047_roadmap_strategy.sql'));
+  const { id, manager: editor, replacement: reader } = await organization();
+  const env = { ...enabled(db), APP_ENV: 'local', ORGANIZATION_MANAGEMENT_V1: 'true',
+    ROADMAP_STRATEGY_V1: 'true', ROADMAP_STRATEGY_EDIT_V1: 'true' };
+  const token = actor => 'local-edit-session-' + actor;
+  await db.batch([
+    ...[1, editor, reader].map(actor => db.prepare(
+      "INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')"
+    ).bind(createHash('sha256').update(token(actor)).digest('hex'), actor, id)),
+    db.prepare(`INSERT INTO user_permissions(user_id,organization_id,permission)
+      VALUES(?,?,'roadmap.strategy.edit'),(?,?,'roadmap.panel.view')`).bind(editor, id, reader, id),
+    db.prepare(`INSERT INTO organization_roadmaps(id,organization_id,name,start_date,end_date,created_by)
+      VALUES(10,?,'Local','2026-01-01','2026-12-31',1)`).bind(id),
+    db.prepare("INSERT INTO roadmap_objectives(id,organization_id,roadmap_id,title) VALUES(11,?,10,'Initial')").bind(id),
+    db.prepare(`INSERT INTO roadmap_initiatives(id,organization_id,roadmap_id,objective_id,title)
+      VALUES(12,?,10,11,'First'),(13,?,10,11,'Second')`).bind(id, id),
+    db.prepare("INSERT INTO roadmap_phases(id,organization_id,roadmap_id,name) VALUES(14,?,10,'Planning')").bind(id),
+    db.prepare(`INSERT INTO roadmap_tasks(id,organization_id,roadmap_id,phase_id,title,start_date,end_date,progress,created_by)
+      VALUES(15,?,10,14,'Same task','2026-01-02','2026-01-03',35,1)`).bind(id),
+  ]);
+  const url = `https://local.invalid/api/organizations/${id}/roadmaps/10/strategy-edit`;
+  async function call(actor, body) {
+    const request = new Request(body ? url : url + '?resource=objectives', {
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { Cookie: `maono_session=${token(actor)}`, Origin: 'https://local.invalid',
+        'Content-Type': 'application/json', 'X-Maono-Strategy': '1' },
+    });
+    const response = await edit({ env, request, params: { id: String(id), roadmapId: '10' } });
+    const data = await response.json();
+    assert.equal(data.ok, response.status === 200, JSON.stringify(data));
+    return { status: response.status, data };
+  }
+  const open = async (actor, active = true) => {
+    const { status, data } = await call(actor);
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.equal(data.canEdit, active);
+    return { operationalEpoch: data.operationalEpoch, strategyVersion: data.strategyVersion };
+  };
+  const auditCount = () => db.prepare("SELECT count(*) AS n FROM roadmap_events WHERE event_type LIKE 'strategy.%'").first('n');
+  const objective = () => db.prepare('SELECT title, version FROM roadmap_objectives WHERE id=11').first();
+  const draft = { resource: 'objectives', id: 11, version: 1, title: 'Reviewed' };
+  const forms = new Map();
+  for (const actor of [editor, 1]) forms.set(actor, { ...await open(actor), ...draft });
+  await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(id).run();
+  for (const [actor, form] of forms) {
+    await open(actor, false);
+    assert.equal((await call(actor, form)).status, 409);
+  }
+  await db.prepare('UPDATE organizations SET active=1 WHERE id=?').bind(id).run();
+  for (const [actor, form] of forms) assert.equal((await call(actor, form)).status, 409);
+  const reloaded = await open(editor);
+  assert.equal(reloaded.operationalEpoch, forms.get(editor).operationalEpoch + 2);
+  assert.equal(reloaded.strategyVersion, forms.get(editor).strategyVersion);
+  assert.deepEqual(await objective(), { title: 'Initial', version: 1 });
+  assert.equal(await auditCount(), 0);
+  const confirmed = { ...reloaded, ...draft };
+  assert.equal((await call(editor, confirmed)).status, 200);
+  assert.equal((await call(editor, confirmed)).status, 409);
+  const next = { ...await open(editor), ...draft, version: 2, title: 'Forbidden' };
+  await db.prepare('UPDATE user_permissions SET active=0 WHERE user_id=?').bind(editor).run();
+  for (const actor of [editor, reader]) assert.ok([403, 404].includes((await call(actor, next)).status));
+  assert.deepEqual(await objective(), { title: 'Reviewed', version: 2 });
+  assert.equal(await auditCount(), 1);
+
+  const task = () => db.prepare('SELECT * FROM roadmap_tasks WHERE id=15').first();
+  const original = await task();
+  const links = async () => (await db.prepare('SELECT initiative_id, is_primary FROM roadmap_initiative_tasks WHERE task_id=15').all()).results;
+  const link = { ...await open(1), resource: 'tasks', action: 'link', taskId: 15, isPrimary: true };
+  const attempts = await Promise.all([12, 13].map(initiativeId => call(1, { ...link, initiativeId })));
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409], JSON.stringify(attempts));
+  const winner = attempts[0].status === 200 ? 12 : 13;
+  const other = winner === 12 ? 13 : 12;
+  const before = [{ initiative_id: winner, is_primary: 1 }];
+  assert.deepEqual(await links(), before);
+  assert.equal(await auditCount(), 2);
+  const transfer = { ...link, ...await open(1), initiativeId: other };
+  for (const failure of ["ABORT,'SYNTHETIC_AUDIT_FAILURE'", 'IGNORE']) {
+    await setup(`CREATE TRIGGER synthetic_fail_strategy_event BEFORE INSERT ON roadmap_events
+      WHEN NEW.event_type LIKE 'strategy.%' BEGIN SELECT RAISE(${failure}); END;`);
+    assert.notEqual((await call(1, transfer)).status, 200);
+    assert.deepEqual(await links(), before);
+    assert.equal(await auditCount(), 2);
+    await setup('DROP TRIGGER synthetic_fail_strategy_event;');
+  }
+  assert.equal((await call(1, transfer)).status, 200);
+  assert.equal((await call(1, transfer)).status, 409);
+  assert.deepEqual((await links()).sort((a, b) => a.is_primary - b.is_primary), [
+    { initiative_id: winner, is_primary: 0 }, { initiative_id: other, is_primary: 1 },
+  ]);
+  assert.equal(await auditCount(), 3);
+  assert.deepEqual(await task(), original);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
+});
+
+test('local D1: E1-C commits the horizon and its journal once under concurrent decisions and failures', { timeout: 120000 }, async t => {
+  const { onRequest: horizon } = await import('../functions/api/organizations/[id]/roadmaps/[roadmapId]/horizon.js');
+  const { db, setup, organization, appoint, state } = await fixture(t);
+  await setup(read('migrations/0011_roadmap_gantt.sql'));
+  await setup(read('migrations/0047_roadmap_strategy.sql'));
+  const org = await organization();
+  const { id, manager } = org;
+  const env = { ...enabled(db), APP_ENV: 'local', ROADMAP_STRATEGY_V1: 'true', ROADMAP_HORIZON_V1: 'true' };
+  const token = actor => 'synthetic-horizon-session-' + actor;
+  await db.batch([
+    ...[1, manager].map(actor => db.prepare(
+      "INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')"
+    ).bind(createHash('sha256').update(token(actor)).digest('hex'), actor, id)),
+    db.prepare(`INSERT INTO organization_roadmaps(id,organization_id,name,start_date,end_date,created_by)
+      VALUES(10,?,'Local','2026-01-01','2026-12-31',1)`).bind(id),
+    db.prepare("INSERT INTO roadmap_objectives(id,organization_id,roadmap_id,title) VALUES(11,?,10,'Objective')").bind(id),
+    db.prepare("INSERT INTO roadmap_initiatives(id,organization_id,roadmap_id,objective_id,title) VALUES(12,?,10,11,'Plan')").bind(id),
+  ]);
+  await appoint(org);
+  const url = `https://local.invalid/api/organizations/${id}/roadmaps/10/horizon`;
+  async function call(actor, body, key = crypto.randomUUID()) {
+    const request = new Request(body ? url : url + '?resource=initiatives', {
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { Cookie: `maono_session=${token(actor)}`, Origin: 'https://local.invalid',
+        'Content-Type': 'application/json', 'X-Maono-Strategy': '1', 'Idempotency-Key': key },
+    });
+    const response = await horizon({ env, request, params: { id: String(id), roadmapId: '10' } });
+    return { status: response.status, data: await response.json() };
+  }
+  async function open(actor, target) {
+    const { status, data } = await call(actor);
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.equal(data.items[0].id, 12);
+    return {
+      initiativeId: 12, initiativeVersion: data.items[0].version, governanceVersion: data.governanceVersion,
+      operationalEpoch: data.operationalEpoch, horizon: target, reason: 'Synthetic decision', nextReviewOn: '2030-03-01',
+    };
+  }
+  const initiative = () => db.prepare('SELECT version,horizon,next_review_on FROM roadmap_initiatives WHERE id=12').first();
+  const events = async () => (await db.prepare('SELECT * FROM roadmap_horizon_events ORDER BY id').all()).results;
+  const initial = await initiative();
+  const drafts = new Map();
+  for (const actor of [manager, 1]) drafts.set(actor, await open(actor, 'now'));
+  const active = value => db.prepare('UPDATE organizations SET active=? WHERE id=?').bind(value, id);
+  await active(0).run();
+  for (const [actor, form] of drafts) assert.equal((await call(actor, form)).status, 409);
+  await active(1).run();
+  for (const [actor, form] of drafts) assert.equal((await call(actor, form)).status, 409);
+  const fresh = await open(manager, 'now');
+  assert.equal(fresh.operationalEpoch, drafts.get(manager).operationalEpoch + 2);
+  assert.equal(fresh.governanceVersion, drafts.get(manager).governanceVersion);
+  assert.deepEqual(await initiative(), initial);
+  assert.deepEqual(await events(), []);
+
+  // Exercise changes() on actual D1, including a silently skipped UPDATE or
+  // mandatory journal INSERT. Both halves must disappear on every failure.
+  for (const [operation, failure] of [
+    ['UPDATE ON roadmap_initiatives', 'IGNORE'],
+    ['INSERT ON roadmap_horizon_events', 'IGNORE'],
+    ['INSERT ON roadmap_horizon_events', "ABORT,'SYNTHETIC_JOURNAL_FAILURE'"],
+  ]) {
+    await setup(`CREATE TRIGGER synthetic_fail_horizon BEFORE ${operation} BEGIN SELECT RAISE(${failure}); END;`);
+    assert.notEqual((await call(manager, fresh)).status, 200);
+    assert.deepEqual(await initiative(), initial);
+    assert.deepEqual(await events(), []);
+    await setup('DROP TRIGGER synthetic_fail_horizon;');
+  }
+
+  const key = crypto.randomUUID();
+  const pair = await Promise.all([call(manager, fresh, key), call(manager, fresh, key)]);
+  assert.deepEqual(pair.map(r => r.status), [200, 200], JSON.stringify(pair));
+  assert.deepEqual(pair.map(r => r.data.replayed).sort(), [false, true]);
+  assert.equal(pair[0].data.eventId, pair[1].data.eventId);
+  assert.equal((await call(manager, { ...fresh, reason: 'Changed' }, key)).status, 409);
+  const first = await events();
+  assert.equal(first.length, 1);
+  assert.equal(first[0].id, pair[0].data.eventId);
+  assert.equal(first[0].actor_id, manager);
+  assert.equal(first[0].decision_mode, 'manager');
+  assert.equal(first[0].before_horizon, null);
+  assert.equal(first[0].after_horizon, fresh.horizon);
+  assert.equal(first[0].next_review_on, fresh.nextReviewOn);
+  assert.equal(first[0].reason, fresh.reason);
+  assert.equal(first[0].initiative_version, initial.version + 1);
+  assert.deepEqual(await initiative(), { version: first[0].initiative_version, horizon: 'now', next_review_on: fresh.nextReviewOn });
+
+  // Distinct decisions for the same version must not both win.
+  const managerForm = await open(manager, 'next'), adminForm = await open(1, 'later');
+  const decisions = await Promise.all([call(manager, managerForm), call(1, adminForm)]);
+  assert.deepEqual(decisions.map(r => r.status).sort(), [200, 409], JSON.stringify(decisions));
+  const managerWon = decisions[0].status === 200;
+  const history = await events();
+  assert.equal(history.length, 2);
+  assert.deepEqual(history[0], first[0]);
+  assert.equal(history[1].decision_mode, managerWon ? 'manager' : 'intervention');
+  assert.equal(history[1].actor_id, managerWon ? manager : 1);
+  assert.equal(history[1].before_horizon, 'now');
+  assert.equal(history[1].after_horizon, managerWon ? 'next' : 'later');
+  assert.equal(history[1].initiative_version, initial.version + 2);
+  assert.deepEqual(await initiative(), {
+    version: history[1].initiative_version, horizon: history[1].after_horizon, next_review_on: history[1].next_review_on,
+  });
+  assert.equal((await call(1, await open(1, 'now'))).status, 200);
+  assert.equal((await events())[2].decision_mode, 'intervention');
+  assert.equal((await state(id)).manager_user_id, manager);
+  const old = await open(manager, 'next');
+  await db.batch([
+    db.prepare('UPDATE users SET active=0 WHERE id=?').bind(manager),
+    db.prepare('UPDATE users SET active=1 WHERE id=?').bind(manager),
+  ]);
+  assert.equal((await state(id)).manager_user_id, null);
+  assert.equal((await call(manager, old)).status, 404);
+  assert.equal((await events()).length, 3);
+  assert.equal((await call(1, await open(1, 'later'))).status, 200);
+  const final = await events();
+  assert.equal(final.length, 4);
+  assert.equal(final[3].decision_mode, 'fallback');
+  assert.equal(final[3].initiative_version, initial.version + 4);
+  assert.equal((await initiative()).horizon, 'later');
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'), 'ok');
+});
+
+test('P1: real local D1 grants, cross-organization isolation, snapshot and unlink', {timeout:120000}, async t => {
+  const {readPanel,changeGrant} = await import('../functions/_lib/roadmap-panel.js');
+  const {db,setup,organization} = await fixture(t);
+  for (const file of ['0011_roadmap_gantt','0047_roadmap_strategy','0048_roadmap_panel']) {
+    await setup(read('migrations/'+file+'.sql'));
+  }
+  const a = await organization(), b = await organization();
+  const env = {...enabled(db),APP_ENV:'local',ROADMAP_STRATEGY_V1:'true'};
+  const token = id => 'synthetic-panel-'+id;
+  for (const id of [1,a.manager]) {
+    await db.prepare("INSERT INTO sessions(token_hash,user_id,active_organization_id,expires_at) VALUES(?,?,?,'2099-01-01T00:00:00Z')")
+      .bind(createHash('sha256').update(token(id)).digest('hex'),id,a.id).run();
+  }
+  await db.prepare("INSERT INTO organization_users(user_id,organization_id,access_level) VALUES(?,?,'viewer')").bind(a.manager,b.id).run();
+  for (const org of [a,b]) {
+    await db.prepare("INSERT INTO organization_roadmaps(organization_id,name,start_date,end_date,created_by) VALUES(?,?,'2026-01-01','2026-12-31',1)")
+      .bind(org.id,'Plan '+org.id).run();
+  }
+  const ctx = id => ({env,request:new Request('https://local.invalid/api/roadmap-panel',{headers:{Cookie:'maono_session='+token(id)}})});
+  const grant = {action:'grant',userId:a.manager,org:a.id,membership:a.membership,version:0};
+  const race = await Promise.allSettled([changeGrant(ctx(1),grant),changeGrant(ctx(1),grant)]);
+  assert.equal(race.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(race));
+  const panel = () => readPanel(ctx(a.manager),'admin');
+  assert.deepEqual((await panel()).rows.map(r=>r.org),[a.id]);
+  await db.prepare('UPDATE organizations SET active=0 WHERE id=?').bind(a.id).run();
+  assert.equal((await panel()).rows[0].active,0);
+  await db.prepare('DELETE FROM organization_users WHERE id=?').bind(a.membership).run();
+  await assert.rejects(panel(),{code:'PANEL_FORBIDDEN'});
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM roadmap_panel_events').first('n'),2);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results,[]);
+  assert.equal(await db.prepare('PRAGMA quick_check').first('quick_check'),'ok');
 });
