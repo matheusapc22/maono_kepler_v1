@@ -81,7 +81,14 @@ export async function setupAdmin(page: Page, options: Options = {}) {
   await page.goto(options.path ?? `/admin?section=${options.section ?? 'overview'}`);
   // Bootstrap skeletons share headings and classes. Observe the real navigation
   // before measuring regions or advancing the frozen presentation clock.
-  if (!options.path && (!options.role || options.role === 'super_admin')) await expect(page.locator('.admin-nav button')).toHaveCount(7);
+  if (!options.path && (!options.role || options.role === 'super_admin')) {
+    const buttons = page.locator('.admin-nav button');
+    await expect(buttons).toHaveCount(9);
+    expect(await buttons.evaluateAll(items => items.map(item => item.getAttribute('aria-label')))).toEqual([
+      'Painel', 'Gestão de Organizações', 'Usuários e Permissões', 'Projetos e Mapas',
+      'Solicitações', 'Auditoria', 'Roadmaps consolidados', 'Acessos ao painel', 'Sistema',
+    ]);
+  }
   return { requests, attempts, mutations };
 }
 

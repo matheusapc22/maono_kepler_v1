@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { filterProjects, formatAdminProjectDate, paginateProjects, projectLifecycle, projectUnavailableReason, readProjectQuery } from '../src/pages/Admin/components/admin-projects-model.ts';
 import { restoreAdminProjectsInventory } from './helpers/admin-projects-inventory-preservation.mjs';
+import { restorePanelNavigation } from './helpers/roadmap-panel-preservation.mjs';
 import { restoreOrganizationManagement } from './helpers/organization-management-preservation.mjs';
 import { restoreLintModuleExtraction } from './helpers/lint-module-extraction-preservation.mjs';
 import { restoreApprovedAdminWorkspace, adminWorkspaceBaseline } from './helpers/admin-workspace-preservation.mjs';
@@ -14,7 +15,8 @@ const project = { id: 1, name: 'Mapa Árvores', slug: 'mapa-arvores', descriptio
 const organizations = [{ id: 1, name: 'Floresta', active: true }, { id: 2, name: 'Outra', active: true }, { id: 3, name: 'Inativa', active: false }];
 
 test('reproduces the former limited table and preserves the independently pinned Admin business code', () => {
-  const inventorySource = restoreOrganizationManagement('src/pages/Admin.tsx', admin);
+  const beforePanel = restorePanelNavigation('src/pages/Admin.tsx', admin);
+  const inventorySource = restoreOrganizationManagement('src/pages/Admin.tsx', beforePanel);
   const before = restoreAdminProjectsInventory('src/pages/Admin.tsx', inventorySource);
   assert.match(before, /headers=\{\["Projeto", "Slug", "JSON", "Pasta", "Acessos", "Status"\]\}/);
   assert.match(before, /project\.defaultConfigFile \|\| "config.kepler.json"/);
