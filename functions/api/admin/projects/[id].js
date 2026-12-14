@@ -262,6 +262,10 @@ async function updateProject(env, current, body, actor) {
     };
   }
 
+  if (requestedActive === 0 && Number(current.active) === 1) {
+    return { error: deletionDisabled() };
+  }
+
   const active = managedLifecycle
     ? Number(current.active || 0)
     : requestedActive ?? Number(current.active || 0);
@@ -349,7 +353,7 @@ async function updateProject(env, current, body, actor) {
               updated_by_name_snapshot = ?,
               updated_at = CURRENT_TIMESTAMP,
               metadata_version = metadata_version + ?
-        WHERE id = ?
+        WHERE id = ? AND active = ? AND lifecycle_state IS ?
         RETURNING *`,
     )
       .bind(
@@ -363,9 +367,20 @@ async function updateProject(env, current, body, actor) {
         actor.name || "Usuário",
         metadataChanged ? 1 : 0,
         projectId,
+        current.active,
+        current.lifecycle_state,
       )
       .first();
 
+    if (!updated) {
+      return {
+        error: errorResponse(
+          "O estado do projeto mudou. Atualize a página.",
+          409,
+          "PROJECT_STATE_CHANGED",
+        ),
+      };
+    }
     await syncOrganizationFileProjectFlag(env, updated.organization_file_id);
 
     const newVersion = Number(updated.metadata_version || previousVersion);
@@ -398,43 +413,12 @@ async function updateProject(env, current, body, actor) {
   }
 }
 
-async function deleteProject(env, current, { hardDelete = true, actor }) {
-  const projectId = current.id;
-
-  if (!hardDelete && isLifecycleManagedProject(current)) {
-    const error = new Error(
-      "Projetos gerenciados pelo lifecycle ainda não suportam desativação pelo campo active.",
-    );
-    error.status = 409;
-    error.code = "PROJECT_LIFECYCLE_DEACTIVATION_UNSUPPORTED";
-    error.details = { lifecycleState: current.lifecycle_state };
-    throw error;
-  }
-
-  if (hardDelete) {
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM user_projects WHERE project_id = ?`).bind(projectId),
-      env.DB.prepare(`DELETE FROM projects WHERE id = ?`).bind(projectId),
-    ]);
-  } else {
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM user_projects WHERE project_id = ?`).bind(projectId),
-      env.DB.prepare(
-        `UPDATE projects
-            SET active = 0,
-                updated_by = ?,
-                updated_by_name_snapshot = ?,
-                updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?`,
-      ).bind(actor.id, actor.name || "Usuário", projectId),
-    ]);
-  }
-
-  await syncOrganizationFileProjectFlag(env, current.organization_file_id);
-  return {
-    project: current,
-    changedFields: hardDelete ? ["deleted"] : ["active"],
-  };
+function deletionDisabled() {
+  return errorResponse(
+    "A exclusão e a desativação de projetos estão indisponíveis nesta rota.",
+    409,
+    "PROJECT_DELETION_DISABLED",
+  );
 }
 
 export async function onRequest(context) {
@@ -512,44 +496,27 @@ export async function onRequest(context) {
     }
 
     if (request.method === "DELETE") {
-      const { user } = await requireAdminPanelAccessForProject(
+      await requireAdminPanelAccessForProject(
         env,
         request,
         sessionUser,
         currentProject,
         "admin.projects.delete",
       );
-      const url = new URL(request.url);
-      const hardDelete = url.searchParams.get("deactivate") !== "true";
-      const { project, changedFields } = await deleteProject(env, currentProject, {
-        hardDelete,
-        actor: { id: user.id, name: user.name },
-      });
 
-      await logAudit(env, {
-        userId: user.id,
-        projectId: hardDelete ? null : project.id,
-        action: hardDelete
-          ? "admin.projects.delete"
-          : "admin.projects.deactivate",
-        details: {
-          projectId,
-          organizationId: project.organization_id || null,
-          slug: project.slug,
-          name: project.name,
-          hardDelete,
-          lifecycleState: project.lifecycle_state ?? null,
-          changedFields,
-          previousVersion: Number(project.metadata_version || 1),
-          newVersion: Number(project.metadata_version || 1),
-        },
-      });
-
-      return jsonResponse({
-        ok: true,
-        deleted: hardDelete,
-        deactivated: !hardDelete,
-      });
+      // Preserve the established lifecycle conflict for older callers.
+      if (
+        new URL(request.url).searchParams.get("deactivate") === "true" &&
+        isLifecycleManagedProject(currentProject)
+      ) {
+        return errorResponse(
+          "O ciclo de vida deste projeto impede a desativação por esta rota.",
+          409,
+          "PROJECT_LIFECYCLE_DEACTIVATION_UNSUPPORTED",
+          { lifecycleState: currentProject.lifecycle_state },
+        );
+      }
+      return deletionDisabled();
     }
 
     return methodNotAllowed(["GET", "PUT", "PATCH", "DELETE"]);

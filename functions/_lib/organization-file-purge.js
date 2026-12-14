@@ -1,3 +1,4 @@
+import { assertFileStillUnlinked, UNLINKED_PROJECT_FILE_SQL } from "./project-file-protection.js";
 import {
   getDb,
   getFileDropboxPath,
@@ -109,6 +110,7 @@ export async function listExpiredOrganizationFilesForPurge(
       WHERE deleted_at IS NOT NULL
         AND purge_after IS NOT NULL
         AND purged_at IS NULL
+        AND ${UNLINKED_PROJECT_FILE_SQL}
         AND datetime(purge_after) <= datetime(?)
         AND (
           UPPER(COALESCE(status, '')) = 'TRASHED'
@@ -179,6 +181,7 @@ async function claimForPurge(
             AND datetime(COALESCE(updated_at, deleted_at)) <= datetime(?)
           )
         )
+        AND ${UNLINKED_PROJECT_FILE_SQL}
         ${expiryClause}
     `)
     .bind(...bindings)
@@ -203,6 +206,8 @@ async function claimForPurge(
       claimedAt: null,
     };
   }
+
+  if (existing) await assertFileStillUnlinked(getDb(env), existing);
 
   if (
     String(existing?.status || "").toUpperCase() === "PURGE_PENDING"
@@ -391,6 +396,8 @@ export async function purgeOrganizationFile(
 
   let remoteDeleteConfirmed = false;
   try {
+    // Recheck after the claim. A new link must also release the pending claim.
+    await assertFileStillUnlinked(getDb(env), claimed.file);
     // deleteOrganizationBinary treats provider not_found as an idempotent success.
     await deleteBinary(env, dropboxPath);
     remoteDeleteConfirmed = true;
