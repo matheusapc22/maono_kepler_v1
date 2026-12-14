@@ -1,13 +1,12 @@
 import {test as base, expect, type Page, type Locator} from '@playwright/test';
-import {readFileSync} from 'node:fs';
+import { schemaMigration } from '../helpers/schema-migration.mjs';
 import {persistenceFixture} from '../helpers/project-persistence-fixture.mjs';
 import {organizationManagementBrowserServer} from '../helpers/organization-management-browser-server.mjs';
 import {openOrganizationSection} from './organization-workspace-navigation';
 
 // Compiled UI, real session/ACL/routes and disposable SQLite. Only external
 // provider HTTP is simulated; browser transport is restricted to loopback.
-const migration = readFileSync(new URL('../../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
-const schema = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
+const { schema, migration, before } = schemaMigration('0046_roadmap_governance.sql');
 type Backend = ReturnType<typeof persistenceFixture> & {http: Awaited<ReturnType<typeof organizationManagementBrowserServer>>};
 const test = base.extend<{backend: Backend; nativeTransport: void; beforeMigration: boolean; enableG1: boolean}>({
   beforeMigration: [false, {option: true}],
@@ -15,9 +14,8 @@ const test = base.extend<{backend: Backend; nativeTransport: void; beforeMigrati
   baseURL: async ({backend}, runFixture) => runFixture(backend.http.origin),
   backend: async ({beforeMigration, enableG1}, runFixture, testInfo) => {
     const cleanup: Array<() => void> = [];
-    expect(schema.endsWith(migration)).toBe(true);
     const backend = persistenceFixture({after: (fn: () => void) => cleanup.push(fn)}, {
-      schemaSql: beforeMigration ? schema.slice(0, -migration.length) : schema,
+      schemaSql: beforeMigration ? before : schema,
     });
     backend.env.ORGANIZATION_MANAGEMENT_V1 = 'true';
     if (enableG1) backend.env.ROADMAP_GOVERNANCE_V1 = 'true';

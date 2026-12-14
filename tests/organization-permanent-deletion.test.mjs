@@ -158,7 +158,9 @@ test('real routes stay below Free D1 invocation budget with bounded read batches
   const f=fixture(t),original=f.env.DB;let calls=0,batchSizes=[];
   f.env.DB={...original,prepare(sql){const result=original.prepare(sql);for(const method of ['first','all','run']){const execute=result[method];result[method]=function(...args){calls++;return execute.apply(this,args);};}return result;},batch(statements){calls++;batchSizes.push(statements.length);return original.batch(statements);}};
   async function measured(label,run){calls=0;batchSizes=[];const value=await run();assert.ok(calls<50,`${label}: ${calls} D1 calls exceed Free invocation budget`);assert.ok(batchSizes.every(size=>size<=64),`${label}: oversized batch`);t.diagnostic(`${label}: ${calls} D1 calls; batches ${batchSizes.join(',')}`);return value;}
-  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table'").get().n,111);
+  const tables=f.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
+  assert.equal(tables.filter(name=>name!=='project_trash_events').length,111);
+  assert.equal(tables.filter(name=>name==='project_trash_events').length,1);
   const p=await measured('preview',()=>f.call('/organizations/3/deletion-preview'));assert.equal(p.data.eligible,true);
   const d=await measured('start',()=>f.start());
   assert.equal((await measured('step with real Dropbox adapter',()=>f.step(d))).state,'completed');
@@ -221,8 +223,12 @@ test('all 62 UPDATE guards and bootstrap copies have exact OLD/NEW scope; INSERT
     const query="SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'org_delete_*' ORDER BY name";
     const actual=migrationDb.prepare(query).all();assert.equal(actual.length,127);
     const bootstrapGuards=bootstrapDb.prepare(query).all();
-    assert.equal(bootstrapGuards.length,129,'0046 adds exactly two guards without changing 0044');
-    assert.deepEqual(actual,bootstrapGuards.filter(x=>!x.name.startsWith('org_delete_guard_roadmap_governance_')));
+    const originalNames=new Set(actual.map(row=>row.name));
+    assert.deepEqual(actual,bootstrapGuards.filter(row=>originalNames.has(row.name)));
+    assert.deepEqual(bootstrapGuards.filter(row=>!originalNames.has(row.name)).map(row=>row.name),[
+      'org_delete_guard_project_trash_events_insert','org_delete_guard_project_trash_events_update',
+      'org_delete_guard_roadmap_governance_insert','org_delete_guard_roadmap_governance_update',
+    ]);
     assert.deepEqual(actual.filter(x=>!x.name.startsWith('org_delete_guard_')).map(x=>x.name),['org_delete_finalize_only','org_delete_no_recreate','org_delete_no_update']);
   }finally{migrationDb.close();bootstrapDb.close();}
 });
@@ -375,4 +381,51 @@ test('last automatic attempt remains observable while its lease is active',async
   assert.equal((await f.call(`/deletions/${d.id}`)).data.deletion.automaticBlocked,true);
   f.db.exec("UPDATE organization_deletions SET state='completed'");
   assert.equal((await f.call(`/deletions/${d.id}`)).data.deletion.automaticBlocked,false);
+});
+
+test('RF-02 LT-12 • real worker preserves detached synthetic receipts when removing an empty tenant',async t=>{
+  // Simulate a future, already-purged project. Load a historical row in a
+  // disposable fixture before the immutable guards are installed. Never drop a guard.
+  const schema=readFileSync(new URL('../schema.sql',import.meta.url),'utf8');
+  const marker='CREATE TRIGGER org_delete_guard_project_trash_events_insert';
+  assert.equal(schema.split(marker).length,2);
+  const schemaSql=schema.replace(marker,`INSERT INTO project_trash_events
+    (project_id,organization_id_snapshot,version,event_type,actor_id,reason_code,command_key,payload_hash)
+    VALUES(999,3,1,'TRASHED',987,'USER_REQUEST','synthetic-historical-01','${'a'.repeat(64)}');
+    ${marker}`);
+  const f=fixture(t,{hooks:{schemaSql}});
+  const history=()=>f.db.prepare('SELECT * FROM project_trash_events').all();
+  const before=history();
+  assert.equal(before.length,1);
+  assert.deepEqual(f.db.prepare('SELECT * FROM project_trash').all(),[]);
+  assert.equal((await f.call('/organizations/3/deletion-preview')).data.eligible,true);
+  f.env.ORGANIZATION_DELETE_AUTOMATIC_ENABLED='true';
+  const d=await f.start();
+  assert.equal(d.automatic,true);
+  const result=await runScheduledOrganizationDeletion(f.env);
+  assert.equal(result.results[0].state,'completed');
+  assert.equal(f.removeCount(),1);
+  assert.equal(f.db.prepare('SELECT id FROM organizations WHERE id=3').get(),undefined);
+  assert.deepEqual(history(),before);
+  assert.throws(()=>f.db.exec("INSERT INTO projects(id,name,slug,dropbox_root_path) VALUES(999,'Other','other','/other')"),/IDENTITY_LOCKED/);
+  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('RF-02 LT-12 • one live archived project alone prevents a claim and provider deletion',async t=>{
+  const f=fixture(t);
+  f.db.exec(`UPDATE organizations SET active=1 WHERE id=3;
+    INSERT INTO projects(id,organization_id,name,slug,dropbox_root_path) VALUES(991,3,'Atlas','archived-991','/projects/delete-qa/991');
+    INSERT INTO project_trash_events(project_id,organization_id_snapshot,version,event_type,actor_id,reason_code,command_key,payload_hash)
+    VALUES(991,3,1,'TRASHED',1,'USER_REQUEST','synthetic-archive-01','${'b'.repeat(64)}');
+    UPDATE organizations SET active=0,updated_at='2020-01-01 00:00:00' WHERE id=3;
+    UPDATE organizations SET updated_at='2020-01-01 00:00:00' WHERE id=3;`);
+  const p=await f.call('/organizations/3/deletion-preview');
+  assert.equal(p.data.eligible,false);
+  assert.deepEqual(p.data.blockers,[{code:'LINKED_DATA',count:1}]);
+  f.env.ORGANIZATION_DELETE_AUTOMATIC_ENABLED='true';
+  const r=await f.call('/organizations/3/permanent-delete',{version:f.version(),confirmation:phrase},{'Idempotency-Key':crypto.randomUUID()});
+  assert.equal(r.status,409);
+  assert.equal((await runScheduledOrganizationDeletion(f.env)).checked,0);
+  assert.equal(f.removeCount(),0);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM project_trash').get().n,1);
 });
