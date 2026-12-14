@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { schemaMigration } from './helpers/schema-migration.mjs';
 import { resolve, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getRoadmapGovernance, mutateRoadmapGovernance, resolveStrategyCapabilities, horizonMutationGuard } from '../functions/_lib/roadmap-governance.js';
@@ -17,11 +17,7 @@ assert.equal(require('./package.json').version, '4.140.0');
 assert.equal(require('workerd/package.json').version, '1.20260923.1');
 assert.equal(require('miniflare/package.json').version, '5.20260923.0-alpha');
 const { Miniflare, convertV4MiniflareOptions, Log, LogLevel } = require('miniflare');
-const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const migration = read('migrations/0046_roadmap_governance.sql');
-const bootstrap = read('schema.sql');
-assert.ok(bootstrap.trimEnd().endsWith(migration.trimEnd()), 'bootstrap must contain the exact migration 0046');
-const beforeMigration = bootstrap.slice(0, bootstrap.lastIndexOf(migration.trimEnd()));
+const { migration, before: beforeMigration } = schemaMigration('0046_roadmap_governance.sql');
 
 // Use async HTTP only as transport. SQL, prepared statements, batches, triggers,
 // constraints and metadata execute in env.DB inside workerd, not in this adapter.

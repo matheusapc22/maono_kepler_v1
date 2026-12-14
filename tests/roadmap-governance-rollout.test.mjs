@@ -1,14 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { schemaMigration } from './helpers/schema-migration.mjs';
 import { roadmapGovernanceFixture } from './helpers/roadmap-governance-fixture.mjs';
 import { onRequest as membership } from '../functions/api/admin/users/[id]/organizations/[organizationId].js';
 import { runScheduledOrganizationDeletion } from '../workers/organization-deletion.js';
 
-const migration = readFileSync(new URL('../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
-const bootstrap = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-assert.ok(bootstrap.endsWith(migration));
-const schemaSql = bootstrap.slice(0, -migration.length);
+const { migration, before: schemaSql } = schemaMigration('0046_roadmap_governance.sql');
 const path = '/organizations/1/roadmap-governance';
 
 function beforeRollout(t, hooks = {}) {

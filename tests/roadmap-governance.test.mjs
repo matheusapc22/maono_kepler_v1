@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { schemaMigration } from './helpers/schema-migration.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { roadmapGovernanceFixture } from './helpers/roadmap-governance-fixture.mjs';
 import { getRoadmapGovernance, mutateRoadmapGovernance, resolveStrategyCapabilities, horizonMutationGuard } from '../functions/_lib/roadmap-governance.js';
@@ -95,12 +95,10 @@ function beforeFirstRead(f, prefix, interleave) {
 }
 
 test('upgrade and canonical bootstrap agree; existing and new organizations start without nominations', () => {
-  const migration = readFileSync(new URL('../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
-  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  assert.ok(schema.endsWith(migration));
+  const { migration, before } = schemaMigration('0046_roadmap_governance.sql');
   const d = new DatabaseSync(':memory:');
   try {
-    d.exec(schema.slice(0, -migration.length));
+    d.exec(before);
     d.exec("INSERT INTO organizations(id,name,slug,dropbox_root_path) VALUES(1,'Antes','antes','/projects/antes')");
     d.exec(migration);
     d.exec("INSERT INTO organizations(id,name,slug,dropbox_root_path,active) VALUES(2,'Depois','depois','/projects/depois',0)");
