@@ -4,6 +4,13 @@ import { can, recordAuditLog } from "./permissions.js";
 export const ORGANIZATION_ACCESS_DELEGATE_PERMISSION =
   "organization.users.permissions.delegate";
 
+// This is a direct organization grant, never a native or delegable role right.
+export const STRATEGY_EDIT_PERMISSION = "roadmap.strategy.edit";
+export function strategyEditEnabled(env) {
+  return env.ROADMAP_GOVERNANCE_V1 === "true" && env.ROADMAP_STRATEGY_V1 === "true"
+    && env.ROADMAP_STRATEGY_EDIT_V1 === "true";
+}
+
 const TARGET_LEVELS = new Set(["viewer", "editor"]);
 
 export const DELEGABLE_PERMISSION_CATALOG = Object.freeze([
@@ -246,8 +253,10 @@ export async function getAccessGovernanceCapabilities(env, organizationIdValue, 
   await ensureOrganizationContext(actor, organizationId);
 
   if (isSuperAdmin(actor)) {
+    const grantPermissions = [...SUPER_ADMIN_PROJECTS_PERMISSIONS];
+    if (strategyEditEnabled(env)) grantPermissions.push(STRATEGY_EDIT_PERMISSION);
     const revokePermissions = [
-      ...SUPER_ADMIN_PROJECTS_PERMISSIONS,
+      ...grantPermissions,
       ...SUPER_ADMIN_REVOKE_ONLY_PERMISSIONS,
     ];
 
@@ -258,7 +267,7 @@ export async function getAccessGovernanceCapabilities(env, organizationIdValue, 
       canGrant: true,
       canRevoke: true,
       allowedPermissions: [...revokePermissions],
-      grantPermissions: [...SUPER_ADMIN_PROJECTS_PERMISSIONS],
+      grantPermissions,
       revokePermissions,
       allowedTargetLevels: ["viewer", "editor", "owner"],
       delegation: null,
@@ -374,6 +383,15 @@ export async function authorizeOrganizationPermissionMutation({
     const target = await readUserInOrganization(env, organizationId, targetUserId);
     if (!target) {
       throw apiError("Usuário não encontrado na organização.", 404, "USER_NOT_FOUND");
+    }
+
+    if (normalizedPermission === STRATEGY_EDIT_PERMISSION) {
+      if (!strategyEditEnabled(env) || !isSuperAdmin(actor)) {
+        throw apiError("Acesso indisponível.", 403, "STRATEGY_GRANT_FORBIDDEN");
+      }
+      if (normalizedOperation === "grant" && (normalizedRole(target.role) !== "admin" || Number(target.active) !== 1)) {
+        throw apiError("Selecione um Admin ativo da organização.", 403, "STRATEGY_TARGET_INVALID");
+      }
     }
 
     if (isSuperAdmin(actor)) {
