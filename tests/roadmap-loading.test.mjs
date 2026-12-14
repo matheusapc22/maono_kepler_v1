@@ -50,7 +50,7 @@ test("Roadmap requests are abortable and scoped, while current data remains duri
 });
 
 test("Roadmap access denial clears incompatible data and invalidates every pending read", () => {
-  assert.match(source, /import \{ isRegionAccessDenied \} from "\.\.\/\.\.\/\.\.\/components\/loading\/region-loading-policy"/);
+  assert.match(source, /import \{ isRegionAccessDenied, isRegionAuthenticationError \} from "\.\.\/\.\.\/\.\.\/components\/loading\/region-loading-policy"/);
   const clearDenied = source.slice(source.indexOf("const clearDeniedScope"), source.indexOf("const loadIndex"));
   assert.match(clearDenied, /\+\+indexRequestRef.current; \+\+requestRef.current/);
   assert.match(clearDenied, /indexControllerRef.current\?\.abort\(\); bundleControllerRef.current\?\.abort\(\)/);

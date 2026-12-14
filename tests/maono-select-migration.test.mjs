@@ -1,6 +1,7 @@
 import { restoreTicketOptionalProgressiveLoading } from "./helpers/ticket-optional-progressive-preservation.mjs";
 import { restoreAdminProjectsProgressiveLoading } from "./helpers/admin-projects-progressive-preservation.mjs";
 import { restoreTicketDocumentsProgressiveLoading } from "./helpers/ticket-docs-progressive-preservation.mjs";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -11,11 +12,52 @@ import { assertUsersAccessPreserved } from "./helpers/users-access-preservation.
 import { restoreLintModuleExtraction } from "./helpers/lint-module-extraction-preservation.mjs";
 const root = new URL("../", import.meta.url);
 const read = path => readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, "\n");
+const managerPath = "src/components/access/OrganizationPermissionManager.tsx";
+
+// Reverse only the two reviewed E1-B additions before checking the original digest.
+function restoreStrategySelector(source) {
+  const guard = `        .filter((code) => code !== "roadmap.strategy.edit" ||
+          (governance?.mode === "super_admin" && target?.role === "admin"))
+`;
+  const dependencies = "[governance, grantPermissions, selectedPermissions, target]";
+  for (const fragment of [guard, dependencies]) {
+    assert.equal(source.split(fragment).length, 2, "expected exactly one " + fragment);
+  }
+  return source.replace(guard, "").replace(dependencies, "[governance, grantPermissions, selectedPermissions]");
+}
+
+test("OrganizationPermissionManager restricts strategy options to Super Admin managing an Admin", () => {
+  const source = read(managerPath);
+  const match = source.match(/const accessOptions = (useMemo\([\s\S]*?\n  \));/);
+  assert.ok(match, "accessOptions memo");
+  const strategy = "roadmap.strategy.edit";
+  const ordinary = "projects.read";
+  function options(mode, target, grant = true, selected = false, allowed = true) {
+    return Array.from(runInNewContext(match[1], {
+      governance: { mode, allowedPermissions: allowed ? [ordinary, strategy] : [ordinary] },
+      target,
+      grantPermissions: new Set(grant ? [ordinary, strategy] : [ordinary]),
+      selectedPermissions: selected ? [strategy] : [],
+      accessFromCode: code => code,
+      useMemo: compute => compute(),
+    }));
+  }
+  const admin = { role: "admin" };
+  assert.deepEqual(options("super_admin", admin), [ordinary, strategy]);
+  assert.deepEqual(options("super_admin", admin, false, true), [ordinary, strategy]);
+  assert.deepEqual(options("super_admin", admin, false), [ordinary]);
+  assert.deepEqual(options("super_admin", admin, true, true, false), [ordinary]);
+  assert.deepEqual(options("organization", admin, true, true), [ordinary]);
+  assert.deepEqual(options("super_admin", { role: "viewer" }, true, true), [ordinary]);
+  assert.deepEqual(options("super_admin", null), [ordinary]);
+});
+
 // These consumers were migrated mechanically from merged PR #221, be531dea.
 // Hashing the reversed presentation extraction protects all option/API/permission
 // logic, rather than accepting altered business logic as a visual change.
 const consumers = {
-  "src/components/access/OrganizationPermissionManager.tsx": {
+  [managerPath]: {
+    restore: restoreStrategySelector,
     "sha256": "498d20d17f6d62471665697ea09c7a789d2788829ecac0256d4847e39518dc51",
     "controls": 1
   },
