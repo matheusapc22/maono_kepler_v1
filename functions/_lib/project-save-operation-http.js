@@ -3,7 +3,7 @@ import {createSaveTrace} from "./save-observability.js";
 import {getOrCreateCorrelationId} from "./maono-error.js";
 import { requireSession } from "./auth.js";
 import { can } from "./permissions.js";
-import { getAuthorizedProject, getActiveOrganizationId, publicProject } from "./projects.js";
+import { getAuthorizedProject, getActiveOrganizationId, publicProject } from "./visible-projects.js";
 import { getProjectLifecycleRow, publicProjectLifecycle } from "./project-lifecycle.js";
 import { assertProjectPersistenceRoute } from "./project-map-route-policy.js";
 import { authorizeProjectCreation, hasProjectCreationContext } from "./project-creation-reservation.js";

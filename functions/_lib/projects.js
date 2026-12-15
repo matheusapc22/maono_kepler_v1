@@ -1,5 +1,3 @@
-import { trashCheckUnavailable, trashGuardEnabled } from "./project-trash-write-guard.js";
-import { visibleProjectSql, visibilityDb, versionColumn, visibleRow } from "./project-trash-visibility.js";
 import {
   serializePublicProjectMetadata,
 } from "./project-service.js";
@@ -69,7 +67,7 @@ export async function listProjectsForUser(env, user) {
   }
 
   if (user.role === "super_admin") {
-    const { results } = await visibilityDb(env).prepare(
+    const { results } = await env.DB.prepare(
       `SELECT
         ${INTERNAL_PROJECT_COLUMNS},
         ${await previewProjectSelect(env)},
@@ -79,7 +77,7 @@ export async function listProjectsForUser(env, user) {
         ON organizations.id = projects.organization_id
        AND organizations.active = 1
       ${ACTOR_JOINS}
-      WHERE ${PROJECT_PUBLICATION_SQL}${visibleProjectSql(env)}
+      WHERE ${PROJECT_PUBLICATION_SQL}
         AND projects.organization_id = ?
       ORDER BY projects.updated_at DESC, projects.name ASC`,
     )
@@ -89,7 +87,7 @@ export async function listProjectsForUser(env, user) {
     return results || [];
   }
 
-  const { results } = await visibilityDb(env).prepare(
+  const { results } = await env.DB.prepare(
     `SELECT
       ${INTERNAL_PROJECT_COLUMNS},
         ${await previewProjectSelect(env)},
@@ -104,7 +102,7 @@ export async function listProjectsForUser(env, user) {
      AND organization_users.user_id = user_projects.user_id
     ${ACTOR_JOINS}
     WHERE user_projects.user_id = ?
-      AND ${PROJECT_PUBLICATION_SQL}${visibleProjectSql(env)}
+      AND ${PROJECT_PUBLICATION_SQL}
       AND projects.organization_id = ?
     ORDER BY projects.updated_at DESC, projects.name ASC`,
   )
@@ -114,16 +112,7 @@ export async function listProjectsForUser(env, user) {
   return results || [];
 }
 
-export async function getAuthorizedProject(env, user, slug, { durableWrite = false } = {}) {
-  try {
-    return await lookupAuthorizedProject(env, user, slug, durableWrite);
-  } catch (error) {
-    if (!trashGuardEnabled(env) || error.status) throw error;
-    throw trashCheckUnavailable();
-  }
-}
-
-async function lookupAuthorizedProject(env, user, slug, durableWrite) {
+export async function getAuthorizedProject(env, user, slug) {
   const activeOrganizationId = getActiveOrganizationId(user);
 
   if (!activeOrganizationId) {
@@ -131,9 +120,9 @@ async function lookupAuthorizedProject(env, user, slug, durableWrite) {
   }
 
   if (user.role === "super_admin") {
-    const project = await visibilityDb(env).prepare(
+    const project = await env.DB.prepare(
       `SELECT
-        ${INTERNAL_PROJECT_COLUMNS}, ${versionColumn(env)}
+        ${INTERNAL_PROJECT_COLUMNS},
         ${await previewProjectSelect(env)},
         'owner' AS access_level
       FROM projects
@@ -149,12 +138,12 @@ async function lookupAuthorizedProject(env, user, slug, durableWrite) {
       .bind(slug, activeOrganizationId)
       .first();
 
-    return visibleRow(project, durableWrite);
+    return project || null;
   }
 
-  const project = await visibilityDb(env).prepare(
+  const project = await env.DB.prepare(
     `SELECT
-      ${INTERNAL_PROJECT_COLUMNS}, ${versionColumn(env)}
+      ${INTERNAL_PROJECT_COLUMNS},
         ${await previewProjectSelect(env)},
       user_projects.access_level
     FROM user_projects
@@ -175,7 +164,7 @@ async function lookupAuthorizedProject(env, user, slug, durableWrite) {
     .bind(user.id, slug, activeOrganizationId)
     .first();
 
-  return visibleRow(project, durableWrite);
+  return project || null;
 }
 
 export function getActiveOrganizationId(user) {

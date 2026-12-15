@@ -10,7 +10,7 @@ import { primarySaveEnvironment } from './project-save-protocol.js';
 import { bindApplyArtifact, readApplyArtifact } from './project-change-request-apply-artifact.js';
 import { requireSession } from "./auth.js";
 import { can, recordAuditLog } from "./permissions.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import {
   PROJECT_MAP_ROUTE_MODES,
   resolveEffectiveProjectMapRoute,

@@ -1,6 +1,6 @@
 import { requireSession } from "./auth.js";
 import { can } from "./permissions.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import { projectUnavailable } from "./project-trash-visibility.js";
 import { trashGuardEnabled } from "./project-trash-write-guard.js";
 

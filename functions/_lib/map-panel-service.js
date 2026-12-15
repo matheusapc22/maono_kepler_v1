@@ -5,7 +5,7 @@ import {
   getActiveOrganizationId,
   getAuthorizedProject,
   publicProject,
-} from "./projects.js";
+} from "./visible-projects.js";
 import {
   assertCanOpenNewMapEditor,
   isFeatureFlagEnabled,

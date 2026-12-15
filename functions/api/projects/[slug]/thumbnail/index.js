@@ -1,6 +1,6 @@
 import { errorResponse,jsonResponse,methodNotAllowed } from "../../../../_lib/http.js";
 import { requireSession } from "../../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../../_lib/visible-projects.js";
 import { requireProjectPermission } from "../../../../_lib/permissions.js";
 import { downloadDropboxBinaryFile,getPreviewFileNameFromConfigFile,getRevisionedPreviewFileNameFromConfigFile } from "../../../../_lib/dropbox.js";
 import { getProjectPreviewState,normalizePreviewRevision,normalizePreviewStatus,publicProjectPreview } from "../../../../_lib/project-preview.js";

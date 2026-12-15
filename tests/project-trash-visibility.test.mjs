@@ -18,7 +18,7 @@ import { onRequest as access } from '../functions/api/admin/access/index.js';
 import { onRequest as routes } from '../functions/api/organizations/[id]/users/[userId]/map-access.js';
 import { onRequest as download } from '../functions/api/organizations/[id]/files/[fileId]/download.js';
 import { getRevisionedPreviewFileNameFromConfigFile } from '../functions/_lib/dropbox.js';
-import { listProjectsForUser } from '../functions/_lib/projects.js';
+import { listProjectsForUser } from '../functions/_lib/visible-projects.js';
 import {
   listOrganizationFilesPage,
   parseOrganizationFileListQuery,
@@ -432,4 +432,55 @@ test('RF03B • a guarded map above 8 MiB transfers complete JSON and preserves 
   assert.equal(result.config.unicode, map.unicode);
   assert.equal(result.config.padding.length, map.padding.length);
   assert.equal(result.sizeBytes, new TextEncoder().encode(JSON.stringify(map)).length);
+});
+
+test('RF03B • gestão autoriza antes de listar e filtra antes do limite, inclusive com barras repetidas', async (t) => {
+  const { onRequest } = await import('../functions/api/admin/organization-management/_middleware.js');
+  const { onRequest: legacy } = await import('../functions/api/admin/organization-management/[[path]].js');
+  const { f, id, transition } = await local(t);
+  f.env.ORGANIZATION_MANAGEMENT_V1 = 'true';
+  const insert = f.db.prepare(`INSERT INTO organization_files
+    (organization_id, project_id, is_project, file_name, name, dropbox_path) VALUES(1,?,?,?,?,?)`);
+  for (let i = 0; i < 21; i++) {
+    const name = 'doc-' + i;
+    insert.run(i ? null : id, i ? 0 : 1, name, name, '/offline/a/' + name);
+  }
+  let delegated = 0;
+  const read = (user = 3, path = '/organizations/1/documents') => {
+    const context = { env: f.env, request: request(f, '/api/admin/organization-management' + path, { userId: user }) };
+    return onRequest({ ...context, next() { delegated++; return legacy(context); } });
+  };
+  const before = await read();
+  assert.equal(before.status, 200);
+  assert.equal((await before.json()).hasMore, true);
+  transition(1);
+  assert.equal((await read(1)).status, 403);
+  assert.equal((await read(3, '/organizations/1/documents?page=0')).status, 400);
+  const response = await read(3, '/organizations//1/documents/');
+  assert.match(response.headers.get('Cache-Control'), /no-store/);
+  const data = await response.json();
+  assert.equal(data.files.length, 20);
+  assert.equal(data.hasMore, false);
+  assert.ok(!data.files.some((file) => file.name === 'doc-0'));
+  assert.deepEqual((await (await read(3, '/organizations/1/documents?page=2')).json()).files, []);
+  transition(2);
+  assert.equal((await (await read()).json()).hasMore, true);
+  f.env.PROJECT_TRASH_WRITE_GUARD_V1 = 'invalid';
+  assert.equal((await read()).status, 503);
+  assert.equal(delegated, 0);
+  f.env.PROJECT_TRASH_WRITE_GUARD_V1 = 'false';
+  assert.equal((await read()).status, 200);
+  f.env.PROJECT_TRASH_WRITE_GUARD_V1 = 'true';
+  await read(3, '/organizations/1/people');
+  assert.equal(delegated, 2);
+});
+
+test('RF03B • consumidores HTTP usam as consultas protegidas fora do conjunto congelado V4', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const root = new URL('../functions/', import.meta.url);
+  for (const path of await readdir(root, { recursive: true })) {
+    if (!path.endsWith('.js') || /visible-project(s|-metadata)\.js$/.test(path)) continue;
+    const body = await readFile(new URL(path, root), 'utf8');
+    assert.doesNotMatch(body, /import\s*\{[^}]*(getAuthorizedProject|listProjectsForUser|updateProjectMetadata|getProjectMetadataBySlug)[^}]*\}\s*from\s*['"][^'"]*\/(projects|project-service)\.js['"]/, path);
+  }
 });

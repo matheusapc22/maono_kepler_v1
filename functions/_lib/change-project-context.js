@@ -1,5 +1,5 @@
 import { getDb } from "./organizations.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import { cc08Enabled } from "./project-change-request-lifecycle.js";
 // A request-local copy only. A global Ticket grant never becomes project membership.
 export async function resolveChangeProjectContext(env, user, slug, options) {

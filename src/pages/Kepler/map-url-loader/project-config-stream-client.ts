@@ -404,6 +404,7 @@ async function readCompleteJsonBody(
 }
 
 async function readDirectDescriptor(response: Response): Promise<DirectDescriptor> {
+  const responseContext = { correlationId: response.headers.get("X-Correlation-Id") };
   // Only the explicit guarded transport can carry the bytes in this response.
   // Continue rejecting legacy proxies and malformed descriptors.
   if (response.headers.get("X-Maono-Config-Transport") === "guarded-stream") {
@@ -418,7 +419,7 @@ async function readDirectDescriptor(response: Response): Promise<DirectDescripto
         sizeBytes,
         schemaName: response.headers.get("X-Maono-Config-Schema") || null,
         schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version"),
-        correlationId: response.headers.get("X-Correlation-Id"),
+        ...responseContext,
       };
     }
   }
@@ -434,7 +435,7 @@ async function readDirectDescriptor(response: Response): Promise<DirectDescripto
         code: "MAP_CONFIG_DIRECT_DELIVERY_UNAVAILABLE",
         retryable: false,
         status: response.status,
-        correlationId: response.headers.get("X-Correlation-Id"),
+        ...responseContext,
         failureClass: "headers",
         revision: headerInteger(response.headers, "X-Maono-Config-Revision"),
       },

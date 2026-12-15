@@ -17,7 +17,7 @@ import {
   validateProjectDescription,
   validateProjectName,
 } from "./project-service.js";
-import { getActiveOrganizationId, getAuthorizedProject } from "./projects.js";
+import { getActiveOrganizationId, getAuthorizedProject } from "./visible-projects.js";
 import { recordAuditLog, requirePermission } from "./permissions.js";
 
 export const PROJECT_CREATE_CONTEXT_HEADER = "X-Maono-Creation-Key";

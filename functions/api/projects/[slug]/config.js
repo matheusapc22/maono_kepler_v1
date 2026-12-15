@@ -1,7 +1,7 @@
 import { verifyProjectDelivery } from "../../../_lib/project-delivery.js";
 import { errorResponseFromError, jsonResponse, methodNotAllowed } from "../../../_lib/http.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject, publicProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject, publicProject } from "../../../_lib/visible-projects.js";
 import { can, recordAuditLog } from "../../../_lib/permissions.js";
 import { getProjectLifecycleRow, publicProjectLifecycle } from "../../../_lib/project-lifecycle.js";
 import { publicProjectPreview } from "../../../_lib/project-preview.js";

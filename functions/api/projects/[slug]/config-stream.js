@@ -11,7 +11,7 @@ import {
   normalizeMaonoError,
 } from "../../../_lib/maono-error.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../_lib/visible-projects.js";
 import { can, recordAuditLog } from "../../../_lib/permissions.js";
 import { getDropboxClient } from "../../../_lib/dropbox-client.js";
 import {

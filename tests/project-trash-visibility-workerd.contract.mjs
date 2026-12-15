@@ -4,7 +4,7 @@ import test from 'node:test';
 import { localTrashD1 } from './helpers/project-trash-d1.mjs';
 import { schemaMigration } from './helpers/schema-migration.mjs';
 import { values, insertEvent } from './helpers/project-trash-contract.mjs';
-import { listProjectsForUser } from '../functions/_lib/projects.js';
+import { listProjectsForUser } from '../functions/_lib/visible-projects.js';
 import { visibleProjectSql } from '../functions/_lib/project-trash-visibility.js';
 import { visibleDropboxEntries } from '../functions/_lib/project-file-protection.js';
 import {
