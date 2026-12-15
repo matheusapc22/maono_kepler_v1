@@ -12,9 +12,9 @@ export async function manifestForProjectBytes(bytes, config) {
   };
 }
 
-export async function savePreparedDomainOperation(env,{project,actor,operationId,kind,expectedConfigRevision,manifest,domain=null,body,mapConfigRepository=null}) {
+export async function savePreparedDomainOperation(env,{project,actor,operationId,kind,expectedConfigRevision,trashVersion,manifest,domain=null,body,mapConfigRepository=null}) {
   let operation=await registerProjectSaveOperation(env,{
-    organizationId:project.organization_id,project,actor,operationId,kind,expectedConfigRevision,manifest,domain,
+    organizationId:project.organization_id,project,actor,operationId,kind,expectedConfigRevision,trashVersion,manifest,domain,
   });
   if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return operation;
   if (["AWAITING_UPLOAD","RECEIVING"].includes(operation.state)) {

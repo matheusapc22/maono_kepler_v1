@@ -56,7 +56,7 @@ export function seedConfig(layerCount = 0, groups = false): SavedConfig {
   return saved;
 }
 
-export async function installPanelFixture(page: Page, options: { layerCount?: number; groups?: boolean; create?: boolean; viewer?: boolean; seed?: SavedConfig } = {}) {
+export async function installPanelFixture(page: Page, options: { trashVersion?: number; layerCount?: number; groups?: boolean; create?: boolean; viewer?: boolean; seed?: SavedConfig } = {}) {
   let saved = options.seed ? structuredClone(options.seed) : seedConfig(options.layerCount, options.groups);
   let revision = 1;
   let saveStatus = 200;
@@ -149,7 +149,7 @@ export async function installPanelFixture(page: Page, options: { layerCount?: nu
     if (url.pathname === `${projectPath}/map-navigation` || url.pathname === '/api/maps/new/context') {
       const mode = options.create ? 'create' : options.viewer ? 'viewer' : 'editor';
       return route.fulfill({ json: { ok: true,
-        policyVersion: 1, requestedMode: mode, mode, assignedMode: options.create ? null : mode, defaultPanel: mode, allowed: true, version: revision,
+        policyVersion: 1, requestedMode: mode, mode, assignedMode: options.create ? null : mode, defaultPanel: mode, allowed: true, version: revision, trashVersion: options.trashVersion,
         project: options.create ? null : { id: 1, slug: PROJECT_SLUG, name: PROJECT_NAME, configRevision: revision, accessLevel: 'owner' },
         organization, availablePanels: { viewer: true, editor: !options.viewer, create: !options.viewer },
         capabilities: {

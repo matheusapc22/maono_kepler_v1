@@ -1,3 +1,4 @@
+import { insertEvent, values } from "./helpers/project-trash-contract.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildProjectChangeProposal } from "../functions/_lib/project-change-request-operations.js";
@@ -180,4 +181,44 @@ test("worker conflict exits applying after a competing save without emitting an 
   assert.equal(operation.state,"CONFLICT");assert.equal(change(f).status,"conflict");assert.equal(change(f).applied_revision,null);
   assert.equal(f.db.prepare("SELECT count(*) n FROM project_change_request_events WHERE to_status='applied'").get().n,0);
   assert.equal(f.project().config_revision,185);assert.equal(f.ledger(1,186),undefined);
+});
+
+async function reviewedBeforeTrash(t, hooks = {}) {
+  const f = persistenceFixture(t, hooks);
+  f.env.PROJECT_TRASH_WRITE_GUARD_V1 = "true";
+  await seed(f);
+  f.db.exec("UPDATE users SET role='super_admin' WHERE id=2");
+  const approved = await approve(f);
+  const archive = (version) => f.db.prepare(insertEvent).run(...values(version,{actor:2,project:1}));
+  assert.equal(approved.data.review.project.trashVersion,0);
+  return {f,archive};
+}
+
+test("RF03A • approved proposal requires fresh review context after restore", async t=>{
+  const {f,archive}=await reviewedBeforeTrash(t);
+  archive(1);
+  assert.equal((await apply(f)).status,409);
+  archive(2);
+  const old=await apply(f,{headers:{"X-Maono-Trash-Version":"0"}});
+  assert.equal(old.status,409);
+  assert.equal(old.data.error.code,"PROJECT_TRASH_VERSION_CONFLICT");
+  assert.equal(change(f).status,"approved");
+  assert.equal(f.project().config_revision,184);
+  const current=await apply(f,{headers:{"X-Maono-Trash-Version":"2"}});
+  assert.equal(current.status,200,JSON.stringify(current.data));
+  assert.equal(current.data.appliedRevision,185);
+  assert.equal(change(f).status,"applied");
+});
+
+test("RF03A • an archive at admission must not leave a proposal applying without a job", async t=>{
+  const hooks={};
+  const {f,archive}=await reviewedBeforeTrash(t,hooks);
+  hooks.beforeSql=({sql})=>{ if(sql.startsWith('INSERT INTO project_save_operations')) {archive(1);archive(2);} };
+  const result=await apply(f);
+  assert.equal(result.status,409,JSON.stringify(result.data));
+  assert.equal(result.data.error.code,"PROJECT_TRASH_VERSION_CONFLICT");
+  assert.equal(change(f).status,"conflict");
+  assert.equal(f.project().config_revision,184);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM project_change_request_events WHERE to_status='conflict'").get().n,1);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM project_save_operations").get().n,0);
 });

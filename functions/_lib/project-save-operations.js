@@ -1,3 +1,4 @@
+import { assertWriteVersion, operationTrashVersion, trashConflict, writeFence } from './project-trash-write-guard.js';
 import { normalizeRole } from './auth.js';
 import { isLocalStorageMode } from './local-storage.js';
 import { can } from './permissions.js';
@@ -97,6 +98,7 @@ async function authorization(db, env, operation) {
       .bind(actor.id, operation.project_id, operation.organization_id).first();
     if (!project) throw failure('PROJECT_NOT_FOUND', 404);
   }
+  const fence = await assertWriteVersion(db, env, operation.project_id, operationTrashVersion(operation));
   const context = { project, projectId: project?.id, organizationId: operation.organization_id };
   const permission = operation.kind === 'create' ? 'project.create' : 'project.save';
   // can() preserves optional-table compatibility for old readers. Here denial
@@ -126,7 +128,7 @@ async function authorization(db, env, operation) {
     AND permission IN ('project.save','project.map.edit','project.create') AND expires_at IS NOT NULL`)
     .bind(actor.id).all();
   const expirations = (grants.results || []).map(row => Date.parse(row.expires_at)).filter(value => Number.isFinite(value) && value > Date.now());
-  return { generation: Number(generation.version), actor, project, validUntil: expirations.length ? Math.min(...expirations) : Number.MAX_SAFE_INTEGER };
+  return { fence, generation: Number(generation.version), actor, project, validUntil: expirations.length ? Math.min(...expirations) : Number.MAX_SAFE_INTEGER };
 }
 
 export async function registerProjectSaveOperation(env, options) {
@@ -153,16 +155,24 @@ export async function registerProjectSaveOperation(env, options) {
   const immutableDomain = { ...domain };
   delete immutableDomain.reservationId;
   delete immutableDomain.quotaReservationId;
+  // Older fingerprints used no field at version zero. Keep those registrations replayable.
+  delete immutableDomain.trashVersion;
+  const origin = options.trashVersion;
+  // Validate before the recursive canonicalization of untrusted input.
+  writeFence(env, projectId, origin);
+  if (origin !== undefined && origin !== 0) immutableDomain.trashVersion = origin;
   const digest = await fingerprint({ organizationId, actorId, operationId, target, kind, expected, manifest, domain: immutableDomain });
   const scope = { organizationId, actorUserId: actorId, operationId };
   const existing = await scopedSelect(db, scope).first();
   if (existing) {
     if (existing.manifest_fingerprint !== digest || (projectId != null && existing.project_id != null && Number(existing.project_id) !== Number(projectId))) throw failure('OPERATION_PAYLOAD_MISMATCH');
+    await assertWriteVersion(db, env, existing.project_id, operationTrashVersion(existing));
     return existing;
   }
   if (String(env?.PROJECT_DURABLE_SAVE_V1).toLowerCase() !== 'true') throw failure('PROJECT_DURABLE_SAVE_PAUSED', 503);
-  const candidate = { actor_user_id: actorId, organization_id: organizationId, project_id: projectId, kind, domain: immutableDomain };
+  const candidate = { actor_user_id: actorId, organization_id: organizationId, project_id: projectId, kind, domain: immutableDomain, trashVersion: origin };
   const auth = await authorization(db, env, candidate);
+  if (auth.fence.version !== undefined) immutableDomain.trashVersion = auth.fence.version;
   const id = crypto.randomUUID();
   try {
     const inserted = await db.prepare(`INSERT INTO project_save_operations (
@@ -171,18 +181,22 @@ export async function registerProjectSaveOperation(env, options) {
       schema_version, content_type, config_version, dataset_count, domain_json, reservation_id, quota_reservation_id)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
       WHERE EXISTS (SELECT 1 FROM project_save_authorization_generation WHERE id = 1 AND version = ?)
-        AND ${NOW_SQL} < ? RETURNING *`).bind(id, organizationId, actorId, operationId, projectId, target, kind, expected,
+        AND ${NOW_SQL} < ?${auth.fence.sql} RETURNING *`).bind(id, organizationId, actorId, operationId, projectId, target, kind, expected,
       digest, manifest.checksumAlgorithm, manifest.checksum, manifest.sizeBytes, manifest.serializationVersion,
       manifest.schemaName, manifest.schemaVersion, manifest.contentType, manifest.configVersion, manifest.datasetCount,
       JSON.stringify(stable(immutableDomain)), domain.reservationId ?? null, domain.quotaReservationId ?? null,
-      auth.generation, auth.validUntil).first();
+      auth.generation, auth.validUntil, ...auth.fence.args).first();
     if (!inserted) throw failure('PROJECT_SAVE_AUTHORIZATION_CHANGED');
     return inserted;
   } catch (error) {
     const raced = await scopedSelect(db, scope).first();
     if (raced) {
       if (raced.manifest_fingerprint !== digest) throw failure('OPERATION_PAYLOAD_MISMATCH');
+      await assertWriteVersion(db, env, raced.project_id, operationTrashVersion(raced));
       return raced;
+    }
+    if (error.code === 'PROJECT_SAVE_AUTHORIZATION_CHANGED') {
+      await assertWriteVersion(db, env, projectId, origin);
     }
     throw error;
   }
@@ -230,7 +244,12 @@ export async function acquireProjectSaveUpload(env, { operation, owner = crypto.
   let current = await reload(db, operation);
   if (!current) throw failure('PROJECT_SAVE_OPERATION_NOT_FOUND', 404);
   if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
-  await authorization(db, env, current);
+  let auth;
+  try { auth = await authorization(db, env, current); }
+  catch (error) {
+    if (error.code === trashConflict) await finalizeWithoutPublication(db, current, 'CONFLICT', trashConflict);
+    throw error;
+  }
   if (current.state === 'RECEIVING' && Number(current.lease_until) <= Date.now()) {
     current = await recoverProjectSaveUpload(env, { operation: current, recoverPayload });
     if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
@@ -239,9 +258,12 @@ export async function acquireProjectSaveUpload(env, { operation, owner = crypto.
   const claimed = await db.prepare(`UPDATE project_save_operations SET state = 'RECEIVING', stage = 'UPLOAD',
     upload_epoch = upload_epoch + 1, lease_epoch = lease_epoch + 1, upload_attempts = upload_attempts + 1,
     lease_owner = ?, lease_until = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP, error_code = NULL
-    WHERE id = ? AND project_id IS NOT NULL AND state = 'AWAITING_UPLOAD' RETURNING *`)
-    .bind(owner, Date.now() + UPLOAD_LEASE_MS, current.id).first();
-  if (!claimed) throw failure('PROJECT_SAVE_UPLOAD_BUSY');
+    WHERE id = ? AND project_id IS NOT NULL AND state = 'AWAITING_UPLOAD'${auth.fence.sql} RETURNING *`)
+    .bind(owner, Date.now() + UPLOAD_LEASE_MS, current.id, ...auth.fence.args).first();
+  if (!claimed) {
+    await assertWriteVersion(db, env, current.project_id, operationTrashVersion(current));
+    throw failure('PROJECT_SAVE_UPLOAD_BUSY');
+  }
   return claimed;
 }
 function verifiedArtifact(env, operation, artifact) {
@@ -297,6 +319,7 @@ function permanent(error) {
 export async function failProjectSaveUpload(env, { operation, uploadEpoch = operation.upload_epoch, error }) {
   const db = database(env);
   if (Number(uploadEpoch) !== Number(operation.upload_epoch)) throw failure('PROJECT_SAVE_UPLOAD_FENCED');
+  if (error.code === trashConflict) return finalizeWithoutPublication(db, operation, 'CONFLICT', trashConflict, 'RECEIVING');
   if (permanent(error)) return finalizeWithoutPublication(db, operation, 'FAILED_FINAL', safeCode(error), 'RECEIVING');
   // A failed response does not mean Dropbox failed. Keep the object/epoch and let
   // a new fenced owner inspect it before allowing a different upload attempt.
@@ -326,6 +349,7 @@ export async function recoverProjectSaveUpload(env, { operation, recoverPayload 
       .bind(claimed.id, claimed.lease_epoch, owner).run();
     return reload(db, claimed);
   } catch (error) {
+    if (error.code === trashConflict) return finalizeWithoutPublication(db, claimed, 'CONFLICT', trashConflict);
     if (permanent(error) || claimed.attempts >= MAX_ATTEMPTS) return finalizeWithoutPublication(db, claimed, 'FAILED_FINAL', permanent(error) ? safeCode(error) : 'PROJECT_SAVE_RECOVERY_EXHAUSTED');
     await db.prepare(`UPDATE project_save_operations SET lease_until = ?, error_code = ?, version = version + 1,
       updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'RECEIVING' AND lease_epoch = ? AND lease_owner = ?`)
@@ -375,14 +399,14 @@ async function publish(db, env, operation, auth) {
         AND EXISTS (SELECT 1 FROM project_save_authorization_generation WHERE id = 1 AND version = ?)
         AND ${NOW_SQL} < ?
         AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1)
-        AND EXISTS (SELECT 1 FROM organizations g WHERE g.id = ? AND g.active = 1)`)
+        AND EXISTS (SELECT 1 FROM organizations g WHERE g.id = ? AND g.active = 1)${auth.fence.sql}`)
       .bind(nextRevision, operation.checksum, operation.checksum_algorithm, operation.storage_provider, operation.storage_ref,
         operation.storage_provider_version, operation.storage_provider_hash, operation.schema_name, operation.schema_version,
         operation.size_bytes, operation.content_type, auth.actor.id, auth.actor.name || 'Usuário',
         ...Array(4).fill(operation.kind === 'legacy-promotion' ? 1 : 0), activate ? 1 : 0,
         activate ? 1 : 0, activate ? 1 : 0, operation.id, project.id, operation.organization_id, operation.expected_config_revision,
         project.lifecycle_state, project.lifecycle_version, project.active, project.dropbox_root_path, project.default_config_file, project.organization_file_id, operation.id, operation.lease_epoch, operation.lease_owner,
-        operation.storage_ref, auth.generation, auth.validUntil, auth.actor.id, operation.organization_id),
+        operation.storage_ref, auth.generation, auth.validUntil, auth.actor.id, operation.organization_id, ...auth.fence.args),
     guard(db),
     db.prepare(`INSERT INTO project_config_revisions (project_id, revision, status, checksum_algorithm, checksum,
       storage_provider, storage_ref, storage_provider_version, storage_provider_hash, schema_name, schema_version, size_bytes,
@@ -486,7 +510,7 @@ async function retryOrFinish(db, env, operation, error) {
     }
   } catch (authError) { finalError = authError; }
   const code = safeCode(finalError);
-  if (['PROJECT_CONFIG_REVISION_CONFLICT','PROJECT_CONFIG_LIFECYCLE_BLOCKED','CHANGE_REQUEST_LIFECYCLE_CONFLICT','PROJECT_SAVE_STORAGE_CONTEXT_CHANGED'].includes(code)) {
+  if ([trashConflict,'PROJECT_CONFIG_REVISION_CONFLICT','PROJECT_CONFIG_LIFECYCLE_BLOCKED','CHANGE_REQUEST_LIFECYCLE_CONFLICT','PROJECT_SAVE_STORAGE_CONTEXT_CHANGED'].includes(code)) {
     return finalizeWithoutPublication(db, operation, 'CONFLICT', code);
   }
   if (permanent(finalError)) return finalizeWithoutPublication(db, operation, 'FAILED_FINAL', code);

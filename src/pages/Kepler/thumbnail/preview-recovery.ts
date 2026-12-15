@@ -112,6 +112,7 @@ export async function bindCapturedPreview(snapshot: DurableSaveSnapshot, data: a
     staged.editorSessionId !== snapshot.editorSessionId || staged.editGeneration !== snapshot.editGeneration ||
     (snapshot.scope.projectId && String(receipt.projectId) !== snapshot.scope.projectId) || !revision) throw new Error("PREVIEW_SAVE_RECEIPT_UNVERIFIED");
   const manifest: PreviewManifest = { operationId: `pv2:${staged.saveOperationId}:${staged.imageChecksum.slice(0, 24)}`, saveOperationId: staged.saveOperationId,
+    ...(snapshot.manifest.trashVersion !== undefined ? { trashVersion: snapshot.manifest.trashVersion } : {}),
     organizationId: staged.organizationId, projectId: String(receipt.projectId), revision, configChecksum: receipt.checksum,
     editorSessionId: staged.editorSessionId, editGeneration: staged.editGeneration, rendererVersion: staged.rendererVersion,
     imageChecksum: staged.imageChecksum, sizeBytes: staged.blob.size, captureMethod: staged.captureMethod };

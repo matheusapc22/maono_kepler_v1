@@ -74,6 +74,7 @@ export type ProjectChangeReview = {
     slug: string;
     name: string;
     currentRevision: number;
+    trashVersion?: number;
   };
   base: {
     revision: number;

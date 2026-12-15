@@ -1,3 +1,4 @@
+import { assertOperationVersion } from './project-trash-write-guard.js';
 import { logPreviewServerMetric } from './project-preview-metrics.js';
 import { downloadDropboxBinaryFile, getDropboxMetadata, uploadDropboxBinaryFile, joinDropboxPath } from './dropbox.js';
 import { isLocalStorageMode } from './local-storage.js';
@@ -36,9 +37,11 @@ export async function uploadPreviewPayload(env, { operation, project, body }) {
   const bytes = await readBoundedPreview(body, { expectedBytes:operation.size_bytes });
   const checked = await validatePreviewPng(bytes);
   if (checked.imageChecksum !== operation.image_checksum) throw previewError('THUMBNAIL_CHECKSUM_MISMATCH');
+  await assertOperationVersion(env, operation);
   const existing = await verifyStoredPreview(env, { operation, project, missingAllowed:true });
   if (existing) return existing;
   const startedAt = Date.now();
+  await assertOperationVersion(env, operation);
   try { await uploadDropboxBinaryFile(env, operation.storage_root, previewArtifactFileName(operation), bytes, 'image/png', { writeMode:'create' });
     logPreviewServerMetric('storage-upload', { durationMs:Date.now()-startedAt, bytes:bytes.length }); }
 
