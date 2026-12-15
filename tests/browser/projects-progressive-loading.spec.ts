@@ -342,3 +342,79 @@ test('Projects initial access error immediately cancels title and content holds'
   await expect(cards(page)).toHaveCount(0);
   await expect(page.locator('.mm-project-pages__footer')).toContainText('Contagem de projetos indisponível.');
 });
+
+test('RF03B • duas abas descartam a lista antiga e reconsultam ao retornar e reconectar', async ({ page, context }) => {
+  const other = await context.newPage();
+  const first = await setup(page, { count: 1, sessionCount: 1 });
+  await expect(cards(page)).toHaveCount(1);
+  await setup(other, { count: 1 });
+  await expect(cards(other)).toHaveCount(1);
+  let state: 'archived' | 'offline' | 'restored' = 'archived';
+  let reads = 0;
+  for (const tab of [page, other]) {
+    await tab.route('**/api/projects', route => {
+      reads++;
+      if (state === 'offline') return route.abort('internetdisconnected');
+      if (state === 'restored') return route.fallback();
+      return route.fulfill({ json: { ok: true, projects: [] } });
+    });
+  }
+  const resume = (tab: Page) => tab.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  await resume(page);
+  await expect.poll(() => reads).toBeGreaterThanOrEqual(1);
+  await expect(cards(page)).toHaveCount(0);
+  state = 'offline';
+  const prior = reads;
+  await resume(other);
+  await expect.poll(() => reads).toBeGreaterThan(prior);
+  await expect(cards(other)).toHaveCount(0);
+  state = 'restored';
+  await other.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(cards(other)).toHaveCount(1);
+  await expect(cards(page)).toHaveCount(0);
+  await resume(page);
+  await expect.poll(() => first.attempts.get('/api/projects')).toBeGreaterThan(1);
+  await expect(cards(page)).toHaveCount(1);
+  expect(errors.get(other)).toEqual([]);
+  expect(writes.get(other)).toEqual([]);
+  await other.close();
+});
+
+test('RF03B • pausa o formulário ao revalidar, preserva o rascunho autorizado e fecha após revogação', async ({ page }) => {
+  await setup(page, { count: 1 });
+  await page.route('**/api/projects/mapa-1/metadata', route => route.fulfill({
+    json: { ok: true, project: { id: 1, name: 'Projeto pronto 1', slug: 'mapa-1', organizationId: 1, metadataVersion: 1 } },
+  }));
+  await page.getByRole('button', { name: /Mais ações do projeto Projeto pronto 1/i }).click();
+  await page.getByText('Editar informações', { exact: true }).click();
+  const input = page.locator('.mm-project-metadata-panel input[name=name]');
+  await input.fill('Edição em andamento');
+  const delayed = deferred();
+  await page.route('**/api/projects', async route => { await delayed.promise; await route.fallback(); });
+  const restore = () => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await restore();
+  await expect(input).toBeHidden();
+  delayed.release();
+  await expect(input).toHaveValue('Edição em andamento');
+  await page.route('**/api/projects', route => route.fulfill({ json: { ok: true, projects: [] } }));
+  await restore();
+  await expect(input).toBeHidden();
+  await expect(cards(page)).toHaveCount(0);
+});
+
+test('RF03B • 404 ao desfavoritar descarta a cópia antiga sem reinseri-la', async ({ page }) => {
+  await setup(page, { count: 1, favorite: true });
+  const removed = page.getByRole('button', { name: 'Remover projeto dos favoritos' });
+  await expect(removed).toBeVisible();
+  let reads = 0;
+  await page.route('**/api/projects', route => {
+    reads++;
+    return route.fulfill({ json: { ok: true, projects: [] } });
+  });
+  await page.route('**/api/projects/mapa-1/favorite', route => route.fulfill({ status: 404, json: { ok: false, error: { code: 'PROJECT_NOT_FOUND' } } }));
+  await removed.click();
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await expect(cards(page)).toHaveCount(0);
+});

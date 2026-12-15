@@ -1,3 +1,5 @@
+import { visibleFileSql } from "../../../../_lib/project-file-protection.js";
+import { visibleProjectSql } from "../../../../_lib/project-trash-visibility.js";
 import {errorResponseFromError,jsonResponse,methodNotAllowed} from "../../../../_lib/http.js";
 import {requireSession} from "../../../../_lib/auth.js";
 import {requirePermission} from "../../../../_lib/permissions.js";
@@ -31,16 +33,17 @@ export async function onRequest(context) {
       const domain=JSON.parse(existing.domain_json);
       if(Number(domain.importFileId)!==Number(params.id))throw fail("A tentativa pertence a outro arquivo.",409,"OPERATION_PAYLOAD_MISMATCH");
       if(Boolean(domain.copyOrganizationAccess)!==(body?.copyOrganizationAccess!==false))throw fail("A tentativa usa outra política de acesso.",409,"OPERATION_PAYLOAD_MISMATCH");
-      const target=await env.DB.prepare("SELECT name FROM projects WHERE id=? AND organization_id=?").bind(existing.project_id,orgId).first();
-      if(target && body?.name && target.name!==body.name)throw fail("A tentativa usa outro título.",409,"OPERATION_PAYLOAD_MISMATCH");
+      const target=await env.DB.prepare(`SELECT name FROM projects WHERE id=? AND organization_id=?${visibleProjectSql(env)}`).bind(existing.project_id,orgId).first();
+      if(!target)throw fail("Projeto não encontrado.",404,"PROJECT_NOT_FOUND");
+      if(body?.name && target.name!==body.name)throw fail("A tentativa usa outro título.",409,"OPERATION_PAYLOAD_MISMATCH");
       if(existing.payload_stored_at || ["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(existing.state)) {
-        const project=await env.DB.prepare("SELECT * FROM projects WHERE id=? AND organization_id=?").bind(existing.project_id,orgId).first();
+        const project=await env.DB.prepare(`SELECT * FROM projects WHERE id=? AND organization_id=?${visibleProjectSql(env)}`).bind(existing.project_id,orgId).first();
         return jsonResponse({ok:true,pending:existing.state!=="PUBLISHED",operation:publicProjectSaveOperation(existing,project),project:project ? publicProject(project):null},{status:existing.state==="PUBLISHED" ? 200:202});
       }
     }
     const file=await env.DB.prepare(`SELECT f.*,o.dropbox_root_path AS organization_root,o.active AS organization_active
       FROM organization_files f JOIN organizations o ON o.id=f.organization_id
-      WHERE f.id=? AND f.organization_id=?`).bind(Number(params.id),orgId).first();
+      WHERE f.id=? AND f.organization_id=?${visibleFileSql(env, "f")}`).bind(Number(params.id),orgId).first();
     if(!file)throw fail("Arquivo não encontrado.",404,"ORGANIZATION_FILE_NOT_FOUND");
     if(!file.active || !file.organization_active || file.deleted_at)throw fail("Arquivo ou organização inativa.",409,"ORGANIZATION_FILE_INACTIVE");
     if(!/\.json$/i.test(file.file_name))throw fail("Somente mapas JSON podem virar projetos.",400,"ORGANIZATION_FILE_NOT_JSON");
@@ -61,7 +64,7 @@ export async function onRequest(context) {
       domain:{creationKey:operationId,reservationId:creation.project.reservation_id || creation.project.organization_file_id,
         quotaReservationId:creation.quotaReservationId,importFileId:Number(file.id),copyOrganizationAccess:body?.copyOrganizationAccess!==false},
     });
-    const project=await env.DB.prepare("SELECT * FROM projects WHERE id=? AND organization_id=?").bind(reserved.project.id,orgId).first();
+    const project=await env.DB.prepare(`SELECT * FROM projects WHERE id=? AND organization_id=?${visibleProjectSql(env)}`).bind(reserved.project.id,orgId).first();
     return jsonResponse({ok:true,pending:operation.state!=="PUBLISHED",operation:publicProjectSaveOperation(operation,project),project:publicProject(project)}, {status:operation.state==="PUBLISHED"?201:202});
   }catch(error){return errorResponseFromError(error);}
 }

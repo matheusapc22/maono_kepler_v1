@@ -1,3 +1,6 @@
+import { trashGuardEnabled } from "./project-trash-write-guard.js";
+import { visibleFileSql } from "./project-file-protection.js";
+import { visibleProjectSql, visibilityDb } from "./project-trash-visibility.js";
 import {
   appendDropboxUploadSession,
   deleteDropboxPathIfExists,
@@ -11,6 +14,7 @@ import {
   uploadDropboxBinaryFile,
 } from "./dropbox.js";
 import {
+  findRowByIdAndOrganization,
   getDb,
   getTableColumns,
   insertRow,
@@ -228,6 +232,18 @@ export async function readOrganizationFileUpload(request) {
   };
 }
 
+export async function findVisibleOrganizationFile(env, fileId, organizationId) {
+  if (!trashGuardEnabled(env)) {
+    return findRowByIdAndOrganization(env, "organization_files", fileId, organizationId);
+  }
+  return visibilityDb(env).prepare(`
+    SELECT * FROM organization_files
+    WHERE id = ? AND organization_id = ? AND deleted_at IS NULL
+      AND (active = 1 OR active IS NULL)${visibleFileSql(env)}
+    LIMIT 1
+  `).bind(fileId, organizationId).first();
+}
+
 export async function validateProjectForOrganization(env, organizationId, projectId) {
   if (!projectId) return null;
 
@@ -235,7 +251,7 @@ export async function validateProjectForOrganization(env, organizationId, projec
     .prepare(
       `SELECT id, organization_id, name, slug
        FROM projects
-       WHERE id = ? AND organization_id = ?
+       WHERE id = ? AND organization_id = ?${visibleProjectSql(env)}
          AND (active = 1 OR active IS NULL)
        LIMIT 1`,
     )
@@ -276,7 +292,7 @@ export function publicOrganizationFile(row) {
   return {
     id: row.id,
     organizationId: row.organization_id,
-    projectId: row.project_id || null,
+    projectId: row.visible_project_id === undefined ? row.project_id || null : row.visible_project_id,
     projectName: row.project_name || null,
     folderId: row.folder_id ?? null,
     trashedFromFolderId: row.trashed_from_folder_id ?? null,

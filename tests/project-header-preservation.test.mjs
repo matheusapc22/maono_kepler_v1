@@ -91,3 +91,16 @@ test('header inverse leaves unrelated paths unchanged', () => {
     assert.equal(restoreApprovedProjectsHeader(path, source), source);
   }
 });
+
+test('RF03B inverse rejects changes to visibility, account scope and access loss handling', () => {
+  for (const [path, text] of [
+    ['functions/_lib/project-list.js', 'if (!receipt.results?.length) throw projectUnavailable();'],
+    ['src/pages/Projects.tsx', 'setSessionSnapshotExpired(true);'],
+    [section, 'project.id === editingProject.id && canProjectEdit(project)'],
+    ['src/pages/Projects/components/ProjectMetadataPanel.tsx', 'if (!open || suspended || typeof document === "undefined")'],
+  ]) {
+    const source = read(path);
+    assert.ok(source.includes(text));
+    assert.throws(() => restoreApprovedPreviewPipeline(path, source.replace(text, '')), assert.AssertionError);
+  }
+});

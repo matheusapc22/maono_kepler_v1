@@ -1,3 +1,4 @@
+import { assertDropboxFileVisible } from "../../_lib/project-file-protection.js";
 import { errorResponse, methodNotAllowed } from "../../_lib/http.js";
 import { requireSession } from "../../_lib/auth.js";
 import { downloadDropboxTextFile } from "../../_lib/dropbox.js";
@@ -32,7 +33,9 @@ export async function onRequest(context) {
       return errorResponse("Informe o nome do arquivo JSON.", 400, "DROPBOX_FILE_REQUIRED");
     }
 
+    await assertDropboxFileVisible(env, rootPath, fileName);
     const text = await downloadDropboxTextFile(env, rootPath, fileName);
+    await assertDropboxFileVisible(env, rootPath, fileName);
 
     return new Response(text, {
       status: 200,

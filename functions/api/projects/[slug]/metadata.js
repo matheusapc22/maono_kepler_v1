@@ -328,6 +328,7 @@ export async function onRequest(context) {
     const updated = await updateProjectMetadata(env, {
       projectId: project.id,
       organizationId,
+      trashVersion: project.trash_version,
       patch: body,
       actor: {
         id: user.id,

@@ -119,15 +119,17 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
     }
 
     if (
-      editingProject &&
+      editingProject && !loading &&
       !visibleProjects.some(
-        (project) => project.slug === editingProject.slug,
+        (project) => project.slug === editingProject.slug && project.id === editingProject.id && canProjectEdit(project),
       )
     ) {
       setEditingProject(null);
     }
   }, [
     actionsOpenSlug,
+    canProjectEdit,
+    loading,
     editingProject,
     visibleProjects,
     openingSlug,
@@ -269,6 +271,10 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
       <ProjectMetadataPanel
         project={editingProject}
         open={Boolean(editingProject)}
+        suspended={Boolean(editingProject && !visibleProjects.some(item =>
+          item.id === editingProject.id && item.slug === editingProject.slug && canProjectEdit(item)
+        ))}
+        onAccessLost={onRetry}
         onClose={() => setEditingProject(null)}
         onUpdated={(updatedProject) => {
           setEditingProject(updatedProject);

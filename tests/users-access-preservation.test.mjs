@@ -44,6 +44,19 @@ test('redesigned overview preserves independently pinned helpers, gates, filters
 for (const [path, expected] of Object.entries(usersAccessBaseline.unchangedFiles)) {
   test(`domain source preserves 158e2b3 outside the reviewed password fix: ${path}`, () => {
     let value=restorePasswordManagement(path, restoreOrganizationManagementDomain(path, restoreLintModuleExtraction(path, restoreOperationAuditReceipts(path, read(path)))));
+    if (path === "functions/api/organizations/[id]/users/[userId]/map-access.js") {
+      // RF-03B adds only these two scoped predicates. Verify exact positions,
+      // then compare the remaining source against the original digest.
+      const addedImport = 'import { visibleProjectSql } from "../../../../../_lib/project-trash-visibility.js";\n';
+      assert.ok(value.startsWith(addedImport));
+      value = value.slice(addedImport.length);
+      for (const before of ["WHERE up.user_id = ?\n       AND p.organization_id = ?",
+                            "WHERE up.user_id = ? AND up.project_id = ? AND p.organization_id = ?"]) {
+        const guarded = before + '${visibleProjectSql(env, "p.id")}';
+        assert.equal(value.split(guarded).length, 2);
+        value = value.replace(guarded, before);
+      }
+    }
     if(path === "src/lib/api.ts") {
       const marker="export function listOrganizationFiles(";
       assert.equal(value.split(marker).length,2);

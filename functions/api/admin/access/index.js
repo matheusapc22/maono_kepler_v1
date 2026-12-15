@@ -1,3 +1,4 @@
+import { visibleProjectSql } from "../../../_lib/project-trash-visibility.js";
 import {
   errorResponse,
   jsonResponse,
@@ -90,7 +91,7 @@ async function getProjectForAccess(env, projectId) {
       organization_id,
       active
      FROM projects
-     WHERE id = ?
+     WHERE id = ?${visibleProjectSql(env)}
      LIMIT 1`,
   )
     .bind(projectId)
@@ -118,7 +119,7 @@ async function listAccess(env, { organizationId = null } = {}) {
       FROM user_projects
       INNER JOIN users ON users.id = user_projects.user_id
       INNER JOIN projects ON projects.id = user_projects.project_id
-      WHERE projects.organization_id = ?
+      WHERE projects.organization_id = ?${visibleProjectSql(env)}
       ORDER BY projects.name ASC, users.email ASC`
     : `SELECT
         user_projects.id,
@@ -136,7 +137,7 @@ async function listAccess(env, { organizationId = null } = {}) {
         projects.active AS project_active
       FROM user_projects
       INNER JOIN users ON users.id = user_projects.user_id
-      INNER JOIN projects ON projects.id = user_projects.project_id
+      INNER JOIN projects ON projects.id = user_projects.project_id${visibleProjectSql(env)}
       ORDER BY projects.name ASC, users.email ASC`;
 
   const statement = env.DB.prepare(sql);
@@ -175,7 +176,7 @@ async function listUsersAndProjects(env, { organizationId = null } = {}) {
           organization_id,
           active
          FROM projects
-         WHERE organization_id = ?
+         WHERE organization_id = ?${visibleProjectSql(env)}
          ORDER BY name ASC`,
       )
         .bind(scopedOrganizationId)
@@ -206,7 +207,7 @@ async function listUsersAndProjects(env, { organizationId = null } = {}) {
         slug,
         organization_id,
         active
-       FROM projects
+       FROM projects WHERE 1=1${visibleProjectSql(env)}
        ORDER BY name ASC`,
     ).all(),
   ]);

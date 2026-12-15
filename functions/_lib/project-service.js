@@ -1,3 +1,5 @@
+import { visibleProjectSql, visibilityDb, projectUnavailable } from "./project-trash-visibility.js";
+import { writeFence } from "./project-trash-write-guard.js";
 const PROJECT_NAME_MIN_LENGTH = 3;
 const PROJECT_NAME_MAX_LENGTH = 120;
 const PROJECT_DESCRIPTION_MAX_LENGTH = 1000;
@@ -445,11 +447,11 @@ const PROJECT_METADATA_SELECT = `
     ON updater.id = projects.updated_by
 `;
 
-async function getProjectMetadataRowById(db, projectId, organizationId) {
+async function getProjectMetadataRowById(env, db, projectId, organizationId) {
   return db.prepare(
     `${PROJECT_METADATA_SELECT}
      WHERE projects.id = ?
-       AND projects.organization_id = ?
+       AND projects.organization_id = ?${visibleProjectSql(env)}
      LIMIT 1`,
   )
     .bind(projectId, organizationId)
@@ -464,7 +466,7 @@ export async function getProjectMetadataBySlug(
     includeInactive = false,
   } = {},
 ) {
-  const db = getDb(env);
+  const db = visibilityDb(env);
   const normalizedSlug = normalizeProjectSlug(slug);
   const normalizedOrganizationId = normalizePositiveInteger(organizationId);
 
@@ -487,7 +489,7 @@ export async function getProjectMetadataBySlug(
   const project = await db.prepare(
     `${PROJECT_METADATA_SELECT}
      WHERE projects.slug = ?
-       AND projects.organization_id = ?
+       AND projects.organization_id = ?${visibleProjectSql(env)}
        ${includeInactive ? "" : "AND projects.active = 1"}
      LIMIT 1`,
   )
@@ -502,11 +504,12 @@ export async function updateProjectMetadata(
   {
     projectId,
     organizationId,
+    trashVersion,
     patch,
     actor,
   } = {},
 ) {
-  const db = getDb(env);
+  const db = visibilityDb(env);
   const normalizedProjectId = normalizePositiveInteger(projectId);
   const normalizedOrganizationId = normalizePositiveInteger(organizationId);
   const normalizedActor = normalizeProjectActor(actor);
@@ -530,7 +533,7 @@ export async function updateProjectMetadata(
   }
 
   const current = await getProjectMetadataRowById(
-    db,
+    env, db,
     normalizedProjectId,
     normalizedOrganizationId,
   );
@@ -567,6 +570,7 @@ export async function updateProjectMetadata(
     return serializePublicProjectMetadata(current);
   }
 
+  const fence = writeFence(env, normalizedProjectId, trashVersion);
   const updated = await db.prepare(
     `UPDATE projects
      SET
@@ -578,7 +582,7 @@ export async function updateProjectMetadata(
        metadata_version = metadata_version + 1
      WHERE id = ?
        AND organization_id = ?
-       AND metadata_version = ?
+       AND metadata_version = ?${fence.sql}
      RETURNING *`,
   )
     .bind(
@@ -589,16 +593,18 @@ export async function updateProjectMetadata(
       normalizedProjectId,
       normalizedOrganizationId,
       expectedVersion,
+      ...fence.args,
     )
     .first();
 
   if (!updated) {
     const latest = await getProjectMetadataRowById(
-      db,
+      env, db,
       normalizedProjectId,
       normalizedOrganizationId,
     );
 
+    if (!latest) throw projectUnavailable();
     throw createProjectMetadataVersionConflictError(
       serializePublicProjectMetadata(latest),
     );

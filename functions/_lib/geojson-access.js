@@ -1,3 +1,4 @@
+import { visibleProjectSql } from "./project-trash-visibility.js";
 import { can, recordAuditLog } from "./permissions.js";
 
 export const ORGANIZATION_GEOJSON_VIEW_PERMISSION =
@@ -47,7 +48,7 @@ export async function decideProjectGeoJsonAccess(env, user, organizationId, proj
                o.active AS organization_active
         FROM projects p
         INNER JOIN organizations o ON o.id = p.organization_id
-        WHERE p.id = ?
+        WHERE p.id = ?${visibleProjectSql(env, "p.id")}
         LIMIT 1
       `)
       .bind(projectId)

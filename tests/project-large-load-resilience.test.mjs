@@ -112,7 +112,7 @@ test("LOAD-01H4 mantém Worker fora do data plane no modo direct", () => {
   assert.match(configStreamSource, /directDeliveryRequested\(request\)/);
   assert.match(configStreamSource, /"X-Maono-Config-Transport": "direct"/);
 
-  const start = configStreamSource.indexOf("if (directDeliveryRequested(request))");
+  const start = configStreamSource.indexOf("if (directDeliveryRequested(request) && !trashGuardEnabled(env))");
   const end = configStreamSource.indexOf("const {\n      upstream,", start);
   assert.ok(start >= 0 && end > start, "bloco direct deve existir antes do proxy legado");
   const directBlock = configStreamSource.slice(start, end);

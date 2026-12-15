@@ -138,7 +138,7 @@ async function loadOperations(db, requestId) {
 export async function requireReviewerProject(env, request, slug, { apply = false } = {}) {
   await ensureProjectChangeRequestSchema(env);
   const sessionUser = await requireSession(env, request);
-  const {user, project} = await resolveChangeProjectContext(env, sessionUser, slug);
+  const {user, project} = await resolveChangeProjectContext(env, sessionUser, slug, { durableWrite: apply });
   if (!project) {
     throw reviewError("Projeto não encontrado.", 404, "PROJECT_NOT_FOUND");
   }

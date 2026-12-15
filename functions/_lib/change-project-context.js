@@ -2,9 +2,9 @@ import { getDb } from "./organizations.js";
 import { getAuthorizedProject } from "./projects.js";
 import { cc08Enabled } from "./project-change-request-lifecycle.js";
 // A request-local copy only. A global Ticket grant never becomes project membership.
-export async function resolveChangeProjectContext(env, user, slug) {
+export async function resolveChangeProjectContext(env, user, slug, options) {
   if (!cc08Enabled(env))
-    return { user, project: await getAuthorizedProject(env, user, slug) };
+    return { user, project: await getAuthorizedProject(env, user, slug, options) };
   const row = await getDb(env)
     .prepare(
       `SELECT p.organization_id FROM projects p JOIN organizations o ON o.id=p.organization_id AND o.active=1 WHERE p.slug=?`,
@@ -30,6 +30,6 @@ export async function resolveChangeProjectContext(env, user, slug) {
   };
   return {
     user: scoped,
-    project: await getAuthorizedProject(env, scoped, slug),
+    project: await getAuthorizedProject(env, scoped, slug, options),
   };
 }

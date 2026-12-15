@@ -205,7 +205,7 @@ test('RF03A • an old tab cannot start a new save after a restore. Reopen, edit
   const old = await (await open()).json();
   assert.equal(old.trashVersion, 0);
   transition(1);
-  assert.equal((await open()).status, 409);
+  assert.equal((await open()).status, 404); // RF-03B hides archived maps on ordinary GETs.
   transition(2);
   const before = f.calls.length;
   for (const version of [

@@ -45,7 +45,7 @@ type ErrorOptions = {
 };
 
 type DirectDescriptor = {
-  downloadUrl: string;
+  downloadUrl: string | null;
   projectId: number | null;
   revision: number;
   sizeBytes: number;
@@ -404,6 +404,24 @@ async function readCompleteJsonBody(
 }
 
 async function readDirectDescriptor(response: Response): Promise<DirectDescriptor> {
+  // Only the explicit guarded transport can carry the bytes in this response.
+  // Continue rejecting legacy proxies and malformed descriptors.
+  if (response.headers.get("X-Maono-Config-Transport") === "guarded-stream") {
+    const revision = headerInteger(response.headers, "X-Maono-Config-Revision");
+    const sizeBytes = headerInteger(response.headers, "X-Maono-Config-Size", true);
+    const projectId = headerInteger(response.headers, "X-Maono-Project-Id", true);
+    if (revision !== null && sizeBytes !== null && projectId !== null) {
+      return {
+        downloadUrl: null,
+        projectId,
+        revision,
+        sizeBytes,
+        schemaName: response.headers.get("X-Maono-Config-Schema") || null,
+        schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version"),
+        correlationId: response.headers.get("X-Correlation-Id"),
+      };
+    }
+  }
   if (response.headers.get("X-Maono-Config-Transport") !== "direct") {
     try {
       await response.body?.cancel();
@@ -551,6 +569,7 @@ export async function loadProjectConfigStream(
       const descriptor = await readDirectDescriptor(response);
       responseRevision = descriptor.revision;
       if (pinnedRevision !== null && descriptor.revision !== pinnedRevision) {
+        if (descriptor.downloadUrl === null) await response.body?.cancel().catch(() => undefined);
         throw new MapConfigStreamError(
           "A revisão publicada mudou durante a repetição do carregamento.",
           {
@@ -566,7 +585,7 @@ export async function loadProjectConfigStream(
       }
 
       try {
-        const downloadResponse = await fetchImpl(descriptor.downloadUrl, {
+        const downloadResponse = descriptor.downloadUrl === null ? response : await fetchImpl(descriptor.downloadUrl, {
           method: "GET",
           credentials: "omit",
           cache: "no-store",

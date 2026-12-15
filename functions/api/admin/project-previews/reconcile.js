@@ -1,3 +1,4 @@
+import { visibleProjectSql } from "../../../_lib/project-trash-visibility.js";
 import { errorResponse,jsonResponse,methodNotAllowed } from "../../../_lib/http.js";
 import { requireSession } from "../../../_lib/auth.js";
 import { getPreviewFileNameFromConfigFile,getRevisionedPreviewFileNameFromConfigFile,getDropboxMetadata,downloadDropboxBinaryFile } from "../../../_lib/dropbox.js";
@@ -17,7 +18,7 @@ export async function onRequest({request,env}) {
     if (body?.dryRun===false || body?.apply===true) return errorResponse('Este endpoint executa somente inspeção.',400,'PROJECT_PREVIEW_DRY_RUN_ONLY');
     const limit=Math.min(25,Math.max(1,Number(body?.limit) || 25)), afterId=Math.max(0,Number(body?.afterId) || 0);
     const ids=Array.isArray(body?.projectIds) ? body.projectIds.filter(n=>Number.isSafeInteger(n)&&n>0).slice(0,25) : [];
-    const {results}=await env.DB.prepare(`SELECT * FROM projects WHERE organization_id=? AND active=1 AND id>?
+    const {results}=await env.DB.prepare(`SELECT * FROM projects WHERE organization_id=? AND active=1 AND id>?${visibleProjectSql(env)}
       AND preview_status IN ('UNKNOWN','MISSING','FAILED','READY','PENDING') ${ids.length ? `AND id IN (${ids.map(()=>'?').join(',')})` : ''} ORDER BY id LIMIT ?`)
       .bind(organizationId,afterId,...ids,limit).all();
     const summary={inspected:0,ready:0,missing:0,corrupt:0,errors:0}, records=[];

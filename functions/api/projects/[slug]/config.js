@@ -1,3 +1,4 @@
+import { verifyProjectDelivery } from "../../../_lib/project-delivery.js";
 import { errorResponseFromError, jsonResponse, methodNotAllowed } from "../../../_lib/http.js";
 import { requireSession } from "../../../_lib/auth.js";
 import { getAuthorizedProject, publicProject } from "../../../_lib/projects.js";
@@ -22,6 +23,7 @@ export async function onRequest({ request, env, params }) {
     const decision = await can(env, user, "project.view", { project, projectId:project.id, projectSlug:project.slug, organizationId:project.organization_id });
     if (!decision.allowed) throw Object.assign(new Error("Acesso negado."), { status:403, code:"FORBIDDEN" });
     const loaded = await readPublishedProjectConfig(env, project);
+    await verifyProjectDelivery(env, request, user, project);
     await recordAuditLog(env, {
       actorUserId:user.id, organizationId:project.organization_id, projectId:project.id,
       action:"projects.config.read", resourceType:"project", resourceId:project.slug,

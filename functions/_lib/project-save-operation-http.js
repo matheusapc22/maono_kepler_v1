@@ -45,7 +45,7 @@ async function authorizedContext(env,request,slug,{write=false}={}) {
     creation=await authorizeProjectCreation(env,request,user,slug);
     project=creation.project;
   } else {
-    project=await getAuthorizedProject(env,user,slug);
+    project=await getAuthorizedProject(env,user,slug,{durableWrite:write});
     if (!project) throw httpError("Projeto não encontrado.",404,"PROJECT_NOT_FOUND");
     const lifecycle=await getProjectLifecycleRow(env,{projectId:project.id,organizationId:project.organization_id});
     project={...project,...lifecycle};

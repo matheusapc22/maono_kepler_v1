@@ -1,3 +1,4 @@
+import { visibleProjectSql } from '../functions/_lib/project-trash-visibility.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -49,7 +50,7 @@ function fixture() {
   const put = (name, bytes = png) => uploadLocalStorageFile(env, '/fixture', name, bytes, name.endsWith('.png') ? 'image/png' : 'application/json');
   const dependencies = { ...http, ...preview, ...dropbox, ...pngTools, ...payload, ...operations, requireSession: async () => ({ id: 10, role: 'super_admin' }), getAuthorizedProject: async () => project(), requireProjectPermission: async () => {}, recordAuditLog: async () => {}, getActiveOrganizationId: () => 7 };
   const get = (version = '0', overrides = {}) => endpoint(thumbnailSource, { ...dependencies, ...overrides }).onRequest({ env, params: { slug: 'example' }, request: new Request(`https://fixture.invalid/api/projects/example/thumbnail${version === null ? '' : `?v=${version}`}`) });
-  const reconcile = (overrides = {}) => endpoint(reconcileSource, { ...dependencies, ...overrides }).onRequest({ env, request: new Request('https://fixture.invalid/api/admin/project-previews/reconcile', { method: 'POST', body: '{}' }) });
+  const reconcile = (overrides = {}) => endpoint(reconcileSource, { visibleProjectSql, ...dependencies, ...overrides }).onRequest({ env, request: new Request('https://fixture.invalid/api/admin/project-previews/reconcile', { method: 'POST', body: '{}' }) });
   return { database, env, project, state, setState, put, dependencies, get, reconcile };
 }
 
