@@ -104,6 +104,7 @@ export type MapPanelContextValue = {
   project: SafeMapProject | null;
   organization: SafeMapOrganization | null;
   version?: number;
+  trashVersion?: number;
   limits?: {
     projects: ResourceLimit;
     storageMb: ResourceLimit;

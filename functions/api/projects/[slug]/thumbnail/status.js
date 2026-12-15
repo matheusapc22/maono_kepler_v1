@@ -1,3 +1,4 @@
+import { assertOperationVersion } from "../../../../_lib/project-trash-write-guard.js";
 import { getPreviewOperation, publicPreviewOperation, previewDatabase } from "../../../../_lib/project-preview-operations.js";
 import {
   errorResponse,
@@ -90,6 +91,7 @@ export async function onRequest(context) {
     if (operationId) {
       const operation = await getPreviewOperation(env, { organizationId: getProjectOrganizationId(project), projectId: project.id, actorUserId: user.id, operationId });
       if (!operation) return errorResponse("Operação não encontrada.", 404, "PROJECT_PREVIEW_OPERATION_NOT_FOUND");
+      await assertOperationVersion(env, operation);
       return jsonResponse({ ok: true, operation: publicPreviewOperation(operation) }, { headers: { "Cache-Control": "no-store" } });
     }
     let job = null;

@@ -1,3 +1,4 @@
+import { assertWriteVersion, operationTrashVersion, trashConflict, writeFence } from './project-trash-write-guard.js';
 import { logPreviewServerMetric } from './project-preview-metrics.js';
 import { normalizeRole } from './auth.js';
 import { can } from './permissions.js';
@@ -30,7 +31,8 @@ export function normalizePreviewManifest(input) {
     organizationId:String(number(input?.organizationId,'PROJECT_ORGANIZATION_INVALID',1)), projectId:String(number(input?.projectId,'PROJECT_ID_INVALID',1)),
     revision:number(input?.revision,'THUMBNAIL_REVISION_INVALID',1), configChecksum:hash(input?.configChecksum),
     editorSessionId:id(input?.editorSessionId,'PROJECT_PREVIEW_EDITOR_SESSION_INVALID'), editGeneration:number(input?.editGeneration,'PROJECT_PREVIEW_GENERATION_INVALID'),
-    rendererVersion,imageChecksum:hash(input?.imageChecksum),sizeBytes,captureMethod };
+    rendererVersion,imageChecksum:hash(input?.imageChecksum),sizeBytes,captureMethod,
+    ...(input.trashVersion !== undefined ? { trashVersion: input.trashVersion } : {}) };
 }
 export async function getPreviewOperation(env, { organizationId,projectId,actorUserId,operationId }) {
   const db = previewDatabase(env); await requirePreviewSchema(db);
@@ -74,9 +76,10 @@ async function authorize(db,env,op) {
   if (actor.role !== 'super_admin' && (denials.results || []).some(r => r.permission === 'project.save')) throw previewError('PROJECT_PREVIEW_PERMISSION_REVOKED',403);
   if (!project || !project.active || (project.lifecycle_state != null && project.lifecycle_state !== 'ACTIVE')) throw previewError('PROJECT_PREVIEW_PROJECT_UNAVAILABLE',409);
   if (resolveEffectiveProjectMapRoute(actor,project).mode !== 'editor' || !(await can({...env,DB:db},actor,'project.save',{project,projectId:project.id,organizationId:op.organization_id})).allowed) throw previewError('PROJECT_PREVIEW_PERMISSION_REVOKED',403);
+  const fence = await assertWriteVersion(db,env,op.project_id,operationTrashVersion(op));
   const grants = await db.prepare("SELECT expires_at FROM user_permissions WHERE user_id=? AND active=1 AND permission IN ('project.save','project.map.edit') AND expires_at IS NOT NULL").bind(actor.id).all();
   const deadlines = (grants.results || []).map(r => Date.parse(r.expires_at)).filter(t => Number.isFinite(t) && t > Date.now());
-  return { actor,project,generation:Number(generation.version),validUntil:deadlines.length ? Math.min(...deadlines) : Number.MAX_SAFE_INTEGER };
+  return { fence,actor,project,generation:Number(generation.version),validUntil:deadlines.length ? Math.min(...deadlines) : Number.MAX_SAFE_INTEGER };
 }
 function assertCurrent(op,project) {
   if (Number(project.config_revision) !== op.revision || project.config_checksum !== op.config_checksum) throw previewError('PROJECT_PREVIEW_SUPERSEDED',409);
@@ -89,12 +92,21 @@ export async function registerPreviewOperation(env,{ actor,project,manifest:inpu
   await requirePreviewSchema(db);
   if (String(project.id) !== manifest.projectId || String(project.organization_id) !== manifest.organizationId) throw previewError('PROJECT_PREVIEW_SCOPE_MISMATCH',409);
   const candidate = { organization_id:Number(manifest.organizationId),project_id:Number(manifest.projectId),actor_user_id:number(actor.id,'PROJECT_PREVIEW_ACTOR_INVALID',1),
-    save_operation_key:manifest.saveOperationId,revision:manifest.revision,config_checksum:manifest.configChecksum };
+    trashVersion:manifest.trashVersion,save_operation_key:manifest.saveOperationId,revision:manifest.revision,config_checksum:manifest.configChecksum };
   const auth = await authorize(db,env,candidate);
   const save = await receiptFor(db,candidate);
   const existing = await getPreviewOperation(env,{ organizationId:candidate.organization_id,projectId:candidate.project_id,actorUserId:candidate.actor_user_id,operationId:manifest.operationId });
+  if (auth.fence.version !== undefined) manifest.trashVersion = auth.fence.version;
   const serialized = JSON.stringify(manifest);
-  if (existing) { if (existing.manifest_json !== serialized) throw previewError('PROJECT_PREVIEW_PAYLOAD_MISMATCH',409); return existing; }
+  async function replay(previous) {
+    await assertWriteVersion(db,env,previous.project_id,operationTrashVersion(previous));
+    // A pre-M-01 manifest may omit zero. Never upgrade it to a later version.
+    const compatible = auth.fence.version === 0 && operationTrashVersion(previous) === undefined
+      ? JSON.stringify({ ...manifest, trashVersion: undefined }) : serialized;
+    if (previous.manifest_json !== compatible) throw previewError('PROJECT_PREVIEW_PAYLOAD_MISMATCH',409);
+    return previous;
+  }
+  if (existing) return replay(existing);
   if (!enabled(env.PROJECT_PREVIEW_OPERATIONS_V1)) throw previewError('PROJECT_PREVIEW_ADMISSION_PAUSED',503);
   project = auth.project;
   if (project.config_revision !== manifest.revision || project.config_checksum !== manifest.configChecksum) throw previewError('PROJECT_PREVIEW_SUPERSEDED',409);
@@ -109,10 +121,10 @@ export async function registerPreviewOperation(env,{ actor,project,manifest:inpu
         WHERE id=? AND organization_id=? AND config_revision=? AND config_checksum=? AND active=1
           AND lifecycle_state IS ? AND lifecycle_version=? AND dropbox_root_path IS ? AND default_config_file IS ? AND organization_file_id IS ?
           AND preview_operation_id IS ? AND preview_operation_epoch=? AND preview_artifact_id IS ?
-          AND EXISTS(SELECT 1 FROM project_save_authorization_generation WHERE id=1 AND version=?) AND ${NOW} < ?`)
+          AND EXISTS(SELECT 1 FROM project_save_authorization_generation WHERE id=1 AND version=?) AND ${NOW} < ?${auth.fence.sql}`)
         .bind(internalId,epoch,manifest.captureMethod,project.id,project.organization_id,manifest.revision,manifest.configChecksum,
           project.lifecycle_state,project.lifecycle_version,project.dropbox_root_path,project.default_config_file,project.organization_file_id,
-          project.preview_operation_id,project.preview_operation_epoch,project.preview_artifact_id,auth.generation,auth.validUntil),guard(db),
+          project.preview_operation_id,project.preview_operation_epoch,project.preview_artifact_id,auth.generation,auth.validUntil,...auth.fence.args),guard(db),
       db.prepare(`INSERT INTO project_preview_operations(id,organization_id,project_id,actor_user_id,operation_id,save_operation_id,save_operation_key,
         revision,config_checksum,editor_session_id,edit_generation,renderer_version,image_checksum,size_bytes,capture_method,manifest_json,
         storage_root,config_file,organization_file_id,expected_artifact_id,project_epoch,storage_ref)
@@ -123,7 +135,8 @@ export async function registerPreviewOperation(env,{ actor,project,manifest:inpu
     ]);
   } catch (error) {
     const raced = await getPreviewOperation(env,{organizationId:candidate.organization_id,projectId:candidate.project_id,actorUserId:candidate.actor_user_id,operationId:manifest.operationId});
-    if (raced) { if (raced.manifest_json !== serialized) throw previewError('PROJECT_PREVIEW_PAYLOAD_MISMATCH',409); return raced; }
+    if (raced) return replay(raced);
+    await assertWriteVersion(db,env,candidate.project_id,candidate.trashVersion);
     throw error;
   }
   return reload(db,op);
@@ -144,17 +157,20 @@ export async function markPreviewPayloadStored(env,{operation,artifact}) {
   ]);
   return reload(db,operation);
 }
-async function finish(db,op,state,code) {
+async function finish(db,env,op,state,code) {
   const current = await reload(db,op);
   if (!current || PREVIEW_TERMINAL.has(current.state) || current.lease_epoch !== op.lease_epoch || current.lease_owner !== op.lease_owner) return current;
+  // Close the stale job and its outbox, without touching the current map's
+  // status, even for a late failure or expiry racing an archive/restore.
+  const fence = writeFence(env,op.project_id,operationTrashVersion(op));
   await db.batch([
     db.prepare(`UPDATE project_preview_operations SET state=?,error_code=?,lease_owner=NULL,lease_until=NULL,updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND state=? AND lease_epoch=? AND lease_owner IS ?`).bind(state,code,op.id,op.state,op.lease_epoch,op.lease_owner),guard(db),
     db.prepare(`UPDATE projects SET preview_status=CASE WHEN preview_status='READY' AND preview_revision=config_revision THEN 'READY' ELSE 'FAILED' END,
       preview_last_error=?,preview_updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND organization_id=? AND config_revision=? AND config_checksum=? AND preview_operation_id=? AND preview_operation_epoch=?
-        AND EXISTS(SELECT 1 FROM project_preview_operations WHERE id=? AND state=? AND lease_epoch=?)`)
-      .bind(code,op.project_id,op.organization_id,op.revision,op.config_checksum,op.id,op.project_epoch,op.id,state,op.lease_epoch),
+        AND EXISTS(SELECT 1 FROM project_preview_operations WHERE id=? AND state=? AND lease_epoch=?)${fence.sql}`)
+      .bind(code,op.project_id,op.organization_id,op.revision,op.config_checksum,op.id,op.project_epoch,op.id,state,op.lease_epoch,...fence.args),
     db.prepare("UPDATE project_preview_outbox SET state='DONE',updated_at=CURRENT_TIMESTAMP WHERE operation_id=?").bind(op.id),
   ]);
   return reload(db,op);
@@ -167,9 +183,9 @@ async function failed(db,env,op,error,{upload=false}={}) {
   let reason = error;
   try { const auth = await authorize(db,env,op); await receiptFor(db,op); assertCurrent(op,auth.project); } catch (e) { reason=e; }
   const code = codeOf(reason);
-  if (['PROJECT_PREVIEW_SUPERSEDED','PROJECT_PREVIEW_STORAGE_CONTEXT_CHANGED','PROJECT_PREVIEW_PROJECT_UNAVAILABLE'].includes(code)) return finish(db,op,'SUPERSEDED',code);
-  if ([400,403,404,413,422].includes(Number(reason.status)) || code === 'PROJECT_PREVIEW_SAVE_RECEIPT_MISMATCH') return finish(db,op,'FAILED_FINAL',code);
-  if ((upload ? op.upload_attempts : op.attempts) >= MAX_ATTEMPTS || expired(op)) return finish(db,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
+  if ([trashConflict,'PROJECT_PREVIEW_SUPERSEDED','PROJECT_PREVIEW_STORAGE_CONTEXT_CHANGED','PROJECT_PREVIEW_PROJECT_UNAVAILABLE'].includes(code)) return finish(db,env,op,'SUPERSEDED',code);
+  if ([400,403,404,413,422].includes(Number(reason.status)) || code === 'PROJECT_PREVIEW_SAVE_RECEIPT_MISMATCH') return finish(db,env,op,'FAILED_FINAL',code);
+  if ((upload ? op.upload_attempts : op.attempts) >= MAX_ATTEMPTS || expired(op)) return finish(db,env,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
   const next = Date.now()+retryDelay(upload ? op.upload_attempts : op.attempts);
   if (upload) {
     // Keep RECEIVING: a failed response does not prove storage was never written.
@@ -187,15 +203,24 @@ export async function acquirePreviewUpload(env,{operation,owner=crypto.randomUUI
   const db = previewDatabase(env); let op = await reload(db,operation);
   if (!op) throw previewError('PROJECT_PREVIEW_OPERATION_NOT_FOUND',404);
   if (op.payload_stored_at || PREVIEW_TERMINAL.has(op.state)) return op;
-  const auth = await authorize(db,env,op); await receiptFor(db,op);
-  try { assertCurrent(op,auth.project); } catch (e) { return finish(db,op,'SUPERSEDED',codeOf(e)); }
+  let auth;
+  try { auth = await authorize(db,env,op); }
+  catch (error) {
+    if (error.code === trashConflict) await finish(db,env,op,'SUPERSEDED',trashConflict);
+    throw error;
+  }
+  await receiptFor(db,op);
+  try { assertCurrent(op,auth.project); } catch (e) { return finish(db,env,op,'SUPERSEDED',codeOf(e)); }
   if (op.state==='RECEIVING' && Number(op.lease_until)<=Date.now()) op=await recoverPreviewUpload(env,{operation:op});
   if (op.payload_stored_at || PREVIEW_TERMINAL.has(op.state)) return op;
-  if (op.upload_attempts>=MAX_ATTEMPTS || expired(op)) return finish(db,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
+  if (op.upload_attempts>=MAX_ATTEMPTS || expired(op)) return finish(db,env,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
   const claimed = await db.prepare(`UPDATE project_preview_operations SET state='RECEIVING',lease_epoch=lease_epoch+1,
     lease_owner=?,lease_until=?,upload_attempts=upload_attempts+1,error_code=NULL,updated_at=CURRENT_TIMESTAMP
-    WHERE id=? AND state='WAITING_CAPTURE' AND next_attempt_at<=${NOW} RETURNING *`).bind(owner,Date.now()+LEASE_MS,op.id).first();
-  if (!claimed) throw previewError('PROJECT_PREVIEW_UPLOAD_BUSY',409);
+    WHERE id=? AND state='WAITING_CAPTURE' AND next_attempt_at<=${NOW}${auth.fence.sql} RETURNING *`).bind(owner,Date.now()+LEASE_MS,op.id,...auth.fence.args).first();
+  if (!claimed) {
+    await assertWriteVersion(db,env,op.project_id,operationTrashVersion(op));
+    throw previewError('PROJECT_PREVIEW_UPLOAD_BUSY',409);
+  }
   return claimed;
 }
 export async function recoverPreviewUpload(env,{operation,owner=crypto.randomUUID(),verifyPayload=verifyStoredPreview}) {
@@ -208,7 +233,7 @@ export async function recoverPreviewUpload(env,{operation,owner=crypto.randomUUI
     const auth=await authorize(db,env,op); await receiptFor(db,op); assertCurrent(op,auth.project);
     const artifact=await verifyPayload(env,{operation:op,project:auth.project,missingAllowed:true});
     if (artifact) return markPreviewPayloadStored(env,{operation:op,artifact});
-    if (op.upload_attempts>=MAX_ATTEMPTS || expired(op)) return finish(db,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
+    if (op.upload_attempts>=MAX_ATTEMPTS || expired(op)) return finish(db,env,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
     await db.prepare(`UPDATE project_preview_operations SET state='WAITING_CAPTURE',lease_owner=NULL,lease_until=NULL,
       next_attempt_at=0,error_code='PROJECT_PREVIEW_UPLOAD_INCOMPLETE',updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND state='RECEIVING' AND lease_epoch=? AND lease_owner=?`).bind(op.id,op.lease_epoch,op.lease_owner).run();
@@ -218,7 +243,7 @@ export async function recoverPreviewUpload(env,{operation,owner=crypto.randomUUI
 export async function failWaitingPreview(env,{operation,errorCode='CLIENT_CAPTURE_FAILED'}) {
   const db=previewDatabase(env), op=await reload(db,operation);
   if (!op || op.state!=='WAITING_CAPTURE') return op;
-  return finish(db,op,'FAILED_FINAL',codeOf({code:errorCode}));
+  return finish(db,env,op,'FAILED_FINAL',codeOf({code:errorCode}));
 }
 async function publish(db,op,auth) {
   const startedAt=Date.now();
@@ -231,10 +256,10 @@ async function publish(db,op,auth) {
         AND lifecycle_state IS ? AND lifecycle_version=? AND dropbox_root_path IS ? AND default_config_file IS ? AND organization_file_id IS ?
         AND preview_operation_id=? AND preview_operation_epoch=? AND preview_artifact_id IS ? AND preview_status IS ? AND preview_revision IS ?
         AND EXISTS(SELECT 1 FROM project_preview_operations WHERE id=? AND state='PROCESSING' AND lease_epoch=? AND lease_owner=? AND lease_until>${NOW})
-        AND EXISTS(SELECT 1 FROM project_save_authorization_generation WHERE id=1 AND version=?) AND ${NOW}<?`)
+        AND EXISTS(SELECT 1 FROM project_save_authorization_generation WHERE id=1 AND version=?) AND ${NOW}<?${auth.fence.sql}`)
       .bind(op.revision,op.id,op.capture_method,p.id,p.organization_id,op.revision,op.config_checksum,p.active,p.lifecycle_state,p.lifecycle_version,
         p.dropbox_root_path,p.default_config_file,p.organization_file_id,op.id,op.project_epoch,op.expected_artifact_id,p.preview_status,p.preview_revision,
-        op.id,op.lease_epoch,op.lease_owner,auth.generation,auth.validUntil),guard(db),
+        op.id,op.lease_epoch,op.lease_owner,auth.generation,auth.validUntil,...auth.fence.args),guard(db),
     db.prepare(`UPDATE project_preview_operations SET state='READY',receipt_json=?,lease_owner=NULL,lease_until=NULL,error_code=NULL,updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND state='PROCESSING' AND lease_epoch=? AND lease_owner=?`).bind(JSON.stringify(receipt),op.id,op.lease_epoch,op.lease_owner),guard(db),
     db.prepare("UPDATE project_preview_outbox SET state='DONE',updated_at=CURRENT_TIMESTAMP WHERE operation_id=?").bind(op.id),
@@ -252,7 +277,7 @@ export async function processPreviewOperation(env,{operation,verifyPayload=verif
     .bind(owner,Date.now()+LEASE_MS,current.id).first();
   if (!op) return reload(db,current);
   try {
-    if (op.attempts>MAX_ATTEMPTS || expired(op)) return finish(db,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
+    if (op.attempts>MAX_ATTEMPTS || expired(op)) return finish(db,env,op,'FAILED_FINAL','PROJECT_PREVIEW_RETRY_EXHAUSTED');
     const auth=await authorize(db,env,op); await receiptFor(db,op); assertCurrent(op,auth.project);
     verified(op,await verifyPayload(env,{operation:op,project:auth.project}));
     // Slow provider reads cannot extend old permission or project snapshots.
@@ -273,7 +298,7 @@ export async function reconcilePreviewOperations(env,{limit=10}={}) {
     const created=Date.parse(String(op.created_at).replace(' ','T')+'Z');
     if(Number.isFinite(created)) summary.oldestAgeMs=Math.max(summary.oldestAgeMs,Date.now()-created);
     try {
-      if (op.state==='WAITING_CAPTURE') op=await finish(db,op,'FAILED_FINAL','PROJECT_PREVIEW_CAPTURE_EXPIRED');
+      if (op.state==='WAITING_CAPTURE') op=await finish(db,env,op,'FAILED_FINAL','PROJECT_PREVIEW_CAPTURE_EXPIRED');
       if (op.state==='RECEIVING') op=await recoverPreviewUpload(env,{operation:op});
       if (op.payload_stored_at && !PREVIEW_TERMINAL.has(op.state)) op=await processPreviewOperation(env,{operation:op});
       if (op.state==='READY') summary.ready++; if (op.state==='FAILED_FINAL') summary.failed++;

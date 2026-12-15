@@ -15,7 +15,8 @@ export async function submitDurableReviewApply(projectSlug: string, changeReques
   const scope = { actorId:String(session.user.id), organizationId:String(review.changeRequest.organizationId), projectKey:`change-request:${projectSlug}:${changeRequestId}`, projectId:String(review.project.id) };
   const snapshotKey = saveSnapshotKey(scope, operationId);
   const operationUrl = `/api/projects/${encodeURIComponent(projectSlug)}/change-requests/${encodeURIComponent(changeRequestId)}/apply`;
-  const headers = { "X-Maono-Client-Contract":"2", "X-Maono-Save-Id":operationId };
+  const headers: Record<string, string> = { "X-Maono-Client-Contract":"2", "X-Maono-Save-Id":operationId };
+  if (review.project.trashVersion !== undefined) headers["X-Maono-Trash-Version"] = String(review.project.trashVersion);
   const statusResponse = await fetch(operationUrl, {credentials:"include",cache:"no-store",headers});
   let operation: any = null;
   const statusPayload = await statusResponse.json();

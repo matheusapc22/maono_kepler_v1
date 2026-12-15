@@ -4,14 +4,14 @@ const harness = "/tests/browser/fixtures/durable-save.html";
 const controllerPath = "/src/pages/Kepler/durable-save-controller.ts";
 const storePath = "/src/pages/Kepler/durable-save-store.ts";
 const observabilityPath = "/src/pages/Kepler/save-observability.ts";
-async function prepare(page: any, payloadBytes = 0) {
-  return page.evaluate(async ({ controllerPath, observabilityPath, payloadBytes }: any) => {
+async function prepare(page: any, payloadBytes = 0, trashVersion?: number) {
+  return page.evaluate(async ({ controllerPath, observabilityPath, payloadBytes, trashVersion }: any) => {
     const { prepareProjectUpdateSnapshot, defaultDurableSaveStore } = await import(/* @vite-ignore */ controllerPath);
     const { beginClientSaveAttempt } = await import(/* @vite-ignore */ observabilityPath);
-    const value = await prepareProjectUpdateSnapshot({ attempt: beginClientSaveAttempt("update"), scope: { actorId: "22", organizationId: "9", projectKey: "demo", projectId: "12" }, projectSlug: "demo", config: { version: "v1", config: { label: "Clique: Maõno 🚀" }, datasets: [], padding: "x".repeat(payloadBytes) }, expectedConfigRevision: 7, editorSessionId: "original-editor", editGeneration: 2 });
+    const value = await prepareProjectUpdateSnapshot({ attempt: beginClientSaveAttempt("update"), scope: { actorId: "22", organizationId: "9", projectKey: "demo", projectId: "12" }, projectSlug: "demo", config: { version: "v1", config: { label: "Clique: Maõno 🚀" }, datasets: [], padding: "x".repeat(payloadBytes) }, expectedConfigRevision: 7, trashVersion, editorSessionId: "original-editor", editGeneration: 2 });
     await defaultDurableSaveStore.put(value);
     return { key: value.key, manifest: value.manifest, byteLength: value.serialized.body.size };
-  }, { controllerPath, observabilityPath, payloadBytes });
+  }, { controllerPath, observabilityPath, payloadBytes, trashVersion });
 }
 function receipt(value: any) { return { operationId: value.manifest.operationId, organizationId: 9, projectId: 12, baseRevision: 7, publishedRevision: 8, checksum: value.manifest.contentHash, checksumAlgorithm: "dropbox-content-hash", sizeBytes: value.byteLength, committedAt: "2026-10-05T12:00:00Z" }; }
 
@@ -231,4 +231,32 @@ test("a terminal conflict preserves the draft without offering an impossible ret
     return { state: snapshot.localState, body: await snapshot.serialized.body.text(), base: snapshot.expectedConfigRevision };
   });
   expect(retained.state).toBe('conflict'); expect(retained.base).toBe(7); expect(JSON.parse(retained.body).config.label).toBe('clicked');
+});
+
+test("RF03A • stale editor after restore preserves the exact draft in IndexedDB without resending bytes", async ({ page }) => {
+  await page.goto(harness);
+  const value = await prepare(page, 0, 2);
+  await page.reload();
+  const calls: string[] = [];
+  await installLocalHttpRoute(page, /\/api\/projects\/demo\/save-operations(?:\/[^/]+(?:\/payload)?)?$/, async route => {
+    const request = route.request();
+    calls.push(request.method());
+    if (request.method() === "GET") {
+      return route.fulfill({ status: 404, json: { ok: false, error: { code: "SAVE_OPERATION_NOT_FOUND" } } });
+    }
+    expect(request.postDataJSON().trashVersion).toBe(2);
+    return route.fulfill({ status: 409, json: { ok: false, error: { code: "PROJECT_TRASH_VERSION_CONFLICT" } } });
+  });
+  const result = await page.evaluate(async ({ controllerPath, key }: any) => {
+    const { defaultDurableSaveStore, executePreparedProjectUpdate } = await import(/* @vite-ignore */ controllerPath);
+    const snapshot = await defaultDurableSaveStore.get(key);
+    const before = await snapshot.serialized.body.text();
+    let code;
+    try { await executePreparedProjectUpdate({ snapshot }); }
+    catch (error: any) { code = error.data?.error?.code; }
+    const stored = await defaultDurableSaveStore.get(key);
+    return { code, state: stored.localState, version: stored.manifest.trashVersion, intact: before === await stored.serialized.body.text() };
+  }, { controllerPath, key: value.key });
+  expect(calls).toEqual(["GET", "POST"]);
+  expect(result).toEqual({ code: "PROJECT_TRASH_VERSION_CONFLICT", state: "conflict", version: 2, intact: true });
 });

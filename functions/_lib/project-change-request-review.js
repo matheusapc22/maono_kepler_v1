@@ -1,3 +1,4 @@
+import { assertOperationVersion, assertWriteVersion, projectWriteContext, trashConflict } from "./project-trash-write-guard.js";
 import {requestChangeInformation} from './project-change-request-feedback.js';
 import { resolveChangeProjectContext } from './change-project-context.js';
 import { isChangeRequestLifecycleSchemaReady, transitionRequestLifecycle, publicRequestLifecycle, cc08Enabled } from './project-change-request-lifecycle.js';
@@ -272,6 +273,7 @@ function revisionConflict(row, project) {
 
 async function buildWorkspace(env, request, context) {
   const baseRevision = Number(context.row.base_revision || 0);
+  const origin = await projectWriteContext(env, context.project.id);
   const ledger = await baseRevisionLedger(env, context.project, baseRevision);
   const delivery = await createProjectConfigRevisionDirectDescriptor(env, {
     project: context.project,
@@ -303,6 +305,7 @@ async function buildWorkspace(env, request, context) {
     saveOperation: operationSummary,
     changeRequest: publicChangeRequest(context.row),
     project: {
+      ...origin,
       id: context.project.id,
       slug: context.project.slug,
       name: context.project.name,
@@ -642,6 +645,9 @@ export async function applyProjectChangeRequest(env, request, slug, requestId) {
   assertMutationOrigin(request);
   await assertSaveDeployCompatibility(env, request);
   const context = await requireReviewerChangeRequest(env, request, slug, requestId, {apply:true});
+  const header = request.headers.get("X-Maono-Trash-Version");
+  const trashVersion = header === null ? undefined : /^(0|[1-9][0-9]*)$/.test(header) ? Number(header) : NaN;
+  await assertWriteVersion(context.db,env,context.project.id,trashVersion);
   if (context.row.status === "applied") {
     return {workspace:await buildWorkspace(env,request,context),appliedRevision:canonicalAppliedRevision(context),idempotent:true,projectIdentity:{id:context.project.id,slug:context.project.slug}};
   }
@@ -671,15 +677,26 @@ export async function applyProjectChangeRequest(env, request, slug, requestId) {
     const approved=await context.db.prepare('SELECT * FROM project_change_request_apply_artifacts WHERE change_request_id=?').bind(context.row.id).first();
     if(approved.checksum!==manifest.checksum || Number(approved.size_bytes)!==manifest.sizeBytes) throw reviewError('O artefato diverge da proposta aprovada.',409,'CHANGE_REQUEST_APPLY_ARTIFACT_CONFLICT');
   }
+  await assertWriteVersion(context.db,env,context.project.id,trashVersion);
   if (context.row.status==="approved") {
     context.row=await transitionStatus(context.db,context.row,"approved","applying",{actor:context.user}) || await reloadRow(context.db,context.row);
   }
   if (context.row.status!=="applying") throw reviewError("A solicitação mudou durante a aplicação.",409,"CHANGE_REQUEST_REVIEW_STATE_CONFLICT");
-  const operation=await savePreparedDomainOperation(env,{
-    project:context.project,actor:context.user,operationId:`change-request-${context.row.id}`,
-    kind:"change-request",expectedConfigRevision:baseRevision,manifest,body,
-    domain:{changeRequestId:context.row.id,changeRequestVersion:Number(context.row.lifecycle_version)},
-  });
+  let operation;
+  try {
+    operation=await savePreparedDomainOperation(env,{
+      project:context.project,actor:context.user,operationId:`change-request-${context.row.id}`,
+      kind:"change-request",expectedConfigRevision:baseRevision,trashVersion,manifest,body,
+      domain:{changeRequestId:context.row.id,changeRequestVersion:Number(context.row.lifecycle_version)},
+    });
+  } catch (error) {
+    // A transition can race admission before a save row exists. Close only
+    // this applying lifecycle version. A terminal save already did so via 0039.
+    if (error.code === trashConflict) {
+      await transitionStatus(context.db,context.row,"applying","conflict",{actor:context.user});
+    }
+    throw error;
+  }
   context.row=await reloadRow(context.db,context.row);
   const refreshedProject=await getAuthorizedProject(env,context.user,slug);
   if(refreshedProject)context.project=refreshedProject;
@@ -699,5 +716,6 @@ export async function getProjectChangeRequestApplyStatus(env,request,slug,reques
   const context=await requireReviewerChangeRequest(env,request,slug,requestId);
   const operation=await getProjectSaveOperation(env,{organizationId:context.project.organization_id,actorUserId:context.user.id,projectId:context.project.id,operationId:`change-request-${context.row.id}`});
   if (!operation) throw reviewError("Operação não encontrada.",404,"SAVE_OPERATION_NOT_FOUND");
+  await assertOperationVersion(env,operation);
   return publicProjectSaveOperation(operation,context.project);
 }

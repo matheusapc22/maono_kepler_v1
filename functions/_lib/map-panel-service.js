@@ -1,3 +1,4 @@
+import { projectWriteContext } from "./project-trash-write-guard.js";
 import { requireSession } from "./auth.js";
 import { can, recordAuditLog } from "./permissions.js";
 import {
@@ -492,6 +493,7 @@ export async function resolveExistingProjectMapNavigation(
     project: publicProject(project),
     organization: await getSafeOrganization(env, project.organization_id),
     version: Number(project.config_revision || 0),
+    ...(await projectWriteContext(env, project.id)),
     features,
   };
 }

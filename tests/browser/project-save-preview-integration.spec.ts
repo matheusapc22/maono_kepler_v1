@@ -31,12 +31,14 @@ test('canvas preservation ignores frozen capture copies and rejects replacement 
 });
 
 test('explicit map save publishes a PNG bound to the exact JSON receipt without reloading the editor', async ({ page }, testInfo) => {
-  const fixture = await openMap(page, { layerCount: 1 });
+  const fixture = await openMap(page, { layerCount: 1, trashVersion: 4 });
   await openLayers(page);
   const canvas = await canvasGeometry(page, true), loads = fixture.configLoads;
   const saved = await saveMap(page, fixture);
   await expect.poll(() => fixture.previews.uploads.length, { timeout: 20_000 }).toBe(1);
   const preview = fixture.previews.uploads[0];
+  expect(fixture.manifests[0].trashVersion).toBe(4);
+  expect(preview.manifest.trashVersion).toBe(4);
   expect(preview.manifest.saveOperationId).toBe(saved.operationId);
   expect(preview.manifest.revision).toBe(2);
   expect(preview.manifest.configChecksum).toBe(fixture.manifests[0].contentHash);
