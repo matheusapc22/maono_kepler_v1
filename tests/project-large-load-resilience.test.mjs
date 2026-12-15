@@ -112,7 +112,7 @@ test("LOAD-01H4 mantém Worker fora do data plane no modo direct", () => {
   assert.match(configStreamSource, /directDeliveryRequested\(request\)/);
   assert.match(configStreamSource, /"X-Maono-Config-Transport": "direct"/);
 
-  const start = configStreamSource.indexOf("if (directDeliveryRequested(request))");
+  const start = configStreamSource.indexOf("if (directDeliveryRequested(request) && !trashGuardEnabled(env))");
   const end = configStreamSource.indexOf("const {\n      upstream,", start);
   assert.ok(start >= 0 && end > start, "bloco direct deve existir antes do proxy legado");
   const directBlock = configStreamSource.slice(start, end);
@@ -373,4 +373,28 @@ test("abort antes da abertura não inicia descriptor nem download", async () => 
     /navigation|abort/i,
   );
   assert.equal(calls, 0);
+});
+
+test("guarded stream conserva a correlação em resposta válida e erro sem exibi-la", async () => {
+  const correlationId = "corr-guard-fixture-0123";
+  const headers = {
+    "X-Maono-Config-Transport": "guarded-stream",
+    "X-Maono-Config-Revision": "12",
+    "X-Maono-Config-Size": "2",
+    "X-Correlation-Id": correlationId,
+  };
+  const read = () => loadProjectConfigStream("guarded", new AbortController().signal, {
+    fetchImpl: async () => new Response("{}", { headers }),
+    sleep: noWait,
+  });
+  await assert.rejects(read(), (error) => {
+    assert.equal(error.code, "MAP_CONFIG_DIRECT_DELIVERY_UNAVAILABLE");
+    assert.equal(error.correlationId, correlationId);
+    assert.ok(!error.message.includes(correlationId));
+    return true;
+  });
+  headers["X-Maono-Project-Id"] = "42";
+  const result = await read();
+  assert.equal(result.projectId, 42);
+  assert.equal(result.correlationId, correlationId);
 });

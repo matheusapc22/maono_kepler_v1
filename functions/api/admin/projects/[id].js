@@ -1,3 +1,5 @@
+import { versionColumn, visibleProjectSql, visibilityDb } from "../../../_lib/project-trash-visibility.js";
+import { writeFence } from "../../../_lib/project-trash-write-guard.js";
 import {
   errorResponse,
   jsonResponse,
@@ -106,8 +108,8 @@ function publicAdminProject(project) {
 }
 
 async function getProjectById(env, projectId) {
-  return env.DB.prepare(
-    `SELECT
+  return visibilityDb(env).prepare(
+    `SELECT ${versionColumn(env)}
       projects.id,
       projects.name,
       projects.slug,
@@ -143,7 +145,7 @@ async function getProjectById(env, projectId) {
     LEFT JOIN organizations ON organizations.id = projects.organization_id
     LEFT JOIN users AS creator ON creator.id = projects.created_by
     LEFT JOIN users AS updater ON updater.id = projects.updated_by
-    WHERE projects.id = ?
+    WHERE projects.id = ?${visibleProjectSql(env)}
     LIMIT 1`,
   )
     .bind(projectId)
@@ -341,6 +343,7 @@ async function updateProject(env, current, body, actor) {
   }
 
   try {
+    const fence = writeFence(env, projectId, current.trash_version);
     const updated = await env.DB.prepare(
       `UPDATE projects
           SET name = ?,
@@ -353,7 +356,7 @@ async function updateProject(env, current, body, actor) {
               updated_by_name_snapshot = ?,
               updated_at = CURRENT_TIMESTAMP,
               metadata_version = metadata_version + ?
-        WHERE id = ? AND active = ? AND lifecycle_state IS ?
+        WHERE id = ? AND active = ? AND lifecycle_state IS ?${fence.sql}
         RETURNING *`,
     )
       .bind(
@@ -369,6 +372,7 @@ async function updateProject(env, current, body, actor) {
         projectId,
         current.active,
         current.lifecycle_state,
+        ...fence.args,
       )
       .first();
 

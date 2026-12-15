@@ -1,3 +1,4 @@
+import { restoreProjectTrashVisibility } from './project-trash-visibility-preservation.mjs';
 import assert from 'node:assert/strict';
 
 // Exact inverse of the separately authorized thumbnail reliability fix. The
@@ -208,6 +209,7 @@ const pipelineChanges = {
 };
 
 export function restoreApprovedPreviewPipeline(path, source) {
+  source = restoreProjectTrashVisibility(path, source);
   for (const { before, after, count } of pipelineChanges[path] ?? []) {
     assert.equal(source.split(after).length - 1, count, `exact approved preview pipeline edit: ${path}`);
     source = source.replaceAll(after, before);

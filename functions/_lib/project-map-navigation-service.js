@@ -4,7 +4,7 @@ import { can, recordAuditLog } from "./permissions.js";
 import {
   getAuthorizedProject,
   publicProject,
-} from "./projects.js";
+} from "./visible-projects.js";
 import {
   buildMapCapabilities,
   getMapPanelFeatures,

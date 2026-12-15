@@ -1,3 +1,5 @@
+import { verifyProjectDelivery } from "../../../_lib/project-delivery.js";
+import { trashGuardEnabled } from "../../../_lib/project-trash-write-guard.js";
 import {
   errorResponse,
   errorResponseFromError,
@@ -9,7 +11,7 @@ import {
   normalizeMaonoError,
 } from "../../../_lib/maono-error.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../_lib/visible-projects.js";
 import { can, recordAuditLog } from "../../../_lib/permissions.js";
 import { getDropboxClient } from "../../../_lib/dropbox-client.js";
 import {
@@ -662,7 +664,7 @@ export async function onRequest(context) {
     const expectedRevision = readExpectedRevision(request);
     assertExpectedRevision(expectedRevision, published.revision);
 
-    if (directDeliveryRequested(request)) {
+    if (directDeliveryRequested(request) && !trashGuardEnabled(env)) {
       const temporary = await withStreamStartDeadline(() =>
         createDropboxTemporaryLink(
           env,
@@ -743,6 +745,7 @@ export async function onRequest(context) {
       providerRequestId,
     } = await preparePublishedUpstream(env, project, published);
 
+    await verifyProjectDelivery(env, request, user, project, upstream.body);
     const body = withStreamInactivityWatchdog(
       upstream.body,
       STREAM_INACTIVITY_TIMEOUT_MS,
@@ -785,7 +788,7 @@ export async function onRequest(context) {
       "Cache-Control": "private, no-store, max-age=0",
       "X-Content-Type-Options": "nosniff",
       "X-Correlation-Id": correlationId,
-      "X-Maono-Config-Transport": "stream",
+      "X-Maono-Config-Transport": directDeliveryRequested(request) ? "guarded-stream" : "stream",
       "X-Maono-Stream-Integrity-Mode":
         sizeBytes > 0 ? "server-eof-byte-count" : "size-unavailable",
       "X-Maono-Project-Id": String(project.id),

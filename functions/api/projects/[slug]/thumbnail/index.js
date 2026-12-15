@@ -1,6 +1,6 @@
 import { errorResponse,jsonResponse,methodNotAllowed } from "../../../../_lib/http.js";
 import { requireSession } from "../../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../../_lib/visible-projects.js";
 import { requireProjectPermission } from "../../../../_lib/permissions.js";
 import { downloadDropboxBinaryFile,getPreviewFileNameFromConfigFile,getRevisionedPreviewFileNameFromConfigFile } from "../../../../_lib/dropbox.js";
 import { getProjectPreviewState,normalizePreviewRevision,normalizePreviewStatus,publicProjectPreview } from "../../../../_lib/project-preview.js";
@@ -53,7 +53,7 @@ async function handleGet({env,request},user,project) {
     (current.organization_file_id ?? null) === (state.organization_file_id ?? null);
   if (!sameStorage || (!requestedArtifact && snapshot(current)!==snapshot(state))) throw previewError('PROJECT_THUMBNAIL_REVISION_NOT_FOUND',404);
   const freshUser=await requireSession(env,request), freshProject=await getAuthorizedProject(env,freshUser,project.slug);
-  if (!freshProject || freshProject.id!==project.id || organization(freshProject)!==organization(project)) throw previewError('PROJECT_NOT_FOUND',404);
+  if (!freshProject || freshUser.id!==user.id || freshProject.id!==project.id || freshProject.trash_version!==project.trash_version || organization(freshProject)!==organization(project)) throw previewError('PROJECT_NOT_FOUND',404);
   await permission(env,request,freshUser,freshProject,'project.view');
   const etag=`"png-${checked.imageChecksum}"`;
   const headers={'Content-Type':'image/png','Cache-Control':'private, no-cache','ETag':etag,'Vary':'Cookie, Authorization',

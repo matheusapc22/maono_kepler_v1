@@ -10,7 +10,7 @@ import { primarySaveEnvironment } from './project-save-protocol.js';
 import { bindApplyArtifact, readApplyArtifact } from './project-change-request-apply-artifact.js';
 import { requireSession } from "./auth.js";
 import { can, recordAuditLog } from "./permissions.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import {
   PROJECT_MAP_ROUTE_MODES,
   resolveEffectiveProjectMapRoute,
@@ -138,7 +138,7 @@ async function loadOperations(db, requestId) {
 export async function requireReviewerProject(env, request, slug, { apply = false } = {}) {
   await ensureProjectChangeRequestSchema(env);
   const sessionUser = await requireSession(env, request);
-  const {user, project} = await resolveChangeProjectContext(env, sessionUser, slug);
+  const {user, project} = await resolveChangeProjectContext(env, sessionUser, slug, { durableWrite: apply });
   if (!project) {
     throw reviewError("Projeto não encontrado.", 404, "PROJECT_NOT_FOUND");
   }

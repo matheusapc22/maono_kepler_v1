@@ -1,4 +1,5 @@
-import { getDb } from "./organizations.js";
+import { visibilityDb, visibleProjectSql } from "./project-trash-visibility.js";
+import { visibleFileSql } from "./project-file-protection.js";
 
 export const ORGANIZATION_FILE_DEFAULT_LIMIT = 50;
 export const ORGANIZATION_FILE_MAX_LIMIT = 100;
@@ -238,8 +239,8 @@ export function parseOrganizationFileListQuery(request) {
   };
 }
 
-function baseWhere(organizationId, canViewGeoJson, state = "active") {
-  const where = ["f.organization_id = ?"];
+function baseWhere(organizationId, canViewGeoJson, state = "active", env = {}) {
+  const where = [`f.organization_id = ?${visibleFileSql(env, "f")}`];
   const bindings = [organizationId];
 
   if (state === "trash") {
@@ -257,7 +258,7 @@ function baseWhere(organizationId, canViewGeoJson, state = "active") {
   return { where, bindings };
 }
 
-function applyFilters(where, bindings, query) {
+function applyFilters(where, bindings, query, env) {
   if (query.search) {
     const pattern = `%${escapeLike(query.search)}%`;
     where.push(`(
@@ -274,7 +275,7 @@ function applyFilters(where, bindings, query) {
   }
 
   if (query.projectId) {
-    where.push("f.project_id = ?");
+    where.push(`f.project_id = ?${visibleProjectSql(env, "f.project_id")}`);
     bindings.push(query.projectId);
   }
 
@@ -314,14 +315,14 @@ function applyCursor(where, bindings, query) {
 export function buildOrganizationFileListSql(
   organizationId,
   query,
-  { canViewGeoJson = false, includeCursor = true } = {},
+  { canViewGeoJson = false, includeCursor = true, env = {} } = {},
 ) {
   const { where, bindings } = baseWhere(
     organizationId,
     canViewGeoJson,
-    query.state,
+    query.state, env,
   );
-  applyFilters(where, bindings, query);
+  applyFilters(where, bindings, query, env);
   if (includeCursor) applyCursor(where, bindings, query);
 
   const sort = SORTS[query.sort];
@@ -329,6 +330,7 @@ export function buildOrganizationFileListSql(
     sql: `
       SELECT
         f.*,
+        p.id AS visible_project_id,
         p.name AS project_name,
         trashed_folder.name AS trashed_from_folder_name,
         deleted_user.name AS deleted_by_name,
@@ -337,7 +339,7 @@ export function buildOrganizationFileListSql(
       FROM organization_files f
       LEFT JOIN projects p
         ON p.id = f.project_id
-       AND p.organization_id = f.organization_id
+       AND p.organization_id = f.organization_id${visibleProjectSql(env, "p.id")}
       LEFT JOIN organization_file_folders trashed_folder
         ON trashed_folder.id = f.trashed_from_folder_id
        AND trashed_folder.organization_id = f.organization_id
@@ -352,28 +354,28 @@ export function buildOrganizationFileListSql(
   };
 }
 
-function buildCountSql(organizationId, query, canViewGeoJson) {
+function buildCountSql(organizationId, query, canViewGeoJson, env) {
   const { where, bindings } = baseWhere(
     organizationId,
     canViewGeoJson,
-    query.state,
+    query.state, env,
   );
-  applyFilters(where, bindings, query);
+  applyFilters(where, bindings, query, env);
   return {
     sql: `SELECT COUNT(*) AS total FROM organization_files f WHERE ${where.join(" AND ")}`,
     bindings,
   };
 }
 
-function buildFacetWhere(organizationId, canViewGeoJson, state) {
-  return baseWhere(organizationId, canViewGeoJson, state);
+function buildFacetWhere(organizationId, canViewGeoJson, state, env) {
+  return baseWhere(organizationId, canViewGeoJson, state, env);
 }
 
 async function listFacets(env, organizationId, canViewGeoJson, state) {
-  const db = getDb(env);
-  const typeScope = buildFacetWhere(organizationId, canViewGeoJson, state);
-  const projectScope = buildFacetWhere(organizationId, canViewGeoJson, state);
-  const folderScope = buildFacetWhere(organizationId, canViewGeoJson, state);
+  const db = visibilityDb(env);
+  const typeScope = buildFacetWhere(organizationId, canViewGeoJson, state, env);
+  const projectScope = buildFacetWhere(organizationId, canViewGeoJson, state, env);
+  const folderScope = buildFacetWhere(organizationId, canViewGeoJson, state, env);
   const folderColumn =
     state === "trash" ? "f.trashed_from_folder_id" : "f.folder_id";
 
@@ -390,7 +392,7 @@ async function listFacets(env, organizationId, canViewGeoJson, state) {
       FROM organization_files f
       INNER JOIN projects p
         ON p.id = f.project_id
-       AND p.organization_id = f.organization_id
+       AND p.organization_id = f.organization_id${visibleProjectSql(env, "p.id")}
       WHERE ${projectScope.where.join(" AND ")}
         AND p.active = 1
       GROUP BY p.id, p.name
@@ -428,11 +430,11 @@ export async function listOrganizationFilesPage(
   query,
   { canViewGeoJson = false } = {},
 ) {
-  const db = getDb(env);
+  const db = visibilityDb(env);
   const pageSql = buildOrganizationFileListSql(organizationId, query, {
-    canViewGeoJson,
+    canViewGeoJson, env,
   });
-  const countSql = buildCountSql(organizationId, query, canViewGeoJson);
+  const countSql = buildCountSql(organizationId, query, canViewGeoJson, env);
 
   const [pageResult, countResult, facets] = await Promise.all([
     db.prepare(pageSql.sql).bind(...pageSql.bindings).all(),

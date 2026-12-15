@@ -219,9 +219,10 @@ test('sidebar counts distinguish unknown session defaults, valid cached counts, 
   const start = projects.indexOf('  const currentAllProjectsRead =');
   const end = projects.indexOf('\n\n  useEffect(', start);
   const code = transformSync(projects.slice(start, end), { loader: 'ts', target: 'es2022' }).code;
-  const count = new Function('allProjectsReadState', 'activeOrganizationKey', 'projectContextIsCurrent', 'allProjects', 'sessionProjects', 'useMemo', `${code}; return activeProjectsCount;`);
-  const get = (readState, all, session, organizationKey = '1') => count(readState, organizationKey, true, all, session, callback => callback());
+  const count = new Function('allProjectsReadState', 'activeOrganizationKey', 'projectContextIsCurrent', 'allProjects', 'sessionProjects', 'sessionSnapshotExpired', 'useMemo', `${code}; return activeProjectsCount;`);
+  const get = (readState, all, session, organizationKey = '1', expired = false) => count(readState, organizationKey, true, all, session, expired, callback => callback());
   assert.equal(get(null, [], []), null);
+  assert.equal(get(null, [], [{ active: true }], '1', true), null);
   assert.equal(get(null, [], [{ active: true }, { active: false }]), 1);
   assert.equal(get({ organizationKey: '1', status: 'ready' }, [], [{ active: true }]), 0);
   assert.equal(get({ organizationKey: '1', status: 'ready' }, [{ active: true }], []), 1);

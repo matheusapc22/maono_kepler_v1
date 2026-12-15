@@ -1,3 +1,4 @@
+import { visibleFileSql } from "../../../_lib/project-file-protection.js";
 import {
   assertFileStillUnlinked,
   UNLINKED_PROJECT_FILE_SQL,
@@ -79,7 +80,7 @@ async function getOrganizationFile(env, fileId) {
   return env.DB.prepare(
     `SELECT *
      FROM organization_files
-     WHERE id = ?
+     WHERE id = ?${visibleFileSql(env)}
      LIMIT 1`,
   )
     .bind(fileId)

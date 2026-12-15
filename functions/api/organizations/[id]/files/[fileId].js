@@ -1,6 +1,5 @@
 import { requireOrganizationPermission } from "../../../../_lib/permissions.js";
 import {
-  findRowByIdAndOrganization,
   getOrganizationOrThrow,
   getRouteParam,
   jsonResponse,
@@ -9,6 +8,7 @@ import {
   readJsonBody,
 } from "../../../../_lib/organizations.js";
 import {
+  findVisibleOrganizationFile,
   organizationFileErrorResponse,
   organizationFileRequestId,
   publicOrganizationFile,
@@ -83,9 +83,8 @@ export async function onRequestPatch({ env, request, params }) {
     );
 
     await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
+    const file = await findVisibleOrganizationFile(
       env,
-      "organization_files",
       fileId,
       organizationId,
     );
@@ -170,9 +169,8 @@ export async function onRequestDelete({ env, request, params }) {
     );
 
     await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
+    const file = await findVisibleOrganizationFile(
       env,
-      "organization_files",
       fileId,
       organizationId,
     );

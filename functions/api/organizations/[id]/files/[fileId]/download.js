@@ -1,7 +1,7 @@
+import { trashGuardEnabled } from "../../../../../_lib/project-trash-write-guard.js";
 import { requireOrganizationPermission } from "../../../../../_lib/permissions.js";
 import {
   fileDownloadHeaders,
-  findRowByIdAndOrganization,
   getFileDropboxPath,
   getOrganizationOrThrow,
   getRouteParam,
@@ -10,6 +10,7 @@ import {
 } from "../../../../../_lib/organizations.js";
 import {
   downloadOrganizationBinary,
+  findVisibleOrganizationFile,
   organizationFileErrorResponse,
   organizationFileRequestId,
   recordOrganizationFileAudit,
@@ -56,9 +57,8 @@ export async function onRequestGet({ env, request, params }) {
     );
 
     const organization = await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
+    const file = await findVisibleOrganizationFile(
       env,
-      "organization_files",
       fileId,
       organizationId,
     );
@@ -109,6 +109,19 @@ export async function onRequestGet({ env, request, params }) {
     }
 
     const dropboxResponse = await downloadOrganizationBinary(env, dropboxPath);
+    if (trashGuardEnabled(env)) {
+      try {
+        const current = await findVisibleOrganizationFile(env, fileId, organizationId);
+        if (!current || getFileDropboxPath(current) !== dropboxPath) {
+          throw Object.assign(new Error("Arquivo não encontrado."), {
+            status: 404, code: "ORGANIZATION_FILE_NOT_FOUND", stage: "file.lookup",
+          });
+        }
+      } catch (error) {
+        try { await dropboxResponse.body?.cancel(); } catch { /* best effort */ }
+        throw error;
+      }
+    }
 
     await recordOrganizationFileAudit(env, {
       request,

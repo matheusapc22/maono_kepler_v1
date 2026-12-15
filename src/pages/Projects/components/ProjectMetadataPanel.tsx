@@ -21,6 +21,8 @@ import "./project-metadata-panel.css";
 type ProjectMetadataPanelProps = {
   project: ProjectListItem | null;
   open: boolean;
+  suspended?: boolean;
+  onAccessLost?: () => void;
   onClose: () => void;
   onUpdated: (project: ProjectListItem) => void;
 };
@@ -105,9 +107,13 @@ function metadataActorName(
 const ProjectMetadataPanel: React.FC<ProjectMetadataPanelProps> = ({
   project,
   open,
+  suspended = false,
+  onAccessLost,
   onClose,
   onUpdated,
 }) => {
+  const accessLostRef = useRef(onAccessLost);
+  accessLostRef.current = onAccessLost;
   const titleId = useId();
   const descriptionId = useId();
   const drawerRef = useRef<HTMLElement | null>(null);
@@ -184,6 +190,9 @@ const ProjectMetadataPanel: React.FC<ProjectMetadataPanelProps> = ({
         return;
       }
 
+      if (requestFailure instanceof ProjectMetadataApiError && [401, 403, 404].includes(requestFailure.status)) {
+        accessLostRef.current?.();
+      }
       setStatus("error");
       setNotice(normalizeUserError(requestFailure).message);
     } finally {
@@ -412,12 +421,16 @@ const ProjectMetadataPanel: React.FC<ProjectMetadataPanelProps> = ({
         requestFailure instanceof ProjectMetadataApiError &&
         requestFailure.status === 409
       ) {
+        accessLostRef.current?.();
         setConflictProject(requestFailure.currentProject);
         setStatus("conflict");
         setNotice(normalizeUserError(requestFailure).message);
         return;
       }
 
+      if (requestFailure instanceof ProjectMetadataApiError && [401, 403, 404].includes(requestFailure.status)) {
+        accessLostRef.current?.();
+      }
       setStatus("error");
       setNotice(normalizeUserError(requestFailure).message);
     }
@@ -432,7 +445,7 @@ const ProjectMetadataPanel: React.FC<ProjectMetadataPanelProps> = ({
     void loadMetadata();
   }
 
-  if (!open || typeof document === "undefined") {
+  if (!open || suspended || typeof document === "undefined") {
     return null;
   }
 

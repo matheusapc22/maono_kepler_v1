@@ -1,3 +1,4 @@
+import { activateProjectThumbnailCacheContext } from "./Projects/components/project-card-utils";
 import {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isRegionAccessDenied } from "../components/loading/region-loading-policy";
@@ -278,6 +279,7 @@ const ProjectsPage: React.FC = () => {
   // Overlays reconcile list responses started while a favorite write is pending.
   // A fresh read after completion becomes authoritative again.
   const favoriteOverridesRef = useRef(new Map<string, { organizationKey: string; favorite: boolean; pending: boolean; project?: ProjectListItem }>());
+  const [sessionSnapshotExpired, setSessionSnapshotExpired] = useState(false);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [organizationTransitionPending, setOrganizationTransitionPending] =
     useState(false);
@@ -398,7 +400,10 @@ const ProjectsPage: React.FC = () => {
         }
 
         const overrides = new Map([...requestFavoriteOverrides, ...favoriteOverridesRef.current]);
-        const reconciled = projects.map(project => {
+        const reconciled = projects.filter(project => {
+          const org = project.organizationId ?? project.organization_id;
+          return org == null || String(org) === requestOrganizationKey;
+        }).map(project => {
           const override = overrides.get(project.slug);
           return override?.organizationKey === requestOrganizationKey ? { ...project, favorite: override.favorite, favorited: override.favorite } : project;
         }).filter(project => section !== "favorites" || Boolean(project.favorite || project.favorited));
@@ -471,6 +476,42 @@ const ProjectsPage: React.FC = () => {
     };
   }, [authenticated, loadProjectSection, loading, sidebarSection]);
 
+  // A restored document may still hold a list and pending favorite writes
+  // from before an archive, permission change, or organization switch.
+  const revalidateProjects = useCallback(() => {
+    if (loading || !authenticated || !isProjectSection(sidebarSection)) return;
+    favoriteContextEpochRef.current.value += 1;
+    favoriteOverridesRef.current.clear();
+    setFavoriteBusySlugs({});
+    setProjectActionError(null);
+    setSessionSnapshotExpired(true);
+    activateProjectThumbnailCacheContext(null);
+    projectDataKeyRef.current = null;
+    setProjectDataKey(null);
+    setLoadedProjectSection(null);
+    setAllProjects([]);
+    setAllProjectsReadState(null);
+    setProjectItems([]);
+    void loadProjectSection(sidebarSection);
+  }, [authenticated, loading, sidebarSection, loadProjectSection]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") revalidateProjects();
+    };
+    const onRestore = (event: PageTransitionEvent) => {
+      if (event.persisted) revalidateProjects();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onRestore);
+    window.addEventListener("online", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onRestore);
+      window.removeEventListener("online", onVisible);
+    };
+  }, [revalidateProjects]);
+
   const projectContextIsCurrent =
     projectsContextKey === activeOrganizationKey;
   const projectPresentation = useInitialLoadingPresentation({
@@ -532,14 +573,14 @@ const ProjectsPage: React.FC = () => {
     const source = currentAllProjectsRead === "denied" ? []
       : projectContextIsCurrent && currentAllProjectsRead === "ready"
         ? allProjects
-        : sessionProjects;
+        : sessionSnapshotExpired ? [] : sessionProjects;
 
     return source.filter((project) => project.active !== false);
-  }, [allProjects, currentAllProjectsRead, projectContextIsCurrent, sessionProjects]);
+  }, [allProjects, currentAllProjectsRead, projectContextIsCurrent, sessionProjects, sessionSnapshotExpired]);
   // An empty normalized session may also mean unavailable list metadata. Only
   // a completed all-projects read proves zero; nonempty authorized cache is usable.
   const activeProjectsCount = currentAllProjectsRead === "denied" ? null
-    : currentAllProjectsRead === "ready" || sessionProjects.length > 0 ? activeProjects.length : null;
+    : currentAllProjectsRead === "ready" || (!sessionSnapshotExpired && sessionProjects.length > 0) ? activeProjects.length : null;
 
   useEffect(() => {
     if (!loading && !authenticated) {
@@ -654,6 +695,11 @@ const ProjectsPage: React.FC = () => {
       });
     } catch (requestFailure) {
       if (!contextIsCurrent()) return;
+      const status = Number((requestFailure as { status?: number })?.status);
+      if (isRegionAccessDenied(requestFailure) || status === 404 || status === 409) {
+        revalidateProjects();
+        return;
+      }
       favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite: previousFavorite, pending: false });
       setAllProjects(current => patchFavorite(current, previousFavorite));
       setProjectItems(current => {
@@ -777,7 +823,7 @@ const ProjectsPage: React.FC = () => {
                 }
                 onFavoriteToggle={handleFavoriteToggle}
                 onProjectUpdated={handleProjectUpdated}
-                onRetry={() => loadProjectSection(sidebarSection)}
+                onRetry={revalidateProjects}
               />
             ) : (
               <ProjectsSectionRouter
