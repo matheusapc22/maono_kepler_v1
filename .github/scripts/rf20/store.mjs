@@ -1,3 +1,5 @@
+import { requestOnce } from "./transport.mjs";
+
 // This file can be checked out independently of the product. The contract test
 // pins this public account identifier to production-acceptance-lib.mjs.
 const CF_ACCOUNT_ID = "09d455fa1cf988b0d9db89987b73eaff";
@@ -91,7 +93,7 @@ async function readBody(response, maxBytes, signal) {
   return Buffer.concat(chunks, total);
 }
 
-function initialize({ mode, windowId, capabilities, fetchImpl = fetch, now = Date.now, ...extra }) {
+function initialize({ mode, windowId, capabilities, fetchImpl = requestOnce, now = Date.now, ...extra }) {
   check(typeof windowId === "string" && WINDOW.test(windowId) && typeof fetchImpl === "function" &&
     typeof now === "function" && Object.keys(extra).length === 0);
   const { get, put, expires } = parse(mode, capabilities, now());

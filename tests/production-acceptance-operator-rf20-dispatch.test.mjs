@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { dispatch, verifyManifest } from "../.github/scripts/rf20/dispatch.mjs";
+import { requestOnce } from "../.github/scripts/rf20/transport.mjs";
 
 const workflow = (await readFile(new URL("../.github/workflows/production-acceptance-operator.yml", import.meta.url),
   "utf8")).replaceAll("\r\n", "\n");
@@ -42,7 +43,8 @@ function storage(data) {
     async save(name, value) { assert.ok(!data.has(name)); data.set(name, value); },
   });
 }
-const grant = () => new Map([["window.json", bytes({ controlSha: control, storageSha256: digest("storage-test") })]]);
+const grant = () => new Map([["window.json", bytes({ controlSha: control, storageSha256: digest("storage-test"),
+  expectedCommit: sha, workflowRunId: "42" })]]);
 
 test("RF20 operates only behind validate and the protected environment on a hosted runner", () => {
   assert.match(workflow, /permissions:\n  contents: read\n\nconcurrency:\n  group: maono-production-acceptance/);
@@ -106,7 +108,8 @@ for (const mode of Object.keys(confirmation)) test("RF20 fixed operator contract
   const operations = [];
   await dispatch(env, async () => {
     assert.equal(Object.keys(env).some(k => k.startsWith("MAONO_ACCEPTANCE_RF20_")), false);
-    return { async main(args, request, { store }) {
+    return { async main(args, request, { store, fetchImpl }) {
+      assert.equal(fetchImpl, requestOnce);
       operations.push("main");
       assert.deepEqual(args, ["--mode", mode, "--suite", suite, "--organization-id", "12",
         "--project-slug", "fixture-project", "--expected-commit", sha, "--report", join(tmpdir(), "rf20-summary.json")]);
@@ -137,7 +140,9 @@ for (const mode of Object.keys(confirmation)) test("RF20 fixed operator contract
 test("RF20 denies missing grants, stale versions and invalid modes before loading the product", async () => {
   for (const patch of [{ GITHUB_ACTIONS: "false" }, { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_ACTOR: "other" },
     { GITHUB_REF: "refs/tags/main" }, { GITHUB_REPOSITORY: "other/repo" }, { GITHUB_WORKFLOW_REF: "another" },
-    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_RUN_ID: "" }, { RUNNER_DEBUG: "1" }, { GITHUB_SHA: "e".repeat(40) },
+    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_RUN_ID: "" }, { GITHUB_RUN_ID: "43" },
+    { EXPECTED_PRODUCT_SHA: control, VALIDATED_RELEASE_SHA: control },
+    { RUNNER_DEBUG: "1" }, { GITHUB_SHA: "e".repeat(40) },
     { MODE: "describe" }, { SUITE: suite + " " }, { CONFIRMATION: "continue" }, { ORG_ID: "9007199254740992" },
     { PROJECT_SLUG: "other/test" }, { VALIDATED_RELEASE_SHA: "" }, { EXPECTED_PRODUCT_SHA: "b".repeat(40) },
     { MAONO_PAGES_WINDOW_OWNER: "admin" }, { MAONO_ACCEPTANCE_RF20_PAGES_READ_TOKEN: "" },
@@ -150,4 +155,15 @@ test("RF20 denies missing grants, stale versions and invalid modes before loadin
   }
   await assert.rejects(dispatch(environment("run"), async () => ({ main: async () => 1 }), storage(grant())),
     /RF20_DISPATCH_REFUSED/);
+});
+
+test("RF20 detects replacement of the decision between dispatch and operator", async () => {
+  const data = grant();
+  await assert.rejects(dispatch(environment("run"), async () => ({
+    async main(args, env, { store }) {
+      data.set("window.json", Buffer.concat([data.get("window.json"), Buffer.from("\n")]));
+      await store.read("window.json");
+      return 0;
+    },
+  }), storage(data)), /RF20_DISPATCH_REFUSED/);
 });

@@ -41,7 +41,9 @@ Assinar cada objeto e método separadamente, sem URL, `?`, duplicatas ou parâme
 
 Antes de admitir qualquer modo, validar o contrato em ambiente privado descartável, com objetos sintéticos e sem acesso à aplicação. Conferir a [API S3 do R2](https://developers.cloudflare.com/r2/api/s3/api/) e as [assinaturas temporárias](https://developers.cloudflare.com/r2/api/s3/presigned-urls/). Demonstrar que apenas um de dois PUTs concorrentes cria o objeto e que a releitura sem cache preserva os bytes entre jobs. Confirmar a rejeição de caminho ou método divergente e de assinatura vencida ou revogada. Testar revogação no emissor, pois trocar o segredo do Environment não invalida uma assinatura já entregue. Registrar a prova sanitizada.
 
-O adaptador exige HTTP 200, limita cada solicitação a 15 segundos e aceita até 2.000.000 bytes por JSON e 8.000.000 por PNG, sem redirecionamento ou repetição.
+O adaptador exige HTTP 200, limita cada solicitação a 15 segundos e aceita até 2.000.000 bytes por JSON e 8.000.000 por PNG. O transporte Node usa uma requisição HTTPS por chamada, sem redirecionamento ou reenvio automático após HTTP 421. O operador usa o mesmo transporte no login, nas consultas e na restauração. O navegador tem seu próprio controle de envio único.
+
+Exigir sucesso do job e dos recibos verificados em conjunto. Uma falha na releitura após PUT pode deixar o relatório gravado, inclusive com conteúdo coerente. Mesmo nesse caso, manter a reserva e investigar a operação incompleta sem repetir a gravação.
 
 ## Sequência e reversão
 

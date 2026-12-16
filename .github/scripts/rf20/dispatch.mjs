@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createStore } from "./store.mjs";
+import { requestOnce } from "./transport.mjs";
 
 const repository = "matheusapc22/maono_kepler_v1";
 const workflow = repository + "/.github/workflows/production-acceptance-operator.yml@refs/heads/main";
@@ -71,12 +72,16 @@ export async function dispatch(e, load = loadProduct, buildStore = createStore) 
   const storage = buildStore({ mode: e.MODE, windowId: e.MAONO_PAGES_WINDOW_OWNER.slice(5), capabilities });
   const control = e.GITHUB_SHA;
   const storageSha256 = createHash("sha256").update(capabilities).digest("hex");
+  let initialDecision;
   const store = Object.freeze({
     async read(name) {
       const bytes = await storage.read(name);
       if (name === "window.json") {
         const grant = JSON.parse(bytes);
-        requireCondition(grant.controlSha === control && grant.storageSha256 === storageSha256);
+        requireCondition(grant.controlSha === control && grant.storageSha256 === storageSha256 &&
+          grant.workflowRunId === env.GITHUB_RUN_ID && grant.expectedCommit === e.VALIDATED_RELEASE_SHA);
+        initialDecision ??= Buffer.from(bytes);
+        requireCondition(initialDecision.equals(bytes));
       }
       if (name === "preflight.json") requireCondition(JSON.parse(bytes).controlSha === control);
       return bytes;
@@ -98,7 +103,7 @@ export async function dispatch(e, load = loadProduct, buildStore = createStore) 
     "--project-slug", e.PROJECT_SLUG, "--expected-commit", e.VALIDATED_RELEASE_SHA,
     "--report", resolve(e.RUNNER_TEMP, "rf20-summary.json")];
   const { main } = await load();
-  requireCondition(await main(args, env, { store }) === 0);
+  requireCondition(await main(args, env, { store, fetchImpl: requestOnce }) === 0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

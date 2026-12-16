@@ -162,6 +162,7 @@ jobs:
           node --check .github/scripts/acceptance-browser/smoke.mjs
           node --check .github/scripts/rf20/dispatch.mjs
           node --check .github/scripts/rf20/store.mjs
+          node --check .github/scripts/rf20/transport.mjs
       - name: Validate acceptance operator contracts
         run: node --test tests/production-acceptance-operator*.test.mjs
 

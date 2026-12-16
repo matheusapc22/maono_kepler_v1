@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import https from "node:https";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { createStore } from "../.github/scripts/rf20/store.mjs";
 import { CF_ACCOUNT_ID } from "../scripts/acceptance/production-acceptance-lib.mjs";
@@ -267,4 +270,34 @@ test("RF20 R2 rechecks expiration at use and bounds in-flight requests by signat
   await assert.rejects(store.read("preflight.json"), failure);
   await assert.rejects(store.save("armed.json", bytes({})), failure);
   assert.equal(count, 1);
+});
+
+test("RF20 R2 default transport refuses 421, verifies a successful PUT and never replays a lost receipt", async t => {
+  const calls = [];
+  const data = bytes({ receipt: true });
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fallback"); });
+  t.mock.method(https, "request", (url, opts, receive) => {
+    const req = new EventEmitter();
+    req.end = body => {
+      calls.push(opts.method);
+      const name = url.pathname.split("/").at(-1);
+      assert.equal(url.href, prefix + name + "?" + label(opts.method, name));
+      if (opts.method === "PUT") {
+        assert.equal(opts.headers["if-none-match"], "*");
+        assert.deepEqual(body, data);
+      }
+      const msg = Readable.from(body ? [] : [data], { objectMode: false });
+      const statusCode = [421, 200, 200, 200, 421][calls.length - 1];
+      receive(Object.assign(msg, { statusCode, rawHeaders: [], headers: {} }));
+    };
+    return req;
+  });
+  const store = createStore(options("run", undefined));
+  await assert.rejects(store.save("armed.json", data), failure);
+  await assert.rejects(store.save("armed.json", data), failure);
+  assert.deepEqual(calls, ["PUT"]);
+  await store.save("restoring.json", data);
+  await assert.rejects(store.save("restored.json", data), failure);
+  await assert.rejects(store.save("restored.json", data), failure);
+  assert.deepEqual(calls, ["PUT", "PUT", "GET", "PUT", "GET"]);
 });
