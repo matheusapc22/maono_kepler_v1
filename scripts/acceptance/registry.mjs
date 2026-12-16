@@ -6,6 +6,7 @@ import * as cc03 from "./suites/cc03-command-lifecycle.mjs";
 import * as cc03Recovery from "./suites/cc03-recover-ticket-5.mjs";
 import * as cc07 from "./suites/cc07-notifications.mjs";
 import * as organizationReadiness from "./suites/organization-management-readiness.mjs";
+import * as rf20 from "./suites/rf20-project-metadata-time.mjs";
 import { fail, validateManifest } from "./production-acceptance-lib.mjs";
 
 const suites = new Map([
@@ -17,6 +18,7 @@ const suites = new Map([
   [cc04.manifest.id, cc04],
   [durableSave.manifest.id, durableSave],
   [durablePreview.manifest.id, durablePreview],
+  [rf20.manifest.id, rf20],
 ]);
 
 export function listSuites() {

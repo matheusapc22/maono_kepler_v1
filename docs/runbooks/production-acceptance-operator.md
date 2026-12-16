@@ -10,9 +10,14 @@ Fluxo:
 
 `CI normal → preflight → aprovação humana → acceptance controlado → cleanup → restauração de configuração → evidência`
 
-O operador é genérico. Cada funcionalidade registra uma **suite versionada** em `scripts/acceptance/suites/`. As suites registradas são `cc04-selective-access`, `durable-project-save` e
-`durable-project-preview`. As duas suites duráveis automatizam somente o editor;
+O operador é genérico. Cada funcionalidade registra uma **suite versionada** em `scripts/acceptance/suites/`. Consulte o [registro de suítes](../../scripts/acceptance/registry.mjs) para a lista vigente. As duas suites duráveis automatizam somente o editor;
 inventário administrativo e limpeza são etapas humanas separadas.
+
+## RF-20 • Horários do histórico de projetos
+
+A suíte `rf20-project-metadata-time` usa o contrato [TZ-09](rf20-project-metadata-time.md).
+O registro no produto permite a descrição e os testes sintéticos. A janela permanece bloqueada até a
+integração separada do dispatcher protegido em `main`, o preflight e a decisão explícita de execução.
 
 ## GitHub Environment
 

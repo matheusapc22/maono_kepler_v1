@@ -49,6 +49,10 @@ jobs:
           VITE_ASYNC_PROJECT_THUMBNAIL: 'true'
           VITE_POINT_CLUSTERING_V1: 'true'
         run: npm run build
+      - name: Exercise RF-20 metadata history in offline Chromium
+        env:
+          RF20_OFFLINE_BROWSER: '1'
+        run: node --test tests/production-acceptance-operator-rf20-browser.test.mjs
       - name: Test acceptance assertions against synthetic local accounts and HTTP storage
         run: npx playwright test --config=playwright.production-acceptance.config.ts
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
