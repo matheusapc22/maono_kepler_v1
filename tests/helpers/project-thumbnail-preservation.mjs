@@ -25,7 +25,7 @@ const pipelineChanges = {
   "functions/_lib/project-list.js": [
     {
       "before": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview } from \"./project-preview.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
-      "after": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview, previewProjectSelect } from \"./project-preview.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
+      "after": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview, previewProjectSelect } from \"./project-preview.js\";\nimport { projectEventTimes } from \"./project-instant.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
       "count": 1
     },
     {

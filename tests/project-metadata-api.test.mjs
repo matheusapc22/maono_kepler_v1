@@ -5,6 +5,7 @@ import { onRequest as metadata } from "../functions/api/projects/[slug]/metadata
 import { onRequest as listProjects } from "../functions/api/projects/index.js";
 import { onRequest as recentProjects } from "../functions/api/projects/recent.js";
 import { onRequest as favoriteProjects } from "../functions/api/projects/favorites.js";
+import { onRequest as readSession } from "../functions/api/session.js";
 import { persistenceFixture } from "./helpers/project-persistence-fixture.mjs";
 
 const metadataUrl = new URL(
@@ -201,6 +202,15 @@ function metadataFixture(t) {
     list: async (userId = 1) => (await request(listProjects, "", { userId })).projects,
     recent: async () => (await request(recentProjects, "/recent")).projects,
     favorites: async () => (await request(favoriteProjects, "/favorites")).projects,
+    session: async (userId = 1) => {
+      const response = await readSession({
+        env, request: new Request("https://offline.invalid/api/session", { headers: headers(userId) }),
+      });
+      const result = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(result.authenticated, true);
+      return result.projects;
+    },
   };
 }
 
@@ -236,6 +246,11 @@ test("TZ-07 | SQLite, PATCH, recarga e listagens representam o mesmo instante UT
   assert.equal(saved.updatedAt, raw.updated_at.replace(" ", "T") + "Z");
   assert.equal(saved.metadataVersion, raw.metadata_version);
   assert.deepEqual((await f.read()).project, saved);
+  const [fallback] = await f.session();
+  assert.equal(fallback.id, saved.id);
+  assert.equal(fallback.createdAt, saved.createdAt);
+  assert.equal(fallback.updatedAt, saved.updatedAt);
+  assert.deepEqual(await f.session(2), []);
   for (const list of [f.list, f.recent, f.favorites]) {
     const [item] = await list();
     assert.equal(item.id, saved.id);
@@ -262,7 +277,7 @@ test("TZ-07 | GET e lista preservam frações e não recuperam texto inválido d
   const setTimes = f.db.prepare("UPDATE projects SET created_at = ?, updated_at = ? WHERE id = 1");
   setTimes.run("2026-12-14 20:29:07.045678", "2026-12-14T17:29:07.045678-03:00");
   const original = f.project();
-  for (const item of [(await f.read()).project, ...(await f.list())]) {
+  for (const item of [(await f.read()).project, ...(await f.list()), ...(await f.session())]) {
     assert.equal(item.createdAt, "2026-12-14T20:29:07.045678Z");
     assert.equal(item.updatedAt, item.createdAt);
   }
@@ -270,7 +285,7 @@ test("TZ-07 | GET e lista preservam frações e não recuperam texto inválido d
   setTimes.run("2026-02-30 12:00:00", "2026-12-14");
   const projects = await f.list();
   assert.equal(projects.length, 1);
-  for (const item of [(await f.read()).project, ...projects]) {
+  for (const item of [(await f.read()).project, ...projects, ...(await f.session())]) {
     for (const key of ["createdAt", "updatedAt", "created_at", "updated_at"]) {
       assert.equal(Object.hasOwn(item, key), false, key);
     }

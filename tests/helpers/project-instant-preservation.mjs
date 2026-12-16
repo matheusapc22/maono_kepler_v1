@@ -6,7 +6,7 @@ const changes = {
   "functions/_lib/project-list.js": [
     {
       "before": "    lifecycle: base.lifecycle ?? null,\n    thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,\n    createdAt:\n      base.createdAt ??\n      base.created_at ??\n      project?.created_at ??\n      undefined,\n    updatedAt:\n      base.updatedAt ??\n      base.updated_at ??\n      project?.updated_at ??\n      undefined,\n    ...publicProjectPreview(project),\n    favorite: favoriteProjectIds.has(Number(id)),\n",
-      "after": "    lifecycle: base.lifecycle ?? null,\n    thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,\n    createdAt: base.createdAt,\n    updatedAt: base.updatedAt,\n    ...publicProjectPreview(project),\n    favorite: favoriteProjectIds.has(Number(id)),\n"
+      "after": "    lifecycle: base.lifecycle ?? null,\n    thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,\n    ...projectEventTimes(base),\n    ...publicProjectPreview(project),\n    favorite: favoriteProjectIds.has(Number(id)),\n"
     }
   ],
   "src/pages/Projects/components/ProjectCard.tsx": [

@@ -6,7 +6,7 @@ import { restoreMaonoSelect } from "./helpers/maono-select-preservation.mjs";
 import { restoreApprovedDocumentHelperRemoval } from "./helpers/document-helper-preservation.mjs";
 import { restoreTicketVisualExtraction } from './helpers/ticket-visual-preservation.mjs';
 import { restoreTicketRefreshFocusStyles } from './helpers/ticket-refresh-focus-preservation.mjs';
-import { normalizeProjectInstant } from "../functions/_lib/project-instant.js";
+import { normalizeProjectInstant, projectEventTimes } from "../functions/_lib/project-instant.js";
 import { serializePublicProjectMetadata } from "../functions/_lib/project-service.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +29,10 @@ const { formatMetadataDate, formatAbsoluteProjectDate, parseProjectDate } = awai
 
 test("TZ-01 | o SQL UTC de Projetos chega ao painel e ao card no horário de Brasília", () => {
   const value = "2026-12-14 20:29:00";
-  const dto = serializePublicProjectMetadata({ created_at: value, updated_at: value });
+  const metadata = serializePublicProjectMetadata({ created_at: value, updated_at: value });
+  const dto = projectEventTimes(metadata);
+  assert.deepEqual(Object.keys(dto), ["createdAt", "updatedAt"]);
+  assert.equal(metadata.createdAt, value);
   assert.equal(dto.createdAt, "2026-12-14T20:29:00Z");
   assert.equal(dto.updatedAt, dto.createdAt);
   assert.match(formatMetadataDate(dto.createdAt), /14.*dez.*2026.*17:29/);

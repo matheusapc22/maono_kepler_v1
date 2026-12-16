@@ -26,3 +26,12 @@ export function normalizeProjectInstant(value) {
   }
   return utc.toISOString().slice(0, 19) + fraction + "Z";
 }
+
+// Only project event fields from a public DTO. Never spread a database row
+// into a response or change the underlying service's persistence contract.
+export function projectEventTimes({ createdAt, updatedAt }) {
+  return {
+    createdAt: normalizeProjectInstant(createdAt),
+    updatedAt: normalizeProjectInstant(updatedAt),
+  };
+}
