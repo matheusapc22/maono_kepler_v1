@@ -1,3 +1,4 @@
+import { hasPreparedCentralCustomer } from "./central-customer-preparation.js";
 import { ticketWipGuard } from "./ticket-flow.js";
 import { getDb, getTableColumns, tableExists } from "./organizations.js";
 import {
@@ -70,8 +71,7 @@ export function isTicketCommandsEnabled(env) {
   return String(env?.MAONO_TICKET_COMMANDS_ENABLED || "").trim().toLowerCase() === "true";
 }
 
-export async function getTicketCommandCapability(env, organizationId) {
-  if (!isTicketCommandsEnabled(env) || !isTicketTriageEnabled(env)) return false;
+export async function hasTicketCommandSchema(env) {
   try {
     const columns = await getTableColumns(env, "organization_tickets");
     if (![...TICKET_TRIAGE_COLUMNS, ...COMMAND_COLUMNS].every((column) => columns.has(column))) return false;
@@ -86,10 +86,19 @@ export async function getTicketCommandCapability(env, organizationId) {
     const present = new Set((schemaObjects?.results || []).map((row) => `${row.type}:${row.name}`));
     if (!REQUIRED_TRIGGERS.every((name) => present.has(`trigger:${name}`)) ||
         !REQUIRED_INDEXES.every((name) => present.has(`index:${name}`))) return false;
+    return true;
+  } catch (error) {
+    if (error?.code === "TABLE_NOT_FOUND") return false;
+    throw error;
+  }
+}
+export async function getTicketCommandCapability(env, organizationId) {
+  if (!isTicketCommandsEnabled(env) || !isTicketTriageEnabled(env) || !(await hasTicketCommandSchema(env))) return false;
+  try {
     const marker = await getDb(env).prepare(`SELECT * FROM ticket_command_backfills
       WHERE organization_id = ? AND status = 'ready' AND schema_version = 1
         AND pending_count = 0 AND skipped_count = 0 AND completed_at IS NOT NULL`).bind(organizationId).first();
-    if (!marker) return false;
+    if (!marker && !(await hasPreparedCentralCustomer(env, organizationId))) return false;
     if (await tableExists(env, "tickets")) {
       const legacy = await getTableColumns(env, "tickets");
       if (!legacy.has("id") || !legacy.has("organization_id")) return false;

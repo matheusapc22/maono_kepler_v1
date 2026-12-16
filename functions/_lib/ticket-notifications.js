@@ -1,3 +1,5 @@
+import { centralNoticePreference, centralRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
+import { centralNotificationEpochEnabled, centralNotificationEpochPredicate, hasCentralNotificationEpochSchema, centralNotificationDeliveryOpen, centralNotificationOrganizationCutoff, readCentralNoticeAuthorization, centralNoticeAuthorizationGuard } from './central-notification-epoch.js';
 import {feedbackDeliveryAllowed,feedbackFence} from './ticket-feedback.js';
 import { getDb, getTableColumns, tableExists } from './organizations.js';
 import { can } from './permissions.js';
@@ -28,8 +30,14 @@ export function notificationOrganizations(env) {
 }
 export async function notificationReady(env, consumer = false) {
   if (!enabled(env[consumer ? 'MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED' : 'MAONO_TICKET_NOTIFICATIONS_ENABLED'])) return false;
-  notificationStart(env);
-  notificationOrganizations(env);
+  if (centralNotificationEpochEnabled(env)) {
+    if (env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON) throw notificationError('CENTRAL_NOTIFICATION_MODES_CONFLICT');
+    if (!(await hasCentralNotificationEpochSchema(env))) throw notificationError('CENTRAL_NOTIFICATION_EPOCH_SCHEMA_REQUIRED');
+    if (!(await hasCentralRecipientPreferenceSchema(env))) throw notificationError('CENTRAL_NOTIFICATION_PREFERENCE_SCHEMA_REQUIRED');
+  } else {
+    notificationStart(env);
+    notificationOrganizations(env);
+  }
   if (consumer && !['local','production'].includes(String(env.MAONO_RUNTIME_ENV || '').toLowerCase())) {
     throw notificationError('TICKET_NOTIFICATION_RUNTIME_DENIED');
   }
@@ -66,9 +74,16 @@ const leaseSql = `EXISTS (SELECT 1 FROM ticket_command_outbox o WHERE o.id=?
 export async function consumeTicketNotifications(env, { now = Date.now, batchSize = 10 } = {}) {
   if (!(await notificationReady(env, true))) return { enabled: false, claimed: 0 };
   const policy=notificationAcceptancePolicy(env,now()),guard=notificationAcceptanceScope(policy);
+  const epochMode=centralNotificationEpochEnabled(env);
+  if (epochMode && policy) throw notificationError('CENTRAL_NOTIFICATION_MODES_CONFLICT');
+  if (epochMode && !(await centralNotificationDeliveryOpen(env))) return {enabled:false,claimed:0};
+  const epoch=alias=>epochMode?centralNotificationEpochPredicate(alias):'1=1';
+  const deliveryLease=epochMode?`EXISTS (SELECT 1 FROM ticket_command_outbox o WHERE o.id=?
+    AND o.status='processing' AND o.notification_token=? AND o.notification_lease_until>? AND ${epoch('o')})`:leaseSql;
   if(policy&&!policy.active)return {enabled:false,claimed:0,windowClosed:true};
-  const db = getDb(env), start = notificationStart(env);
-  const organizations=notificationOrganizations(env), placeholders=organizations.map(()=>'?').join(',');
+  const db=getDb(env), start=epochMode?'':notificationStart(env);
+  const organizations=epochMode?[]:notificationOrganizations(env);
+  const configuredScope=epochMode?'1=1':`organization_id IN (${organizations.map(()=>'?').join(',')})`;
   const limit = policy ? policy.batchSize : Math.max(1, Math.min(25, Number.isInteger(batchSize) ? batchSize : 10));
   if(policy){
     const inventory=await db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN ${guard.sql} THEN 0 ELSE 1 END) AS unrelated
@@ -79,12 +94,12 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
   // Expired final attempts become observable failures, never an infinite reclaim loop.
   const exhausted = await db.prepare(`UPDATE ticket_command_outbox SET status='failed',notification_error='LEASE_EXHAUSTED',
     notification_token=NULL,notification_lease_until=NULL
-    WHERE id IN (SELECT id FROM ticket_command_outbox WHERE organization_id IN (${placeholders}) AND created_at>=? AND status='processing'
-      AND notification_lease_until<=? AND notification_attempts>=5 AND (${guard.sql}) ORDER BY created_at LIMIT 25)`)
+    WHERE id IN (SELECT id FROM ticket_command_outbox aged WHERE ${configuredScope} AND created_at>=? AND status='processing'
+      AND notification_lease_until<=? AND notification_attempts>=5 AND (${guard.sql}) AND ${epoch('aged')} ORDER BY created_at LIMIT 25)`)
     .bind(...organizations,start, stamp,...guard.values).run();
   const rows = (await db.prepare(`SELECT o.id FROM ticket_command_outbox o
-    WHERE o.organization_id IN (${placeholders}) AND o.created_at>=? AND o.notification_attempts<5
-    AND (${guard.sql}) AND EXISTS (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=o.id)
+    WHERE (${configuredScope}) AND o.created_at>=? AND o.notification_attempts<5
+    AND (${guard.sql}) AND ${epoch('o')} AND EXISTS (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=o.id)
     AND ((o.status='pending' AND (o.notification_next_at IS NULL OR o.notification_next_at<=?))
       OR (o.status='processing' AND o.notification_lease_until<=?))
     ORDER BY o.created_at,o.id LIMIT ?`).bind(...organizations,start,...guard.values,stamp,stamp,limit).all()).results || [];
@@ -94,7 +109,7 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
     const token = crypto.randomUUID(), claimAt = iso(now());
     const claim = await db.prepare(`UPDATE ticket_command_outbox SET status='processing',notification_token=?,
       notification_lease_until=?,notification_attempts=notification_attempts+1
-      WHERE id=? AND notification_attempts<5 AND (? IS NULL OR (SELECT COALESCE(SUM(notification_attempts),0) FROM ticket_command_outbox WHERE organization_id=? AND created_at>=?)<?)
+      WHERE id=? AND notification_attempts<5 AND ${epoch('ticket_command_outbox')} AND (? IS NULL OR (SELECT COALESCE(SUM(notification_attempts),0) FROM ticket_command_outbox WHERE organization_id=? AND created_at>=?)<?)
       AND ((status='pending' AND (notification_next_at IS NULL OR notification_next_at<=?))
       OR (status='processing' AND notification_lease_until<=?)) RETURNING *`)
       .bind(token,iso(Math.min(now()+120000,policy?Date.parse(policy.endAt):Infinity)),row.id,policy?.maxAttempts??null,policy?.organizationId??0,start,policy?.maxAttempts??null,claimAt,claimAt).first();
@@ -108,28 +123,44 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
       if (!event || !['ticket','internal'].includes(event.audience)) throw notificationError('TICKET_NOTIFICATION_EVENT_INVALID');
       const candidates = (await db.prepare(`SELECT recipient_id FROM ticket_notification_candidates WHERE outbox_id=?`).bind(row.id).all()).results || [];
       const feedbackGuard = event.event_type === 'ticket.feedback.invited' ? await feedbackFence(db,candidates.map(c=>c.recipient_id)) : null;
+      const authorization = epochMode ? await readCentralNoticeAuthorization(db,row.id,event.organization_id) : null;
       const decisions = [];
       for (const candidate of candidates) decisions.push({ id: candidate.recipient_id, allowed: await recipientAllowed(env,event,candidate.recipient_id) });
-      const completedAt = iso(now()), writes = feedbackGuard ? [...feedbackGuard.statements] : [], deliveryIndexes = [];
+      const completedAt = iso(now()), writes = feedbackGuard ? [...feedbackGuard.statements] : [], deliveryIndexes = [], candidateIndexes = [];
+      if (authorization) writes.push(centralNoticeAuthorizationGuard(db,authorization,deliveryLease,[row.id,token,completedAt]));
       for (const decision of decisions) {
         if (decision.allowed) { deliveryIndexes.push(writes.length); writes.push(db.prepare(`INSERT INTO ticket_notifications
           (outbox_id,organization_id,ticket_id,event_id,recipient_id,audience,created_at)
-          SELECT ?,?,?,?,?,?,? WHERE ${leaseSql}
+          SELECT ?,?,?,?,?,?,? WHERE ${deliveryLease}${epochMode?` AND ${centralRecipientPreferenceFence}`:''}
           ON CONFLICT(event_id,recipient_id,channel) DO NOTHING`)
-          .bind(row.id,event.organization_id,event.ticket_id,event.event_id,decision.id,event.audience,completedAt,row.id,token,completedAt)); }
-        writes.push(db.prepare(`UPDATE ticket_notification_candidates SET state=?
-          WHERE outbox_id=? AND recipient_id=? AND ${leaseSql}`)
-          .bind(decision.allowed?'delivered':'suppressed',row.id,decision.id,row.id,token,completedAt));
+          .bind(row.id,event.organization_id,event.ticket_id,event.event_id,decision.id,event.audience,completedAt,row.id,token,completedAt,
+            ...(epochMode?[row.id,decision.id]:[]))); }
+        const fenced=epochMode&&decision.allowed;
+        const state=fenced?`CASE WHEN ${centralRecipientPreferenceFence} THEN 'delivered' ELSE 'suppressed' END`:'?';
+        candidateIndexes.push(writes.length);
+        writes.push(db.prepare(`UPDATE ticket_notification_candidates SET state=${state}
+          WHERE outbox_id=? AND recipient_id=? AND ${deliveryLease}${epochMode?' RETURNING state':''}`)
+          .bind(...(fenced?[row.id,decision.id]:[decision.allowed?'delivered':'suppressed']),row.id,decision.id,row.id,token,completedAt));
       }
       writes.push(db.prepare(`UPDATE ticket_command_outbox SET status='delivered',notification_completed_at=?,
         notification_error=NULL,notification_token=NULL,notification_lease_until=NULL,notification_next_at=NULL
-        WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>?`)
+        WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>? AND ${epoch('ticket_command_outbox')}`)
         .bind(completedAt,row.id,token,completedAt));
       const result = await db.batch(writes);
       if (result.at(-1)?.meta?.changes) {
         report.delivered += deliveryIndexes.reduce((total,index)=>total+Number(result[index]?.meta?.changes||0),0);
-        report.suppressed += decisions.filter(d=>!d.allowed).length;
-      } else report.lostLease++;
+        report.suppressed += epochMode?candidateIndexes.filter(index=>result[index]?.results?.[0]?.state==='suppressed').length
+          :decisions.filter(d=>!d.allowed).length;
+      } else {
+        // No delivery or success ACK escaped the atomic fence. Only retire the
+        // still-owned, now-ineligible event; old untouched queue rows stay intact.
+        const retired=epochMode&&await db.prepare(`UPDATE ticket_command_outbox
+          SET status='failed',notification_error='CENTRAL_EPOCH_INELIGIBLE',notification_token=NULL,notification_lease_until=NULL
+          WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>?
+            AND NOT (${epoch('ticket_command_outbox')})`).bind(row.id,token,completedAt).run();
+        if(retired?.meta?.changes) report.epochBlocked=(report.epochBlocked||0)+1;
+        else report.lostLease++;
+      }
     } catch {
       // Do not persist exceptions: DB errors can contain private SQL/parameters.
       const terminal = claim.notification_attempts>=5;
@@ -144,7 +175,12 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
   return report;
 }
 
-async function inboxFilter(env, organizationId, user) {
+async function notificationInboxCutoff(env, organizationId) {
+  if (!(await notificationReady(env))) return null;
+  return centralNotificationEpochEnabled(env) ? centralNotificationOrganizationCutoff(env,organizationId)
+    : notificationOrganizations(env).includes(Number(organizationId)) ? '' : null;
+}
+async function inboxFilter(env, organizationId, user, cutoff) {
   const db = getDb(env);
   // Fresh membership and role, never trust a caller's recipient/role payload.
   const member = await db.prepare(`SELECT u.id,u.role FROM users u JOIN organization_users ou ON ou.user_id=u.id
@@ -155,8 +191,13 @@ async function inboxFilter(env, organizationId, user) {
   if (!(await can(env,actor,'ticket.view',scope(organizationId))).allowed) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
   const note = (await can(env,actor,'ticket.note.view',scope(organizationId))).allowed;
   const access = await buildTicketAccessPredicate(env,organizationId,actor);
+  const epochHistory=centralNotificationEpochEnabled(env)
+    ? ` AND julianday(t.created_at)>julianday(?) AND EXISTS(SELECT 1 FROM ticket_command_outbox origin
+      WHERE origin.id=n.outbox_id AND origin.organization_id=n.organization_id AND origin.ticket_id=t.id
+      AND origin.central_notice_epoch IS NOT NULL AND julianday(origin.created_at)>julianday(?))`: '';
   return { sql: `n.organization_id=? AND n.recipient_id=? AND t.active=1
-    AND (n.audience='ticket' OR ?=1) AND (${access.sql})`, values: [organizationId,user.id,note?1:0,...access.values] };
+    AND (n.audience='ticket' OR ?=1) AND (${access.sql})${epochHistory}`,
+    values: [organizationId,user.id,note?1:0,...access.values,...(epochHistory?[cutoff,cutoff]:[])] };
 }
 const inboxJoin = `FROM ticket_notifications n JOIN organization_tickets t ON t.id=n.ticket_id AND t.organization_id=n.organization_id`;
 async function recipientStateReady(env) {
@@ -164,12 +205,13 @@ async function recipientStateReady(env) {
   return ['dismissed_at','version','action_token'].every(name => columns.has(name));
 }
 export async function listTicketNotifications(env, organizationId, user, { before = null, limit = 20, folder = 'active' } = {}) {
-  if (!(await notificationReady(env)) || !notificationOrganizations(env).includes(Number(organizationId))) return { enabled:false,items:[],unread:0,nextCursor:null };
+  const cutoff=await notificationInboxCutoff(env,organizationId);
+  if (cutoff===null) return { enabled:false,items:[],unread:0,nextCursor:null };
   if (!['active','deleted'].includes(folder)) throw notificationError('TICKET_NOTIFICATION_FOLDER_INVALID',400);
   const cursor = before == null || before==='' ? null : Number(before);
   if (cursor!==null && (!Number.isSafeInteger(cursor)||cursor<1)) throw notificationError('TICKET_NOTIFICATION_CURSOR_INVALID',400);
   const size = Math.max(1,Math.min(50,Number.isFinite(Number(limit)) ? Math.floor(Number(limit)||20) : 20));
-  const db=getDb(env), filter=await inboxFilter(env,organizationId,user);
+  const db=getDb(env), filter=await inboxFilter(env,organizationId,user,cutoff);
   const recipientState = await recipientStateReady(env);
   if (folder === 'deleted' && !recipientState) throw notificationError('TICKET_NOTIFICATION_RECIPIENT_SCHEMA_REQUIRED');
   const activeFilter = recipientState ? ' AND n.dismissed_at IS NULL' : '';
@@ -181,14 +223,27 @@ export async function listTicketNotifications(env, organizationId, user, { befor
     .bind(...filter.values,cursor,cursor,Math.floor(size)+1).all()).results || [];
   const items=rows.slice(0,Math.floor(size)).map(r=>({id:r.id,ticketId:r.ticket_id,code:r.code,subject:r.subject,
     internal:r.audience==='internal',createdAt:r.created_at,readAt:r.read_at,version:r.version,dismissedAt:r.dismissed_at}));
-  return {enabled:true,recipientState,items,unread:Number(count?.total||0),nextCursor:rows.length>size ? String(items.at(-1).id):null};
+  const preference=centralNotificationEpochEnabled(env)?await centralNoticePreference(env,organizationId,user.id):null;
+  if (centralNotificationEpochEnabled(env) && !preference) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
+  return {enabled:true,recipientState,...(preference?{preference}:{}),items,unread:Number(count?.total||0),nextCursor:rows.length>size ? String(items.at(-1).id):null};
+}
+export async function setTicketNoticePreference(env, organizationId, user, receivesNotices) {
+  if (typeof receivesNotices!=='boolean') throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
+  if (!centralNotificationEpochEnabled(env)) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
+  const cutoff=await notificationInboxCutoff(env,organizationId);
+  if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
+  await inboxFilter(env,organizationId,user,cutoff);
+  const preference=await writeCentralNoticePreference(env,organizationId,user.id,receivesNotices);
+  if (!preference) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
+  return {preference};
 }
 export async function changeTicketNotification(env, organizationId, user, notificationId, action, version) {
-  if (!(await notificationReady(env)) || !notificationOrganizations(env).includes(Number(organizationId))) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
+  const cutoff=await notificationInboxCutoff(env,organizationId);
+  if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
   if (!['read','unread','dismiss','restore'].includes(action) || !Number.isSafeInteger(notificationId) || notificationId<1 ||
       !Number.isSafeInteger(version) || version<1) throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
   if (!(await recipientStateReady(env))) throw notificationError('TICKET_NOTIFICATION_RECIPIENT_SCHEMA_REQUIRED');
-  const db=getDb(env),filter=await inboxFilter(env,organizationId,user);
+  const db=getDb(env),filter=await inboxFilter(env,organizationId,user,cutoff);
   const row=await db.prepare(`SELECT n.id,n.read_at,n.dismissed_at,n.version ${inboxJoin} WHERE n.id=? AND ${filter.sql}`)
     .bind(notificationId,...filter.values).first();
   if (!row || (['read','unread'].includes(action) && row.dismissed_at)) throw notificationError('TICKET_NOTIFICATION_NOT_FOUND',404);
@@ -212,9 +267,10 @@ export async function changeTicketNotification(env, organizationId, user, notifi
   return {ok:true,version:version+1,replayed:false};
 }
 export async function markTicketNotification(env, organizationId, user, notificationId, read) {
-  if (!(await notificationReady(env)) || !notificationOrganizations(env).includes(Number(organizationId))) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
+  const cutoff=await notificationInboxCutoff(env,organizationId);
+  if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
   if (!Number.isSafeInteger(Number(notificationId))||Number(notificationId)<1||typeof read!=='boolean') throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
-  const filter=await inboxFilter(env,organizationId,user);
+  const filter=await inboxFilter(env,organizationId,user,cutoff);
   if (await recipientStateReady(env)) {
     const row=await getDb(env).prepare(`SELECT n.version ${inboxJoin} WHERE n.id=? AND n.dismissed_at IS NULL AND ${filter.sql}`)
       .bind(Number(notificationId),...filter.values).first();
@@ -228,12 +284,14 @@ export async function markTicketNotification(env, organizationId, user, notifica
   return {ok:true};
 }
 export async function requireNotificationOperator(env, organizationId, user) {
-  if (!(await notificationReady(env)) || !notificationOrganizations(env).includes(Number(organizationId))) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
+  const cutoff=await notificationInboxCutoff(env,organizationId);
+  if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
   if (!(await can(env,user,'admin.panel.access',scope(organizationId))).allowed) throw notificationError('TICKET_NOTIFICATION_OPERATOR_FORBIDDEN',403);
+  return cutoff;
 }
 export async function notificationOperations(env, organizationId, user) {
-  await requireNotificationOperator(env,organizationId,user);
-  const db=getDb(env), start=notificationStart(env);
+  const cutoff=await requireNotificationOperator(env,organizationId,user);
+  const db=getDb(env), start=cutoff||notificationStart(env);
   const metrics=(await db.prepare(`SELECT o.status,COUNT(*) AS total,MIN(o.created_at) AS oldest,
     SUM(o.notification_attempts) AS attempts FROM ticket_command_outbox o
     WHERE o.organization_id=? AND o.created_at>=? AND EXISTS
@@ -248,13 +306,14 @@ export async function notificationOperations(env, organizationId, user) {
   return {metrics,failures,deliveries};
 }
 export async function retryTicketNotification(env, organizationId, user, outboxId) {
-  await requireNotificationOperator(env,organizationId,user);
+  const cutoff=await requireNotificationOperator(env,organizationId,user);
   if (typeof outboxId!=='string'||!outboxId||outboxId.length>150) throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
-  const db=getDb(env), start=notificationStart(env), token=crypto.randomUUID(), stamp=new Date().toISOString();
+  const epochGuard=centralNotificationEpochEnabled(env)?centralNotificationEpochPredicate('ticket_command_outbox'):'1=1';
+  const db=getDb(env), start=cutoff||notificationStart(env), token=crypto.randomUUID(), stamp=new Date().toISOString();
   const result=await db.batch([
     db.prepare(`UPDATE ticket_command_outbox SET status='pending',notification_attempts=0,notification_next_at=NULL,
       notification_token=?,notification_lease_until=NULL,notification_error=NULL
-      WHERE id=? AND organization_id=? AND status='failed' AND created_at>=?
+      WHERE id=? AND organization_id=? AND status='failed' AND created_at>=? AND ${epochGuard}
       AND EXISTS (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=ticket_command_outbox.id)`)
       .bind(token,outboxId,organizationId,start),
     db.prepare(`INSERT INTO audit_logs(user_id,action,details,created_at)

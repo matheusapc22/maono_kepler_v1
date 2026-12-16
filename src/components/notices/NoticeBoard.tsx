@@ -6,7 +6,7 @@ import {invalidateNotices, NOTICE_CHANGED, NOTICE_SESSION_READY, NOTICE_SESSION_
 import './notice-board.css';
 
 type Notice = {id:number; ticketId:number; code:string; subject:string; internal:boolean; createdAt:string; readAt:string|null; dismissedAt:string|null; version:number};
-type Inbox = {enabled:boolean; recipientState:boolean; items:Notice[]; unread:number; nextCursor:string|null};
+type Inbox = {enabled:boolean; preference?:{receivesNotices:boolean}; recipientState:boolean; items:Notice[]; unread:number; nextCursor:string|null};
 type Props = {userId?:string|number|null; organizationId?:string|number|null; canView:boolean; suspended?:boolean};
 
 // A changed identity remounts synchronously, before effects can display old data.
@@ -59,15 +59,23 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
     setOpen(false);
     button.current?.focus();
   }
-  async function act(item:Notice,action:'read'|'dismiss'|'restore'){
+  async function saveNotice(body:Record<string, unknown>){
     if(mutating.current||blockedRef.current||!valid)return;
     mutating.current=true;const current=++sequence.current;request.current?.abort();const controller=new AbortController();request.current=controller;
     setBusy(true);setError(false);
     try{
-      await requestJson(path,{method:'PATCH',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id,action,version:item.version})});
-      if(current===sequence.current){mutating.current=false;invalidateNotices();}
+      const result=await requestJson<{preference?:{receivesNotices:boolean}}>(path,{method:'PATCH',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(current===sequence.current){
+        mutating.current=false;
+        if('receivesNotices' in body && typeof result.preference?.receivesNotices==='boolean'){
+          setPage(previous=>previous?{...previous,preference:result.preference}:previous);
+        }else invalidateNotices();
+      }
     }catch{if(current===sequence.current&&!controller.signal.aborted){setPage(null);setError(true);}}
     finally{mutating.current=false;if(current===sequence.current)setBusy(false);}
+  }
+  function act(item:Notice,action:'read'|'dismiss'|'restore'){
+    return saveNotice({id:item.id,action,version:item.version});
   }
   const unread=page?.enabled && !busy && !error && !blocked ? page.unread : null;
   return <>
@@ -80,7 +88,7 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
     {createPortal(<dialog ref={dialog} id={id} className="maono-notice-board" aria-labelledby={`${id}-title`} onCancel={event=>{event.preventDefault();close();}}
       onKeyDown={event=>{
         if(event.key!=='Tab')return;
-        const nodes=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],[tabindex="0"]')).filter(node=>node.getClientRects().length>0);
+        const nodes=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),a[href],[tabindex="0"]')).filter(node=>node.getClientRects().length>0);
         const first=nodes[0],last=nodes.at(-1);
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
@@ -88,6 +96,11 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
       onClick={event=>{if(event.target===event.currentTarget){const r=event.currentTarget.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)close();}}}>
       <header><h2 id={`${id}-title`}>Quadro de avisos</h2><button type="button" onClick={close} aria-label="Fechar quadro de avisos" autoFocus>×</button></header>
       <p className="maono-notice-caption">Avisos da sua conta nesta organização.</p>
+      {page?.enabled && page.preference && <label className="maono-notice-preference">
+        <input type="checkbox" checked={page.preference.receivesNotices} disabled={busy||blocked}
+          onChange={event=>void saveNotice({receivesNotices:event.currentTarget.checked})}/>
+        Receber novos avisos nesta organização
+      </label>}
       <nav aria-label="Pastas de avisos"><button type="button" aria-pressed={folder==='active'} onClick={()=>setFolder('active')} disabled={busy}>Todos</button><button type="button" aria-pressed={folder==='deleted'} onClick={()=>setFolder('deleted')} disabled={busy || page?.recipientState===false}>Excluídos</button><button type="button" onClick={()=>void load()} disabled={busy||blocked}>Atualizar</button></nav>
       <div aria-busy={busy} className="maono-notice-content">
         {(!hasIdentity||blocked) && <p role="status">Selecione uma organização com sua sessão ativa.</p>}

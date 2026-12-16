@@ -1,8 +1,14 @@
+import { activateNewCentralCustomerNotices } from './central-notification-epoch.js';
 import { check, object, integer, text, createInput, changeInput, queryInput, requestHash, ManagementError } from './organization-management-contract.js';
 import { assertOrganizationNameAvailable, canonicalOrganizationName, organizationIdentity } from './organization-identity.js';
 import { deletionEnabled } from './organization-permanent-deletion.js';
 import { resolveProjectQuotaPolicy } from './organization-limit-service.js';
 import { operationAuditEnabled, requireOperationAuditReady, auditRequestContext, auditFrameStatement, operationAuditIdentity, operationOrganization, organizationAction, managementOutcome } from './operation-audit.js';
+
+import { centralOnboardingEnabled, centralOnboardingExcluded, prepareCentralCustomer } from './central-customer-preparation.js';
+import { getTicketCommandCapability, hasTicketCommandSchema, isTicketCommandsEnabled } from './ticket-commands.js';
+import { isTicketTriageEnabled } from './ticket-triage.js';
+import { readOrganizationStorageReadiness } from './organization-storage-readiness.js';
 
 const db = env => env.DB;
 const one = (env, sql, ...args) => db(env).prepare(sql).bind(...args).first();
@@ -132,7 +138,12 @@ function operationInput(input) {
 }
 export async function startOperation(env, actor, key, input, auditContext) {
   check(input?.kind!=='import','A importação de organizações foi descontinuada.',410,'ORGANIZATION_IMPORT_RETIRED');
-  key = text(key || '', 'Chave de idempotência', 16, 160); const payload = operationInput(input), hash = await requestHash(payload);
+  key = text(key || '', 'Chave de idempotência', 16, 160);
+  const payload = operationInput(input);
+  if (payload.kind === 'create' && payload.items.some(item => item.centralCustomer === true)) {
+    check(actor?.role === 'super_admin', 'A marcação de cliente é restrita ao Super Admin.', 403, 'MANAGEMENT_SUPER_ADMIN_REQUIRED');
+  }
+  const hash = await requestHash(payload);
   const current = await one(env, 'SELECT * FROM organization_management_operations WHERE actor_id=? AND idempotency_key=?', actor.id, key);
   if (current) { check(current.payload_hash === hash, 'Chave já usada para outra solicitação.', 409, 'ORGANIZATION_IDEMPOTENCY_CONFLICT'); return operation(env, actor, current.id); }
   const recent = await one(env, `SELECT COUNT(*) total FROM organization_management_operations WHERE actor_id=? AND created_at>datetime('now','-1 hour')`, actor.id);
@@ -245,6 +256,21 @@ async function createItem(env,actor,payload,key,deps) {
   if(!row.active) return {state:'partial',result,error:'Cadastro existente foi pausado. Consulte a organização antes de continuar.',code:'ORGANIZATION_PAUSED',retryable:false};
   if(storageError) return {state:'partial',result,error:'Cadastro salvo; armazenamento ainda não confirmado. Retome a operação.',code:storageError.code||'ORGANIZATION_STORAGE_PENDING',retryable:storageError.retryable!==false};
   if(!['READY','ACTIVE','CONFIGURED'].includes(row.storage_status)) return {state:'partial',result,error:'Cadastro salvo; preparação do armazenamento em andamento. Retome a operação.',code:'ORGANIZATION_STORAGE_PENDING',retryable:true};
+  if (payload.centralCustomer === true && centralOnboardingEnabled(env) && !centralOnboardingExcluded(row.id)) {
+    try {
+      check(readOrganizationStorageReadiness(row).ready && isTicketCommandsEnabled(env) && isTicketTriageEnabled(env),
+        'Armazenamento ou comandos da Central ainda indisponíveis.', 503, 'CENTRAL_ONBOARDING_NOT_READY', true);
+      check(await hasTicketCommandSchema(env), 'O esquema da Central não foi confirmado.', 503, 'CENTRAL_ONBOARDING_NOT_READY', true);
+      await prepareCentralCustomer(env, row.id, key, actor.id);
+      check(await getTicketCommandCapability(env, row.id), 'O esquema da Central não foi confirmado.', 503, 'CENTRAL_ONBOARDING_NOT_READY', true);
+      result.centralPrepared = true;
+      if (await activateNewCentralCustomerNotices(env,row.id,key)) result.centralNoticesActivated = true;
+    } catch(e) {
+      return {state:'partial',result,code:e.code || 'CENTRAL_ONBOARDING_NOT_READY',
+        error:'Cadastro salvo; a preparação da Central não foi confirmada. Nenhum aviso foi ativado.',
+        retryable: ![401,403].includes(Number(e.status || e.statusCode))};
+    }
+  }
   return {state:'succeeded',result};
 }
 async function changeItem(env,actor,payload,key,deps) {

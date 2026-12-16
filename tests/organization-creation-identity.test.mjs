@@ -8,6 +8,8 @@ import {createOrganizationLifecycle, updateOrganizationLifecycle} from '../funct
 import {onRequest} from '../functions/api/admin/organization-management/[[path]].js';
 import {auditOrganizationIdentities} from '../scripts/migrations/preflight-organization-identity.mjs';
 import {createInput, requestHash} from '../functions/_lib/organization-management-contract.js';
+import {executeTicketCreate, getTicketCommandCapability} from '../functions/_lib/ticket-commands.js';
+import {consumeTicketNotifications,listTicketNotifications} from '../functions/_lib/ticket-notifications.js';
 
 function fixture(t,hooks={}) {
   const f=persistenceFixture(t,hooks);
@@ -167,4 +169,318 @@ test('migration fails on historical duplicate suffixes without changing old iden
     assert.equal(db.prepare('SELECT COUNT(*) n FROM organizations').get().n,2);
     assert.equal(db.prepare("SELECT COUNT(*) n FROM pragma_table_info('organizations') WHERE name='canonical_name'").get().n,0);
   }finally{db.close();}
+});
+
+test('N1 baseline: a READY managed organization resumes without a new created event', async t => {
+  const f = fixture(t);
+  const operation = await f.start('N1 synthetic recovery');
+  const result = await f.step(operation);
+  assert.equal(result.items[0].state, 'succeeded');
+  const id = result.items[0].result.id;
+  const row = f.db.prepare('SELECT * FROM organizations WHERE id=?').get(id);
+  assert.equal(row.storage_status, 'READY');
+  assert.ok(row.management_create_key);
+  const outboxCount = () => f.db.prepare('SELECT count(*) AS n FROM ticket_command_outbox').get().n;
+  const before = outboxCount();
+  const management = {
+    creationKey: row.management_create_key,
+    actorId: row.management_actor_id,
+    requestId: row.management_request_id,
+    reason: row.management_reason,
+  };
+  const body = { name: row.name, slug: row.slug, dropboxRootPath: row.dropbox_root_path };
+  let created = 0;
+  const opts = {
+    management,
+    observe: async (_, event) => { if (event.type === 'created') created++; },
+    ensureStorage: async () => assert.fail('READY storage must not be provisioned again'),
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const replay = await createOrganizationLifecycle(f.env, body, opts);
+    assert.equal(replay.organization.id, id);
+    assert.equal(replay.resumed, true);
+  }
+  assert.equal(created, 0);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM organizations WHERE name=?').get(row.name).n, 1);
+  assert.equal(outboxCount(), before);
+});
+
+test('N1a persists an explicit create-only client intent with the authenticated actor, without notices',async t=>{
+  const f=fixture(t);
+  const key=crypto.randomUUID();
+  const input={name:'N1 synthetic customer',ownerEmail:'other@offline.invalid',plan:'free',centralCustomer:true};
+  const run=()=>f.call('/operations',{kind:'create',items:[input]},key);
+  const before=f.db.prepare('SELECT count(*) n FROM ticket_command_outbox').get().n;
+  const initial=await run();assert.equal(initial.status,200,JSON.stringify(initial.error));
+  const record=f.db.prepare('SELECT actor_id,payload_json FROM organization_management_operations WHERE id=?').get(initial.id);
+  assert.equal(record.actor_id,1);
+  assert.equal(JSON.parse(record.payload_json)[0].centralCustomer,true);
+  const result=await f.step(initial);
+  assert.equal(result.items[0].state,'succeeded');
+  const id=result.items[0].result.id;
+  assert.equal((await run()).id,initial.id);
+  assert.equal((await run()).id,initial.id);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM organizations WHERE name=?').get(input.name).n,1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM ticket_command_outbox').get().n,before);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM ticket_notifications WHERE organization_id=?').get(id).n,0);
+  const changed=await f.call('/operations',{kind:'create',items:[{...input,centralCustomer:false}]},key);
+  assert.equal(changed.status,409);
+  assert.equal(changed.error.code,'ORGANIZATION_IDEMPOTENCY_CONFLICT');
+});
+
+test('N1a keeps old request shape and hash when client is absent or unchecked',async t=>{
+  const f=fixture(t);
+  const original={name:'N1 synthetic unclassified',description:'',plan:'free',ownerEmail:'other@offline.invalid'};
+  const key=crypto.randomUUID();
+  const initial=await f.call('/operations',{kind:'create',items:[original]},key);
+  assert.equal(initial.status,200);
+  const record=f.db.prepare('SELECT payload_hash,payload_json FROM organization_management_operations WHERE id=?').get(initial.id);
+  assert.equal(record.payload_hash,await requestHash({kind:'create',items:[original]}));
+  assert.equal(Object.hasOwn(JSON.parse(record.payload_json)[0],'centralCustomer'),false);
+  const replay=await f.call('/operations',{kind:'create',items:[{...original,centralCustomer:false}]},key);
+  assert.equal(replay.id,initial.id);
+});
+
+test('N1a refuses client marking by an ordinary admin and leaves no operation',async t=>{
+  const f=fixture(t);
+  f.db.exec("UPDATE users SET role='admin' WHERE id=1");
+  const res=await f.call('/operations',{kind:'create',items:[{name:'N1 denied',ownerEmail:'other@offline.invalid',centralCustomer:true}]},crypto.randomUUID());
+  assert.equal(res.status,403);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM organization_management_operations').get().n,0);
+});
+
+test('N1a refuses nonboolean marks and retroactive changes',async t=>{
+  const f=fixture(t);
+  const attempt= (kind,item)=>f.call('/operations',{kind,items:[item]},crypto.randomUUID());
+  const invalid=await attempt('create',{name:'N1 invalid',ownerEmail:'other@offline.invalid',centralCustomer:'true'});
+  assert.equal(invalid.status,400);
+  const change=await attempt('change',{id:1,version:0,reason:'Synthetic only',centralCustomer:true});
+  assert.equal(change.status,400);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM organization_management_operations').get().n,0);
+});
+
+function enableCentralPreparation(f) {
+  f.db.exec(readFileSync(new URL('../scripts/migrations/candidates/central_n1_organization_preparation.sql', import.meta.url),'utf8'));
+  Object.assign(f.env, { MAONO_TICKET_ONBOARDING_ENABLED:'true', MAONO_TICKET_COMMANDS_ENABLED:'true', MAONO_TICKET_TRIAGE_ENABLED:'true' });
+}
+function startCentralCustomer(f,name) {
+  return f.call('/operations',{kind:'create',items:[{name,ownerEmail:'other@offline.invalid',centralCustomer:true}]},crypto.randomUUID());
+}
+
+test('N1b recovers after READY but before preparation, preserving one record and sending nothing',async t=>{
+  let interrupt=true;
+  const f=fixture(t,{beforeSql:({sql,db,args})=>{
+    if(interrupt&&sql.includes('UPDATE organizations SET central_prepared_at=')){
+      interrupt=false;
+      assert.equal(db.prepare('SELECT storage_status FROM organizations WHERE id=?').get(args[1]).storage_status,'READY');
+      throw new Error('controlled local interruption before marker');
+    }
+  }});
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b synthetic retry');
+  const first=await f.step(op);
+  assert.equal(first.items[0].state,'partial');
+  assert.equal(first.items[0].retryable,true);
+  const id=first.items[0].result.id;
+  const marker=()=>f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(id)?.central_prepared_at;
+  assert.equal(marker(),null);
+  const second=await f.step(op);
+  assert.equal(second.items[0].state,'succeeded',JSON.stringify(second.items[0]));
+  assert.equal(second.items[0].result.id,id);
+  assert.equal(second.items[0].result.centralPrepared,true);
+  const prepared=marker();assert.ok(Number.isFinite(Date.parse(prepared)));
+  const third=await f.step(op);
+  assert.equal(third.items[0].result.id,id);
+  assert.deepEqual(marker(),prepared);
+  for(const table of ['ticket_commands','ticket_command_outbox','ticket_notifications']){
+    assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table} WHERE organization_id=?`).get(id).n,0);
+  }
+});
+
+test('N1b retains the original marker when a successful write loses its response',async t=>{
+  let interrupt=true;
+  const f=fixture(t,{afterSql:({sql,value})=>{
+    if(interrupt&&sql.includes('UPDATE organizations SET central_prepared_at=')&&value?.meta?.changes===1){
+      interrupt=false;throw new Error('controlled response loss after marker commit');
+    }
+  }});
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b response loss');
+  const first=await f.step(op);
+  assert.equal(first.items[0].state,'partial');
+  const id=first.items[0].result.id;
+  const marker=()=>f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(id)?.central_prepared_at;
+  const prepared=marker();assert.ok(Number.isFinite(Date.parse(prepared)));
+  assert.equal((await f.step(op)).items[0].state,'succeeded');
+  assert.deepEqual(marker(),prepared);
+});
+
+test('N1b blocks a pause that lands after readiness inspection, before the preparation write',async t=>{
+  let pause=true;
+  const f=fixture(t,{beforeSql:({sql,db,args})=>{
+    if(pause&&sql.includes('UPDATE organizations SET central_prepared_at=')){
+      pause=false;db.prepare("UPDATE organizations SET active=0 WHERE id=?").run(args[1]);
+    }
+  }});
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b pause');
+  const row=(await f.step(op)).items[0];
+  assert.equal(row.state,'partial');
+  assert.equal(f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(row.result.id).central_prepared_at,null);
+});
+
+test('N1b leaves unmarked organizations and reserved control IDs alone',async t=>{
+  const f=fixture(t);
+  enableCentralPreparation(f);
+  const unmarked=await f.start('N1b unmarked');
+  const u=(await f.step(unmarked)).items[0];assert.equal(u.state,'succeeded');
+  f.db.exec("INSERT INTO organizations(id,name,slug,dropbox_root_path,storage_status) VALUES(8,'Fixture floor','fixture-floor','/projects/fixture-floor','READY')");
+  const control=await startCentralCustomer(f,'N1b reserved control');
+  const c=(await f.step(control)).items[0];assert.equal(c.state,'succeeded');assert.equal(c.result.id,9);
+  for(const id of [1,2,u.result.id,c.result.id]) {
+    assert.equal(f.db.prepare('SELECT * FROM ticket_command_backfills WHERE organization_id=?').get(id),undefined);
+    assert.equal(f.db.prepare('SELECT count(*) n FROM ticket_notifications WHERE organization_id=?').get(id).n,0);
+  }
+});
+
+test('N1b leaves no readiness marker when a required ticket trigger is missing',async t=>{
+  const f=fixture(t);
+  enableCentralPreparation(f);
+  f.db.exec('DROP TRIGGER ticket_events_no_update');
+  const op=await startCentralCustomer(f,'N1b schema not ready');
+  const row=(await f.step(op)).items[0];
+  assert.equal(row.state,'partial');
+  assert.equal(row.code,'CENTRAL_ONBOARDING_NOT_READY');
+  assert.equal(f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(row.result.id).central_prepared_at,null);
+});
+
+test('N1b does not alter an incompatible existing marker',async t=>{
+  let fixturesWritten=false;
+  const f=fixture(t,{beforeSql:({sql,db,args})=>{
+    if(!fixturesWritten&&sql.includes('UPDATE organizations SET central_prepared_at=')){
+      fixturesWritten=true;
+      db.prepare(`INSERT INTO ticket_command_backfills
+        (organization_id,status,schema_version,source_count,canonical_count,pending_count,skipped_count,last_run_id)
+        VALUES (?,'pending',1,8,5,3,0,'older-attempt')`).run(args[1]);
+    }
+  }});
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b existing marker');
+  const row=(await f.step(op)).items[0];
+  assert.equal(row.state,'partial');
+  const marker=f.db.prepare('SELECT * FROM ticket_command_backfills WHERE organization_id=?').get(row.result.id);
+  assert.equal(marker.last_run_id,'older-attempt');
+  assert.equal(marker.pending_count,3);
+});
+
+test('N1b leaves a nonempty legacy source untouched, even if its ticket is inactive',async t=>{
+  let legacyCreated=false;
+  const f=fixture(t,{beforeSql:({sql,db,args})=>{
+    if(!legacyCreated&&sql.includes('FROM organization_management_events WHERE organization_id=')
+      && String(args[1]).endsWith(':configured')){
+      legacyCreated=true;
+      db.exec('CREATE TABLE tickets (id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, active INTEGER)');
+      db.prepare('INSERT INTO tickets VALUES(1,?,0)').run(args[0]);
+    }
+  }});
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b legacy source');
+  const row=(await f.step(op)).items[0];
+  assert.equal(row.state,'partial');
+  assert.equal(row.code,'CENTRAL_ONBOARDING_LEGACY_PRESENT');
+  assert.equal(f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(row.result.id).central_prepared_at,null);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM tickets').get().n,1);
+});
+
+test('N1b rollout check: preparation leaves the empty organization eligible and preserves linked-data protection',async t=>{
+  const f=fixture(t);
+  enableCentralPreparation(f);
+  f.env.ORGANIZATION_PERMANENT_DELETE_V1='true';
+  const op=await startCentralCustomer(f,'N1b deletion review only');
+  const row=(await f.step(op)).items[0];
+  assert.equal(row.state,'succeeded');
+  const id=row.result.id;
+  f.db.prepare("UPDATE organizations SET active=0,storage_status='DISABLED',updated_at='2020-01-01 00:00:00' WHERE id=?").run(id);
+  assert.ok(f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(id).central_prepared_at);
+  assert.equal(f.db.prepare('SELECT * FROM ticket_command_backfills WHERE organization_id=?').get(id),undefined);
+  const empty=await f.call(`/organizations/${id}/deletion-preview`);
+  assert.equal(empty.status,200);
+  assert.equal(empty.eligible,true,JSON.stringify(empty.blockers));
+  f.db.prepare("INSERT INTO projects(organization_id,name,slug,active,dropbox_root_path) VALUES(?,'Linked fixture','linked-fixture',0,'/projects/linked-fixture')").run(id);
+  const linked=await f.call(`/organizations/${id}/deletion-preview`);
+  assert.equal(linked.status,200);
+  assert.equal(linked.eligible,false);
+  assert.ok(linked.blockers.some(blocker=>blocker.code==='LINKED_DATA'));
+  f.db.prepare("DELETE FROM projects WHERE organization_id=?").run(id); // switch synthetic blocker type only
+  f.db.prepare("INSERT INTO organization_tickets(organization_id,subject,description,created_by) VALUES(?,'Synthetic ticket','Synthetic',1)").run(id);
+  const afterTicket=(await f.call(`/organizations/${id}/deletion-preview`));
+  assert.ok(afterTicket.blockers.some(blocker=>blocker.code==='LINKED_DATA'));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM organization_tickets WHERE organization_id=?').get(id).n,1);
+  assert.ok(f.db.prepare('SELECT id FROM organizations WHERE id=?').get(id));
+});
+
+test('N1b capability requires original classification provenance and a valid readiness timestamp',async t=>{
+  const f=fixture(t);
+  enableCentralPreparation(f);
+  const op=await startCentralCustomer(f,'N1b verified provenance');
+  const made=(await f.step(op)).items[0];
+  const id=made.result.id;
+  assert.equal(await getTicketCommandCapability(f.env,id),true);
+  const unmarked=(await f.step(await f.start('N1b unmarked with timestamp'))).items[0].result.id;
+  // Fixture-only corruption: prove a timestamp is not accepted as proof of classification.
+  f.db.prepare("UPDATE organizations SET central_prepared_at=CURRENT_TIMESTAMP WHERE id=?").run(unmarked);
+  assert.equal(await getTicketCommandCapability(f.env,unmarked),false);
+  f.db.prepare("UPDATE organizations SET central_prepared_at='invalid fixture date' WHERE id=?").run(id);
+  assert.equal(await getTicketCommandCapability(f.env,id),false);
+});
+test('N1b missing schema is recoverable without a duplicate or any automatic notice',async t=>{
+  const f=fixture(t);
+  Object.assign(f.env,{MAONO_TICKET_ONBOARDING_ENABLED:'true',MAONO_TICKET_COMMANDS_ENABLED:'true',MAONO_TICKET_TRIAGE_ENABLED:'true'});
+  const op=await startCentralCustomer(f,'N1b schema wait');
+  const first=(await f.step(op)).items[0];
+  assert.equal(first.state,'partial');
+  assert.equal(first.code,'CENTRAL_ONBOARDING_SCHEMA_REQUIRED');
+  assert.equal(await getTicketCommandCapability(f.env,first.result.id),false);
+  enableCentralPreparation(f);
+  const second=(await f.step(op)).items[0];
+  assert.equal(second.state,'succeeded');
+  assert.equal(second.result.id,first.result.id);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM ticket_notifications WHERE organization_id=?').get(first.result.id).n,0);
+});
+
+
+test('N2b new-customer management setup delivers and shows one in-app notice with no organization list',async t=>{
+  const f=fixture(t);
+  enableCentralPreparation(f);
+  f.db.exec(readFileSync(new URL('../scripts/migrations/candidates/central_n2_notification_epoch.sql',import.meta.url),'utf8'));
+  f.db.exec(readFileSync(new URL('../scripts/migrations/candidates/central_n2_recipient_preferences.sql',import.meta.url),'utf8'));
+  Object.assign(f.env,{MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED:'true',MAONO_TICKET_NOTIFICATION_AUTO_ACTIVATE_ENABLED:'true',
+    MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED:'true',MAONO_TICKET_NOTIFICATIONS_ENABLED:'true',MAONO_TICKET_SELECTIVE_ACCESS_ENABLED:'true',MAONO_RUNTIME_ENV:'local'});
+  const off=await startCentralCustomer(f,'N2b gate off');
+  const offRow=(await f.step(off)).items[0];
+  assert.equal(offRow.state,'succeeded');
+  assert.equal(offRow.result.centralPrepared,true);
+  assert.equal(f.db.prepare('SELECT central_notice_cutoff_at FROM organizations WHERE id=?').get(offRow.result.id).central_notice_cutoff_at,null);
+  f.db.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+  const op=await startCentralCustomer(f,'N2b new customer');
+  const completed=(await f.step(op)).items[0];
+  assert.equal(completed.state,'succeeded',JSON.stringify(completed));
+  const id=completed.result.id;
+  assert.equal(completed.result.centralNoticesActivated,true);
+  const cutoff=f.db.prepare('SELECT central_notice_cutoff_at AS cutoff FROM organizations WHERE id=?').get(id).cutoff;
+  assert.ok(cutoff);
+  assert.equal((await f.step(op)).items[0].result.id,id);
+  assert.equal(f.db.prepare('SELECT central_notice_cutoff_at AS cutoff FROM organizations WHERE id=?').get(id).cutoff,cutoff);
+  f.db.prepare("INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(?,1,'owner')").run(id);
+  const author={id:1,role:'super_admin',activeOrganizationId:id};
+  const recipient={id:2,role:'client',activeOrganizationId:id};
+  const request=new Request('https://local.invalid/ticket',{method:'POST',headers:{'Idempotency-Key':'n2b-e2e-fixture','Content-Type':'application/json'}});
+  const out=await executeTicketCreate(f.env,id,author,{subject:'New fixture ticket',description:'Test',category:'support',priority:'normal',
+    assignedTo:2,demandNature:'question_request',expectedResult:'Testing',context:'Fixture',impact:'team',urgency:'soon',priorityReason:'',triageAnswers:{},triageFormVersion:1},request);
+  assert.equal((await consumeTicketNotifications(f.env)).delivered,1);
+  const inbox=await listTicketNotifications(f.env,id,recipient);
+  assert.equal(inbox.unread,1);
+  assert.deepEqual(inbox.items.map(item=>item.ticketId),[out.ticket.id]);
+  assert.equal((await consumeTicketNotifications(f.env)).delivered,0);
+  assert.equal(await listTicketNotifications(f.env,offRow.result.id,recipient).then(result=>result.enabled),false);
 });
