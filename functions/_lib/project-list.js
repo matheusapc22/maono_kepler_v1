@@ -4,6 +4,7 @@ import {
   publicProject,
 } from "./projects.js";
 import { publicProjectPreview, previewProjectSelect } from "./project-preview.js";
+import { projectEventTimes } from "./project-instant.js";
 
 const ACCESS_LEVELS = new Set(["owner", "editor", "viewer"]);
 
@@ -101,16 +102,7 @@ function publicSafeProject(project, favoriteProjectIds = new Set()) {
         : project?.active === 1 || project?.active === true,
     lifecycle: base.lifecycle ?? null,
     thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,
-    createdAt:
-      base.createdAt ??
-      base.created_at ??
-      project?.created_at ??
-      undefined,
-    updatedAt:
-      base.updatedAt ??
-      base.updated_at ??
-      project?.updated_at ??
-      undefined,
+    ...projectEventTimes(base),
     ...publicProjectPreview(project),
     favorite: favoriteProjectIds.has(Number(id)),
   };

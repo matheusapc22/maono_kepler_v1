@@ -4,6 +4,7 @@ import {
   methodNotAllowed,
   readJsonBody,
 } from "../../../_lib/http.js";
+import { projectEventTimes } from "../../../_lib/project-instant.js";
 import { requireSession } from "../../../_lib/auth.js";
 import { getAuthorizedProject } from "../../../_lib/projects.js";
 import {
@@ -50,6 +51,7 @@ function publicProjectForMetadataResponse(metadata, authorizedProject) {
 
   return {
     ...metadata,
+    ...projectEventTimes(metadata),
     accessLevel,
     access_level: accessLevel,
     permissions: Array.isArray(authorizedProject?.permissions)
@@ -185,7 +187,9 @@ function responseForError(error) {
       409,
       code,
       {
-        currentProject: error?.currentProject || null,
+        currentProject: error?.currentProject
+          ? { ...error.currentProject, ...projectEventTimes(error.currentProject) }
+          : null,
       },
     );
   }

@@ -7,6 +7,7 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { formatMetadataDate } from "./project-date";
 
 import { normalizeUserError } from "../../../lib/user-error-catalog";
 import {
@@ -55,23 +56,6 @@ const FOCUSABLE_SELECTOR = [
 
 function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
-}
-
-function formatMetadataDate(value?: string) {
-  if (!value) {
-    return "Não informado";
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Não informado";
-  }
-
-  return new Intl.DateTimeFormat("pt-BR", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
 }
 
 function formFromMetadata(metadata: ProjectMetadata): FormState {

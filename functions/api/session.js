@@ -7,6 +7,7 @@ import {
   getSessionUser,
   setSessionActiveOrganization,
 } from "../_lib/auth.js";
+import { projectEventTimes } from "../_lib/project-instant.js";
 import { PERMISSIONS } from "../_lib/permissions.js";
 import { listProjectsForUser, publicProject } from "../_lib/projects.js";
 
@@ -698,8 +699,7 @@ function publicSafeProject(project) {
       : [],
     active: typeof base.active === "boolean" ? base.active : undefined,
     thumbnailUrl: base.thumbnailUrl || base.thumbnail_url || undefined,
-    createdAt: base.createdAt || base.created_at || undefined,
-    updatedAt: base.updatedAt || base.updated_at || undefined,
+    ...projectEventTimes(base),
   };
 }
 

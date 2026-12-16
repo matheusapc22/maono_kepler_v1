@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { onRequest as metadata } from "../functions/api/projects/[slug]/metadata.js";
+import { onRequest as listProjects } from "../functions/api/projects/index.js";
+import { onRequest as recentProjects } from "../functions/api/projects/recent.js";
+import { onRequest as favoriteProjects } from "../functions/api/projects/favorites.js";
+import { onRequest as readSession } from "../functions/api/session.js";
+import { persistenceFixture } from "./helpers/project-persistence-fixture.mjs";
 
 const metadataUrl = new URL(
   "../functions/api/projects/[slug]/metadata.js",
@@ -156,4 +162,176 @@ test("leitura compatível conserva metadata e lifecycle públicos sem storage pr
   assert.match(configSource,/publicProjectLifecycle\(project\)/);
   assert.match(configServiceSource,/readPublishedProjectConfig/);
   assert.doesNotMatch(configSource,/config_storage_ref\s*:|config_checksum\s*:/);
+});
+
+function metadataFixture(t) {
+  const fixture = persistenceFixture(t);
+  const { db, env, headers } = fixture;
+  // The optional favorites table is absent from the baseline schema.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS favorite_projects (
+      user_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, project_id)
+    );
+    INSERT INTO projects (
+      id, name, slug, organization_id, dropbox_root_path, created_by_name_snapshot
+    ) VALUES (1, 'Projeto original', 'original', 1, '/offline/a/original', 'Autoria legada');
+    INSERT INTO user_projects (user_id, project_id, access_level) VALUES (1, 1, 'owner');
+    INSERT INTO favorite_projects (user_id, project_id) VALUES (1, 1);
+  `);
+
+  async function request(handler, path, { patch, userId = 1, status = 200 } = {}) {
+    const response = await handler({
+      env,
+      params: { slug: "original" },
+      request: new Request("https://offline.invalid/api/projects" + path, {
+        method: patch ? "PATCH" : "GET",
+        headers: { ...headers(userId), "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    assert.equal(result.ok, status === 200);
+    return result;
+  }
+  return {
+    ...fixture,
+    read: (options) => request(metadata, "/original/metadata", options),
+    list: async (userId = 1) => (await request(listProjects, "", { userId })).projects,
+    recent: async () => (await request(recentProjects, "/recent")).projects,
+    favorites: async () => (await request(favoriteProjects, "/favorites")).projects,
+    session: async (userId = 1) => {
+      const response = await readSession({
+        env, request: new Request("https://offline.invalid/api/session", { headers: headers(userId) }),
+      });
+      const result = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(result.authenticated, true);
+      return result.projects;
+    },
+  };
+}
+
+test("TZ-07 | SQLite, PATCH, recarga e listagens representam o mesmo instante UTC", async (t) => {
+  const f = metadataFixture(t);
+  const initial = f.project();
+  assert.match(initial.created_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(initial.updated_at, initial.created_at);
+  const first = (await f.read()).project;
+  assert.equal(first.createdAt, initial.created_at.replace(" ", "T") + "Z");
+  assert.equal(first.updatedAt, first.createdAt);
+
+  // Avoid sleeps or assumptions about two writes falling in different seconds.
+  f.db.exec(`UPDATE projects SET created_at = '2001-01-01 01:15:05',
+                           updated_at = '2002-02-02 02:25:06' WHERE id = 1`);
+  const patch = { name: "  Projeto   editado ", description: "  Linha 1\nLinha 2  ", metadataVersion: 1 };
+  const clock = () => f.db.prepare("SELECT CURRENT_TIMESTAMP AS utc").get().utc;
+  const before = clock();
+  const saved = (await f.read({ patch })).project;
+  const raw = f.project();
+  assert.ok(before <= raw.updated_at && raw.updated_at <= clock());
+  assert.equal(raw.created_at, "2001-01-01 01:15:05");
+  assert.equal(raw.updated_by, f.user.id);
+  assert.equal(raw.updated_by_name_snapshot, f.user.name);
+  assert.equal(raw.metadata_version, 2);
+  assert.equal(raw.slug, "original");
+  assert.equal(raw.organization_id, 1);
+  assert.equal(raw.name, "Projeto editado");
+  assert.equal(raw.description, "Linha 1\nLinha 2");
+  assert.deepEqual(saved.createdBy, { id: null, name: "Autoria legada" });
+  assert.deepEqual(saved.updatedBy, { id: f.user.id, name: f.user.name });
+  assert.equal(saved.createdAt, "2001-01-01T01:15:05Z");
+  assert.equal(saved.updatedAt, raw.updated_at.replace(" ", "T") + "Z");
+  assert.equal(saved.metadataVersion, raw.metadata_version);
+  assert.deepEqual((await f.read()).project, saved);
+  const [fallback] = await f.session();
+  assert.equal(fallback.id, saved.id);
+  assert.equal(fallback.createdAt, saved.createdAt);
+  assert.equal(fallback.updatedAt, saved.updatedAt);
+  assert.deepEqual(await f.session(2), []);
+  for (const list of [f.list, f.recent, f.favorites]) {
+    const [item] = await list();
+    assert.equal(item.id, saved.id);
+    assert.equal(item.updatedAt, saved.updatedAt);
+    assert.equal(item.createdAt, saved.createdAt);
+    assert.equal(item.metadataVersion, saved.metadataVersion);
+    assert.equal(item.name, raw.name);
+  }
+  const unchanged = await f.read({ patch: { ...patch, metadataVersion: 2 } });
+  assert.deepEqual(unchanged.project, saved);
+  assert.deepEqual(f.project(), raw);
+  const conflict = await f.read({ patch: { ...patch, name: "Outro título" }, status: 409 });
+  assert.equal(conflict.error.code, "PROJECT_METADATA_VERSION_CONFLICT");
+  const current = conflict.error.details.currentProject;
+  assert.equal(current.updatedAt, saved.updatedAt);
+  assert.equal(current.createdAt, saved.createdAt);
+  assert.equal(current.metadataVersion, 2);
+  assert.equal(current.name, raw.name);
+  assert.deepEqual(f.project(), raw);
+});
+
+test("TZ-07 | GET e lista preservam frações e não recuperam texto inválido do banco", async (t) => {
+  const f = metadataFixture(t);
+  const setTimes = f.db.prepare("UPDATE projects SET created_at = ?, updated_at = ? WHERE id = 1");
+  setTimes.run("2026-12-14 20:29:07.045678", "2026-12-14T17:29:07.045678-03:00");
+  const original = f.project();
+  for (const item of [(await f.read()).project, ...(await f.list()), ...(await f.session())]) {
+    assert.equal(item.createdAt, "2026-12-14T20:29:07.045678Z");
+    assert.equal(item.updatedAt, item.createdAt);
+  }
+  assert.deepEqual(f.project(), original);
+  setTimes.run("2026-02-30 12:00:00", "2026-12-14");
+  const projects = await f.list();
+  assert.equal(projects.length, 1);
+  for (const item of [(await f.read()).project, ...projects, ...(await f.session())]) {
+    for (const key of ["createdAt", "updatedAt", "created_at", "updated_at"]) {
+      assert.equal(Object.hasOwn(item, key), false, key);
+    }
+  }
+  assert.deepEqual(await f.recent(), []);
+});
+
+test("TZ-08 | a rota rejeita campos protegidos, versão ausente e limites inválidos", async (t) => {
+  const f = metadataFixture(t);
+  const original = f.project();
+  for (const field of ["createdAt", "updatedAt", "created_at", "updated_at", "createdBy", "updatedBy", "organizationId", "slug"]) {
+    const patch = { metadataVersion: 1, name: "Título alterado", [field]: "valor externo" };
+    const { error } = await f.read({ patch, status: 400 });
+    assert.equal(error.code, "PROJECT_METADATA_FIELD_NOT_EDITABLE");
+    assert.equal(error.details.field, field);
+  }
+  for (const [patch, code] of [
+    [{ name: "Sem versão" }, "PROJECT_METADATA_VERSION_REQUIRED"],
+    [{ metadataVersion: 1, name: " AB " }, "PROJECT_NAME_TOO_SHORT"],
+    [{ metadataVersion: 1, name: "A".repeat(121) }, "PROJECT_NAME_TOO_LONG"],
+    [{ metadataVersion: 1, description: "B".repeat(1001) }, "PROJECT_DESCRIPTION_TOO_LONG"],
+  ]) {
+    assert.equal((await f.read({ patch, status: 400 })).error.code, code);
+  }
+  assert.deepEqual(f.project(), original);
+  const patch = { metadataVersion: 1, name: "A".repeat(120), description: "B".repeat(1000) };
+  const { project } = await f.read({ patch });
+  assert.equal(project.name, patch.name);
+  assert.equal(project.description, patch.description);
+});
+
+test("TZ-08 | a rota isola organizações e revalida project.edit após abrir o painel", async (t) => {
+  const f = metadataFixture(t);
+  const original = f.project();
+  const { project } = await f.read();
+  const patch = { name: "Alteração negada", metadataVersion: project.metadataVersion };
+  assert.deepEqual(await f.list(2), []);
+  for (const body of [undefined, patch]) {
+    const denied = await f.read({ userId: 2, patch: body, status: 404 });
+    assert.equal(denied.error.code, "PROJECT_NOT_FOUND");
+    assert.equal(denied.project, undefined);
+    assert.equal(denied.error.details?.currentProject, undefined);
+  }
+  f.db.exec(`INSERT INTO user_permission_denials (user_id, organization_id, permission)
+             VALUES (1, 1, 'project.edit')`);
+  assert.deepEqual((await f.read()).project, project);
+  assert.equal((await f.read({ patch, status: 403 })).error.code, "FORBIDDEN");
+  assert.deepEqual(f.project(), original);
 });

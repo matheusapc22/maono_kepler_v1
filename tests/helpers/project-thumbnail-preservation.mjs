@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { restoreProjectInstants } from './project-instant-preservation.mjs';
 
 // Exact inverse of the separately authorized thumbnail reliability fix. The
 // original Project Pages hashes remain pinned; unrelated changes still fail.
@@ -24,7 +25,7 @@ const pipelineChanges = {
   "functions/_lib/project-list.js": [
     {
       "before": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview } from \"./project-preview.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
-      "after": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview, previewProjectSelect } from \"./project-preview.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
+      "after": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview, previewProjectSelect } from \"./project-preview.js\";\nimport { projectEventTimes } from \"./project-instant.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
       "count": 1
     },
     {
@@ -212,7 +213,7 @@ export function restoreApprovedPreviewPipeline(path, source) {
     assert.equal(source.split(after).length - 1, count, `exact approved preview pipeline edit: ${path}`);
     source = source.replaceAll(after, before);
   }
-  return source;
+  return restoreProjectInstants(path, source);
 }
 export function restoreApprovedThumbnailReliability(path, source) {
   source = restoreApprovedPreviewPipeline(path, source);

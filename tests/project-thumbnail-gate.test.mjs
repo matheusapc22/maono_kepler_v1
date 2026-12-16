@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const card = await readFile(
@@ -42,15 +43,12 @@ const skeletonStyles = await readFile(
   "utf8",
 );
 
-const { transform } = await import("esbuild");
-const compiledUtils = await transform(
-  utils.replaceAll(
-    '"./project-preview-presentation.mjs"',
-    JSON.stringify(new URL("../src/pages/Projects/components/project-preview-presentation.mjs", import.meta.url).href),
-  ),
-  { loader: "ts", format: "esm" },
-);
-const thumbnailIdentity = await import(`data:text/javascript;base64,${Buffer.from(compiledUtils.code).toString("base64")}`);
+const { build } = await import("esbuild");
+const compiledUtils = await build({
+  entryPoints: [fileURLToPath(new URL("../src/pages/Projects/components/project-card-utils.ts", import.meta.url))],
+  bundle: true, platform: "node", format: "esm", write: false,
+});
+const thumbnailIdentity = await import(`data:text/javascript;base64,${Buffer.from(compiledUtils.outputFiles[0].contents).toString("base64")}`);
 
 test("a identidade do PNG legado não assume a revisão positiva do config", () => {
   const project = { slug: "projeto legado", configRevision: 9, thumbnailStatus: "UNKNOWN", thumbnailRevision: null };
