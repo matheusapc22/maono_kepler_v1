@@ -2,6 +2,7 @@ import type {
   ProjectListItem,
   ProjectThumbnailStatus,
 } from "../projects-api";
+import { formatAbsoluteProjectDate, parseProjectDate } from "./project-date";
 
 export { resolvePreviewPresentation } from "./project-preview-presentation.mjs";
 export type {
@@ -52,49 +53,12 @@ export function projectAccessLabel(value?: string | null) {
   return labels[normalized];
 }
 
-export function parseProjectDate(value?: string | null) {
-  const trimmed = String(value || "").trim();
-
-  if (!trimmed) {
-    return null;
-  }
-
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)) {
-    return new Date(`${trimmed.replace(" ", "T")}Z`);
-  }
-
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)) {
-    return new Date(`${trimmed}Z`);
-  }
-
-  return new Date(trimmed);
-}
-
-function formatAbsoluteProjectDate(value?: string | null) {
-  const date = parseProjectDate(value);
-
-  if (!date || Number.isNaN(date.getTime())) {
-    return String(value || "Não informado");
-  }
-
-  return new Intl.DateTimeFormat("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
+export { parseProjectDate };
 
 export function formatProjectRelativeDate(value?: string | null) {
-  if (!value) {
-    return "Atualização não informada";
-  }
-
   const date = parseProjectDate(value);
-
-  if (!date || Number.isNaN(date.getTime())) {
-    return `Atualizado em ${value}`;
+  if (!date) {
+    return "Atualização não informada";
   }
 
   const diffMs = Math.max(0, Date.now() - date.getTime());
@@ -113,7 +77,7 @@ export function formatProjectRelativeDate(value?: string | null) {
     return `Atualizado há ${diffMonths} mês${diffMonths === 1 ? "" : "es"}`;
   }
 
-  return `Atualizado em ${formatAbsoluteProjectDate(value)}`;
+  return `Atualizado em ${formatAbsoluteProjectDate(date)}`;
 }
 
 export function normalizeProjectThumbnailStatus(

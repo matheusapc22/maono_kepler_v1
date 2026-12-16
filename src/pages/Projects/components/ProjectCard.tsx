@@ -810,9 +810,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
             <span className="mm-project-card__metadata-item">
               <ClockIcon />
               <span>
-                {formatProjectRelativeDate(
-                  project.updatedAt || project.createdAt,
-                )}
+                {formatProjectRelativeDate(project.updatedAt)}
               </span>
             </span>
 

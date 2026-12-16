@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { restoreProjectInstants } from './project-instant-preservation.mjs';
 
 // Exact inverse of the separately authorized thumbnail reliability fix. The
 // original Project Pages hashes remain pinned; unrelated changes still fail.
@@ -212,7 +213,7 @@ export function restoreApprovedPreviewPipeline(path, source) {
     assert.equal(source.split(after).length - 1, count, `exact approved preview pipeline edit: ${path}`);
     source = source.replaceAll(after, before);
   }
-  return source;
+  return restoreProjectInstants(path, source);
 }
 export function restoreApprovedThumbnailReliability(path, source) {
   source = restoreApprovedPreviewPipeline(path, source);

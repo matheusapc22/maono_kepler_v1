@@ -6,6 +6,8 @@ import { restoreMaonoSelect } from "./helpers/maono-select-preservation.mjs";
 import { restoreApprovedDocumentHelperRemoval } from "./helpers/document-helper-preservation.mjs";
 import { restoreTicketVisualExtraction } from './helpers/ticket-visual-preservation.mjs';
 import { restoreTicketRefreshFocusStyles } from './helpers/ticket-refresh-focus-preservation.mjs';
+import { normalizeProjectInstant } from "../functions/_lib/project-instant.js";
+import { serializePublicProjectMetadata } from "../functions/_lib/project-service.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,6 +19,68 @@ import postcss from 'postcss';
 
 const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8').replace(/\r\n/g,'\n');
+const datesBundle = await build({
+  entryPoints: [fileURLToPath(new URL("src/pages/Projects/components/project-date.ts", root))],
+  platform: "node", format: "esm", bundle: true, write: false,
+});
+const { formatMetadataDate, formatAbsoluteProjectDate, parseProjectDate } = await import(
+  'data:text/javascript;base64,' + Buffer.from(datesBundle.outputFiles[0].contents).toString("base64")
+);
+
+test("TZ-01 | o SQL UTC de Projetos chega ao painel e ao card no horário de Brasília", () => {
+  const value = "2026-12-14 20:29:00";
+  const dto = serializePublicProjectMetadata({ created_at: value, updated_at: value });
+  assert.equal(dto.createdAt, "2026-12-14T20:29:00Z");
+  assert.equal(dto.updatedAt, dto.createdAt);
+  assert.match(formatMetadataDate(dto.createdAt), /14.*dez.*2026.*17:29/);
+  assert.equal(formatMetadataDate(value), formatMetadataDate(dto.updatedAt));
+  assert.equal(formatAbsoluteProjectDate(parseProjectDate(value)), "14/12/2026, 17:29");
+});
+
+test("TZ-02 | preservar instante, deslocamento aplicado uma vez e precisão original", () => {
+  for (const [value, expected] of [
+    ["2026-12-14T20:29:00Z", "2026-12-14T20:29:00Z"],
+    ["2026-12-14T17:29:00-03:00", "2026-12-14T20:29:00Z"],
+    ["2026-12-15T01:59:00.000000001+05:30", "2026-12-14T20:29:00.000000001Z"],
+    ["2026-12-14 20:29:00.1200", "2026-12-14T20:29:00.1200Z"],
+    ["2026-12-14T20:29Z", "2026-12-14T20:29:00Z"],
+  ]) {
+    assert.equal(normalizeProjectInstant(value), expected);
+    assert.equal(normalizeProjectInstant(expected), expected);
+    assert.match(formatMetadataDate(value), /14.*dez.*2026.*17:29/);
+  }
+});
+
+test("TZ-04 | viradas de dia, ano, ano bissexto e horário de verão histórico", () => {
+  for (const [input, expected] of [
+    ["2026-12-15T01:15:00Z", "14/12/2026, 22:15"],
+    ["2027-01-01T01:15:00Z", "31/12/2026, 22:15"],
+    ["2024-02-29T05:00:00Z", "29/02/2024, 02:00"],
+    ["2018-12-15T20:29:00Z", "15/12/2018, 18:29"],
+  ]) {
+    assert.equal(formatAbsoluteProjectDate(parseProjectDate(input)), expected);
+  }
+});
+
+test("TZ-05 | valores ausentes, ambíguos ou impossíveis não viram datas", () => {
+  for (const input of [
+    undefined, null, "", " ", 0, {}, "Invalid Date", "2026-02-29 01:15:00",
+    "2026-02-30T20:29:00Z", "2026-12-14T24:00:00Z", "2026-04-31T08:00:00-03:00",
+    "2026-12-14T20:29:00", "2026-12-14T17:29:00+24:00", "2026-12-14 20:60:00",
+    "2026-12-14T17:29:00-03:60", "2026-12-14T17:29:00ZZ",
+  ]) {
+    assert.equal(normalizeProjectInstant(input), undefined);
+    assert.equal(parseProjectDate(input), null);
+    assert.equal(formatMetadataDate(input), "Não informado");
+  }
+});
+
+test("TZ-06 | a data civil de planejamento fica fora do normalizador de instantes", () => {
+  assert.equal(normalizeProjectInstant("2026-12-14"), undefined);
+  assert.equal(parseProjectDate("2026-12-14"), null);
+  assert.equal(formatMetadataDate("2026-12-14"), "Não informado");
+});
+
 const original = 'ba304ea3875dee6ed33bae1993b1bb247c9e0860';
 const hasOriginal = spawnSync('git', ['cat-file', '-e', `${original}^{commit}`], { cwd: root, stdio: 'ignore' }).status === 0;
 const requireOriginal = process.env.PROJECT_PAGES_REQUIRE_BASELINE === '1';

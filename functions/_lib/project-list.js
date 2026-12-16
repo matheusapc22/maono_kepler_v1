@@ -101,16 +101,8 @@ function publicSafeProject(project, favoriteProjectIds = new Set()) {
         : project?.active === 1 || project?.active === true,
     lifecycle: base.lifecycle ?? null,
     thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,
-    createdAt:
-      base.createdAt ??
-      base.created_at ??
-      project?.created_at ??
-      undefined,
-    updatedAt:
-      base.updatedAt ??
-      base.updated_at ??
-      project?.updated_at ??
-      undefined,
+    createdAt: base.createdAt,
+    updatedAt: base.updatedAt,
     ...publicProjectPreview(project),
     favorite: favoriteProjectIds.has(Number(id)),
   };

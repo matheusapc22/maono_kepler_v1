@@ -1,3 +1,5 @@
+import { normalizeProjectInstant } from "./project-instant.js";
+
 const PROJECT_NAME_MIN_LENGTH = 3;
 const PROJECT_NAME_MAX_LENGTH = 120;
 const PROJECT_DESCRIPTION_MAX_LENGTH = 1000;
@@ -291,8 +293,8 @@ export function serializePublicProjectMetadata(project) {
     updatedBy: serializeProjectActor(project, "updated"),
     metadataVersion: Number(project.metadata_version ?? project.metadataVersion ?? 1),
     active: project.active === 1 || project.active === true,
-    createdAt: project.created_at ?? project.createdAt ?? undefined,
-    updatedAt: project.updated_at ?? project.updatedAt ?? undefined,
+    createdAt: normalizeProjectInstant(project.created_at ?? project.createdAt),
+    updatedAt: normalizeProjectInstant(project.updated_at ?? project.updatedAt),
   };
 }
 

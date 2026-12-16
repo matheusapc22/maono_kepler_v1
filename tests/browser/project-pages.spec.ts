@@ -344,6 +344,24 @@ test("viewer permission boundary preserves readonly cards and hides creation/edi
   await expect(cards(page)).toHaveAttribute("aria-label", "Abrir projeto Projeto 01");
 });
 
+for (const timezoneId of ["UTC", "America/Sao_Paulo", "America/Manaus"]) {
+  test.describe("TZ-03 • " + timezoneId, () => {
+    test.use({ timezoneId });
+    test("o histórico exibe Brasília independentemente do fuso do navegador", async ({ page }) => {
+      await setup(page, { dataset: [{
+        ...projects[1], createdAt: "2026-12-14T20:29:00Z", updatedAt: "2027-01-01T01:15:00Z",
+      }] });
+      await cards(page).getByRole("button", { name: /Mais ações do projeto/ }).click();
+      await page.getByRole("menuitem", { name: /Editar/ }).click();
+      const history = page.getByRole("dialog", { name: "Editar projeto" }).locator("dl");
+      await expect(history.locator("div").filter({ hasText: "Criado em" }).locator("dd"))
+        .toHaveText(/14.*dez.*2026.*17:29/);
+      await expect(history.locator("div").filter({ hasText: "Última alteração em" }).locator("dd"))
+        .toHaveText(/31.*dez.*2026.*22:15/);
+    });
+  });
+}
+
 test("existing thumbnail, menu keyboard dismissal and metadata editing flow remain intact", async ({ page }) => {
   const telemetry = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/observability/project-preview');
   await setup(page, { dataset: [{ ...projects[0], thumbnailStatus: "READY", thumbnailUrl: "/api/fixture-preview", configRevision: 1, thumbnailRevision: 1 }] });
