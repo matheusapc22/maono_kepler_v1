@@ -2,12 +2,11 @@ import React, {
   useCallback,
   useEffect,
   useId,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { formatMetadataDate } from "./project-date";
 
 import { normalizeUserError } from "../../../lib/user-error-catalog";
 import {
@@ -17,6 +16,8 @@ import {
   type ProjectListItem,
   type ProjectMetadata,
 } from "../projects-api";
+import { DocumentIcon } from "./DocumentsUi";
+import { formatMetadataDate } from "./project-date";
 import "./project-metadata-panel.css";
 
 type ProjectMetadataPanelProps = {
@@ -24,6 +25,13 @@ type ProjectMetadataPanelProps = {
   open: boolean;
   onClose: () => void;
   onUpdated: (project: ProjectListItem) => void;
+  onView: (project: ProjectListItem) => void;
+  canEdit: (project: ProjectListItem) => boolean;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+};
+
+type DialogProps = Omit<ProjectMetadataPanelProps, "open" | "project"> & {
+  project: ProjectListItem;
 };
 
 type PanelState =
@@ -33,36 +41,18 @@ type PanelState =
   | "saving"
   | "success"
   | "conflict"
+  | "denied"
   | "error";
 
-type FormState = {
-  name: string;
-  description: string;
-};
+type FormState = { name: string; description: string };
 
-const EMPTY_FORM: FormState = {
-  name: "",
-  description: "",
-};
-
-const FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "[href]",
-  "input:not([disabled])",
-  "textarea:not([disabled])",
-  "select:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
-function isAbortError(error: unknown) {
-  return error instanceof DOMException && error.name === "AbortError";
-}
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
+const TITLE_LIMIT = 120;
+const DESCRIPTION_LIMIT = 1000;
 
 function formFromMetadata(metadata: ProjectMetadata): FormState {
-  return {
-    name: metadata.name || "",
-    description: metadata.description || "",
-  };
+  return { name: metadata.name, description: metadata.description ?? "" };
 }
 
 function normalizeForm(form: FormState): FormState {
@@ -72,616 +62,395 @@ function normalizeForm(form: FormState): FormState {
   };
 }
 
-function sameForm(left: FormState, right: FormState) {
+function matchesProject(project: ProjectListItem, result: ProjectMetadata) {
+  const organizationId = project.organizationId ?? project.organization_id;
+  const ids = [result.organizationId, result.organization_id, result.organization?.id]
+    .filter(id => id != null);
+  return project.id != null && String(project.id) === String(result.id) &&
+    project.slug === result.slug && organizationId != null && ids.length > 0 &&
+    ids.every(id => String(id) === String(organizationId));
+}
+
+function validMetadata(result: ProjectMetadata) {
+  return Number.isSafeInteger(result.metadataVersion) && result.metadataVersion > 0 &&
+    typeof result.name === "string" &&
+    [result.description, result.organization?.name, result.createdBy?.name, result.updatedBy?.name]
+      .every(value => value == null || typeof value === "string");
+}
+
+function accessLost(error: unknown) {
+  return error instanceof ProjectMetadataApiError && [401, 403, 404].includes(error.status);
+}
+
+function ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {
+  const active = metadata.active;
+  const organization = metadata.organization?.name?.trim();
   return (
-    left.name === right.name &&
-    left.description === right.description
+    <div className="mm-project-metadata-summary">
+      <div className="mm-project-metadata-summary__tile">
+        <DocumentIcon name="folder" />
+      </div>
+      <div className="mm-project-metadata-summary__identity">
+        <div className="mm-project-metadata-summary__line">
+          <strong>{metadata.name}</strong>
+          <span className="mm-project-metadata-status" data-active={active === true}>
+            {active === true ? "Ativo" : active === false ? "Inativo" : "Status não informado"}
+          </span>
+        </div>
+        <p>{organization ? "Projeto da organização " + organization : "Organização não informada"}</p>
+      </div>
+    </div>
   );
 }
 
-function metadataActorName(
-  actor: ProjectMetadata["createdBy"] | ProjectMetadata["updatedBy"],
-  fallback: string,
-) {
-  return actor?.name?.trim() || fallback;
+function ProjectHistory({ metadata, id }: { metadata: ProjectMetadata; id: string }) {
+  const fields = [
+    ["Slug", metadata.slug],
+    ["Organização", metadata.organization?.name?.trim() || "Não informada"],
+    ["Criado por", metadata.createdBy?.name?.trim() || "Criador não identificado"],
+    ["Criado em", formatMetadataDate(metadata.createdAt)],
+    ["Última alteração por", metadata.updatedBy?.name?.trim() || "Último editor não identificado"],
+    ["Última alteração em", formatMetadataDate(metadata.updatedAt)],
+  ];
+  return (
+    <section className="mm-project-metadata-card is-history" aria-labelledby={id}>
+      <div className="mm-project-metadata-card__heading">
+        <h3 id={id}>Identificação e histórico</h3>
+        <span className="mm-project-metadata-readonly-badge">Somente leitura</span>
+      </div>
+      <p>Campos somente leitura, mantidos pelo sistema.</p>
+      <dl className="mm-project-metadata-history" data-metadata-version={metadata.metadataVersion}>
+        {fields.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <small className="mm-project-metadata-zone">Horário de Brasília</small>
+    </section>
+  );
 }
 
-const ProjectMetadataPanel: React.FC<ProjectMetadataPanelProps> = ({
-  project,
-  open,
-  onClose,
-  onUpdated,
-}) => {
-  const titleId = useId();
-  const descriptionId = useId();
-  const drawerRef = useRef<HTMLElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdit, returnFocusRef }: DialogProps) {
+  // The list receives a fresh object after PATCH. Only opening a new dialog starts a GET.
+  const [project] = useState(selection);
+  const closeRef = useRef(onClose);
+  const alertRef = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const requestControllerRef = useRef<AbortController | null>(null);
-  const requestSequenceRef = useRef(0);
-  const successTimerRef = useRef<number | null>(null);
-  const wasOpenRef = useRef(false);
-
-  const [status, setStatus] = useState<PanelState>("closed");
+  const savingRef = useRef(false);
+  const [status, setStatus] = useState<PanelState>("loading");
   const [metadata, setMetadata] = useState<ProjectMetadata | null>(null);
-  const [conflictProject, setConflictProject] =
-    useState<ProjectMetadata | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [initialForm, setInitialForm] = useState<FormState>(EMPTY_FORM);
+  const [conflictProject, setConflictProject] = useState<ProjectMetadata | null>(null);
+  const [form, setForm] = useState<FormState>({ name: "", description: "" });
   const [notice, setNotice] = useState<string | null>(null);
 
-  const dirty = useMemo(
-    () => !sameForm(normalizeForm(form), normalizeForm(initialForm)),
-    [form, initialForm],
+  const normalized = normalizeForm(form);
+  const original = metadata && normalizeForm(formFromMetadata(metadata));
+  const dirty = !!original && (
+    normalized.name !== original.name || normalized.description !== original.description
   );
+  const nameError = normalized.name.length < 3
+    ? "O título deve ter pelo menos 3 caracteres."
+    : form.name.length > TITLE_LIMIT ? "O título deve ter no máximo 120 caracteres." : "";
+  const descriptionError = form.description.length > DESCRIPTION_LIMIT
+    ? "A descrição deve ter no máximo 1.000 caracteres." : "";
+  const busy = status === "saving" || status === "success";
+  const denied = status === "denied" || !canEdit(selection) || (!!metadata && !canEdit(metadata));
+  const canSave = !!metadata && dirty && !nameError && !descriptionError &&
+    !denied && (status === "ready" || status === "error");
 
-  const clearSuccessTimer = useCallback(() => {
-    if (successTimerRef.current !== null) {
-      window.clearTimeout(successTimerRef.current);
-      successTimerRef.current = null;
-    }
-  }, []);
-
-  const applyMetadata = useCallback((nextMetadata: ProjectMetadata) => {
-    const nextForm = formFromMetadata(nextMetadata);
-
-    setMetadata(nextMetadata);
+  const applyMetadata = useCallback((next: ProjectMetadata) => {
+    setMetadata(next);
     setConflictProject(null);
-    setForm(nextForm);
-    setInitialForm(nextForm);
+    setForm(formFromMetadata(next));
     setNotice(null);
     setStatus("ready");
   }, []);
 
-  const loadMetadata = useCallback(async () => {
-    if (!open || !project?.slug) {
-      return;
-    }
-
-    requestSequenceRef.current += 1;
-    const requestSequence = requestSequenceRef.current;
+  const loadMetadata = useCallback(async (reconciling = false) => {
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
-
     setStatus("loading");
     setNotice(null);
-    setConflictProject(null);
-
     try {
-      const nextMetadata = await fetchProjectMetadata(project.slug, {
-        signal: controller.signal,
-      });
-
-      if (requestSequence !== requestSequenceRef.current) {
+      const next = await fetchProjectMetadata(project.slug, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!matchesProject(project, next)) {
+        setStatus("denied");
         return;
       }
-
-      applyMetadata(nextMetadata);
+      if (!validMetadata(next)) {
+        setStatus(reconciling ? "conflict" : "error");
+        setNotice("Os dados recebidos estão incompletos. Tente novamente.");
+        return;
+      }
+      applyMetadata(next);
     } catch (requestFailure) {
-      if (isAbortError(requestFailure)) {
-        return;
-      }
-
-      if (requestSequence !== requestSequenceRef.current) {
-        return;
-      }
-
-      setStatus("error");
+      if (controller.signal.aborted) return;
+      setStatus(accessLost(requestFailure) ? "denied" : reconciling ? "conflict" : "error");
       setNotice(normalizeUserError(requestFailure).message);
-    } finally {
-      if (requestSequence === requestSequenceRef.current) {
-        requestControllerRef.current = null;
-      }
     }
-  }, [applyMetadata, open, project?.slug]);
+  }, [applyMetadata, project]);
 
-  const requestClose = useCallback(() => {
-    if (status === "saving") {
-      return;
-    }
-
-    if (
-      dirty &&
-      typeof window !== "undefined" &&
-      !window.confirm("Descartar as alterações não salvas?")
-    ) {
-      return;
-    }
-
-    clearSuccessTimer();
-    onClose();
-  }, [clearSuccessTimer, dirty, onClose, status]);
-
-  useEffect(() => {
-    if (!open) {
-      requestSequenceRef.current += 1;
-      requestControllerRef.current?.abort();
-      requestControllerRef.current = null;
-      clearSuccessTimer();
-      setStatus("closed");
-      setMetadata(null);
-      setConflictProject(null);
-      setForm(EMPTY_FORM);
-      setInitialForm(EMPTY_FORM);
-      setNotice(null);
-      return;
-    }
-
-    returnFocusRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-
-    void loadMetadata();
-  }, [clearSuccessTimer, loadMetadata, open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
+  // Native modal inertness also covers portalled menus and the map workspace.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    const trigger = returnFocusRef.current ?? document.activeElement;
     const previousOverflow = document.body.style.overflow;
-    const previousPaddingRight = document.body.style.paddingRight;
-    const scrollbarWidth =
-      window.innerWidth - document.documentElement.clientWidth;
-
+    const previousPadding = document.body.style.paddingRight;
+    const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+    if (scrollbar > 0) {
+      document.body.style.paddingRight = parseFloat(getComputedStyle(document.body).paddingRight) + scrollbar + "px";
+    }
     document.body.style.overflow = "hidden";
-
-    if (scrollbarWidth > 0) {
-      document.body.style.paddingRight = `${scrollbarWidth}px`;
-    }
-
+    dialog.showModal();
     return () => {
+      dialog.close();
       document.body.style.overflow = previousOverflow;
-      document.body.style.paddingRight = previousPaddingRight;
+      document.body.style.paddingRight = previousPadding;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
-  }, [open]);
+  }, [returnFocusRef]);
 
   useEffect(() => {
-    if (!open) {
-      return;
+    void loadMetadata();
+    return () => requestControllerRef.current?.abort();
+  }, [loadMetadata]);
+
+  useLayoutEffect(() => {
+    if (metadata && !denied && !busy) nameInputRef.current?.focus();
+  }, [metadata, denied, busy]);
+
+  useLayoutEffect(() => {
+    if (notice || denied) {
+      bodyRef.current?.scrollTo({ top: 0 });
+      if (denied || status !== "success") alertRef.current?.focus({ preventScroll: true });
     }
+  }, [notice, denied, status]);
 
-    const frame = window.requestAnimationFrame(() => {
-      if (status === "ready") {
-        nameInputRef.current?.focus();
-      } else {
-        closeButtonRef.current?.focus();
-      }
-    });
-
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, status]);
+  useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
 
   useEffect(() => {
-    if (wasOpenRef.current && !open) {
-      const previous = returnFocusRef.current;
+    if (status !== "success") return;
+    const timer = window.setTimeout(() => closeRef.current(), 700);
+    return () => window.clearTimeout(timer);
+  }, [status]);
 
-      if (previous?.isConnected) {
-        previous.focus();
-      } else if (project?.name) {
-        const fallback = Array.from(
-          document.querySelectorAll<HTMLButtonElement>(
-            'button[aria-haspopup="menu"]',
-          ),
-        ).find(
-          (button) =>
-            button.getAttribute("aria-label") ===
-            `Mais ações do projeto ${project.name}`,
-        );
+  function allowDiscard() {
+    return !dirty || window.confirm("Descartar as alterações não salvas?");
+  }
 
-        fallback?.focus();
-      }
-    }
+  function requestClose() {
+    if (!savingRef.current && !busy && allowDiscard()) onClose();
+  }
 
-    wasOpenRef.current = open;
-  }, [open, project?.name]);
+  function viewProject() {
+    if (!metadata || savingRef.current || busy || denied || !allowDiscard()) return;
+    onClose();
+    onView(project);
+  }
 
-  useEffect(
-    () => () => {
-      requestSequenceRef.current += 1;
-      requestControllerRef.current?.abort();
-      clearSuccessTimer();
-    },
-    [clearSuccessTimer],
-  );
-
-  function handleDialogKeyDown(event: React.KeyboardEvent) {
-    if (event.key === "Escape") {
+  function handleDialogKeyDown(event: React.KeyboardEvent<HTMLDialogElement>) {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       requestClose();
       return;
     }
-
-    if (event.key !== "Tab") {
-      return;
-    }
-
-    const drawer = drawerRef.current;
-
-    if (!drawer) {
-      return;
-    }
-
-    const focusable = Array.from(
-      drawer.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-    ).filter(
-      (element) =>
-        !element.hasAttribute("disabled") &&
-        element.getAttribute("aria-hidden") !== "true",
-    );
-
-    if (focusable.length === 0) {
+    if (event.key !== "Tab") return;
+    const stops = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+      .filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0);
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const current = document.activeElement;
+    if (!first || current === event.currentTarget ||
+        (event.shiftKey ? current === first : current === last)) {
       event.preventDefault();
-      drawer.focus();
-      return;
+      (event.shiftKey ? last : first)?.focus();
     }
+  }
 
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
+  function editField(field: keyof FormState, value: string) {
+    setForm(current => ({ ...current, [field]: value }));
+    if (status === "error") {
+      setStatus("ready");
+      setNotice(null);
     }
   }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-
-    if (!metadata || status === "saving") {
-      return;
-    }
-
-    const normalized = normalizeForm(form);
-
-    if (normalized.name.length < 3) {
-      setStatus("error");
-      setNotice("O título deve ter pelo menos 3 caracteres.");
-      nameInputRef.current?.focus();
-      return;
-    }
-
-    if (normalized.name.length > 120) {
-      setStatus("error");
-      setNotice("O título deve ter no máximo 120 caracteres.");
-      nameInputRef.current?.focus();
-      return;
-    }
-
-    if (normalized.description.length > 1000) {
-      setStatus("error");
-      setNotice("A descrição deve ter no máximo 1.000 caracteres.");
-      return;
-    }
-
-    if (sameForm(normalized, normalizeForm(initialForm))) {
-      onClose();
-      return;
-    }
-
-    clearSuccessTimer();
+    if (!metadata || !canSave || savingRef.current) return;
+    savingRef.current = true;
     setStatus("saving");
     setNotice(null);
-    setConflictProject(null);
-
     try {
       const updated = await updateProjectMetadata(metadata.slug, {
         name: normalized.name,
         description: normalized.description,
         metadataVersion: metadata.metadataVersion,
       });
-
-      const updatedForm = formFromMetadata(updated);
-
+      if (!dialogRef.current?.open) return;
+      if (!matchesProject(project, updated)) {
+        setStatus("denied");
+        return;
+      }
+      // An actual change increments metadata_version once. An old or malformed
+      // response cannot acknowledge this draft, even with a successful HTTP code.
+      if (!validMetadata(updated) || updated.metadataVersion !== metadata.metadataVersion + 1 ||
+          updated.name !== normalized.name || (updated.description ?? "") !== normalized.description) {
+        setStatus("conflict");
+        setNotice("Não foi possível confirmar as alterações. Carregue a versão atual para conferir.");
+        return;
+      }
       setMetadata(updated);
-      setForm(updatedForm);
-      setInitialForm(updatedForm);
+      setForm(formFromMetadata(updated));
       setStatus("success");
       setNotice("Informações atualizadas com sucesso.");
       onUpdated(updated);
-
-      successTimerRef.current = window.setTimeout(() => {
-        successTimerRef.current = null;
-        onClose();
-      }, 700);
     } catch (requestFailure) {
-      if (
-        requestFailure instanceof ProjectMetadataApiError &&
-        requestFailure.status === 409
-      ) {
+      if (!dialogRef.current?.open) return;
+      if (requestFailure instanceof ProjectMetadataApiError && requestFailure.status === 409) {
         setConflictProject(requestFailure.currentProject);
         setStatus("conflict");
-        setNotice(normalizeUserError(requestFailure).message);
-        return;
+      } else {
+        setStatus(accessLost(requestFailure) ? "denied" : "error");
       }
-
-      setStatus("error");
       setNotice(normalizeUserError(requestFailure).message);
+    } finally {
+      savingRef.current = false;
     }
   }
 
   function loadConflictVersion() {
-    if (conflictProject) {
-      applyMetadata(conflictProject);
-      return;
+    if (!allowDiscard()) return;
+    if (conflictProject && matchesProject(project, conflictProject) && validMetadata(conflictProject)) {
+      // A 409 snapshot may omit the permission context returned by GET.
+      applyMetadata({ ...metadata, ...conflictProject, description: conflictProject.description ?? "" });
+    } else {
+      void loadMetadata(true);
     }
-
-    void loadMetadata();
   }
 
-  if (!open || typeof document === "undefined") {
-    return null;
-  }
-
-  const organizationName =
-    metadata?.organization?.name || "Não informada";
-  const creatorName = metadataActorName(
-    metadata?.createdBy,
-    "Criador não identificado",
-  );
-  const updaterName = metadataActorName(
-    metadata?.updatedBy,
-    "Último editor não identificado",
-  );
-
-  return createPortal(
-    <div
-      className="mm-project-metadata-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          requestClose();
-        }
-      }}
+  return (
+    <dialog
+      ref={dialogRef}
+      className="mm-project-metadata-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={id + "-title"}
+      aria-describedby={id + "-intro"}
+      aria-busy={status === "loading" || status === "saving"}
+      onCancel={event => { event.preventDefault(); requestClose(); }}
+      onKeyDown={handleDialogKeyDown}
     >
-      <section
-        ref={drawerRef}
-        className="mm-project-metadata-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        aria-busy={status === "loading" || status === "saving"}
-        tabIndex={-1}
-        onKeyDown={handleDialogKeyDown}
-      >
-        <header className="mm-project-metadata-panel__header">
-          <div>
-            <p className="mm-project-metadata-panel__eyebrow">
-              Informações do projeto
-            </p>
-            <h2 id={titleId}>Editar projeto</h2>
-            <p id={descriptionId}>
-              Altere somente o título e a descrição. Identificação, autoria e
-              organização permanecem protegidas.
-            </p>
-          </div>
-
-          <button
-            ref={closeButtonRef}
-            type="button"
-            className="mm-project-metadata-panel__close"
-            aria-label="Fechar edição do projeto"
-            disabled={status === "saving"}
-            onClick={requestClose}
-          >
-            <span aria-hidden="true">×</span>
-          </button>
-        </header>
-
-        <div className="mm-project-metadata-panel__body">
-          {status === "loading" ? (
-            <div
-              className="mm-project-metadata-panel__loading"
-              role="status"
-              aria-live="polite"
-            >
-              <span className="mm-project-metadata-panel__spinner" />
-              <strong>Carregando informações atualizadas…</strong>
-              <p>Os dados são consultados novamente antes da edição.</p>
-            </div>
-          ) : null}
-
-          {notice ? (
-            <div
-              className={`mm-project-metadata-notice is-${status}`}
-              role={
-                status === "error" || status === "conflict"
-                  ? "alert"
-                  : "status"
-              }
-              aria-live="polite"
-            >
-              <p>{notice}</p>
-
-              {status === "conflict" ? (
-                <button
-                  type="button"
-                  className="mm-project-metadata-notice__action"
-                  onClick={loadConflictVersion}
-                >
-                  Carregar versão atual
-                </button>
-              ) : null}
-
-              {status === "error" && !metadata ? (
-                <button
-                  type="button"
-                  className="mm-project-metadata-notice__action"
-                  onClick={() => void loadMetadata()}
-                >
-                  Tentar novamente
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {metadata ? (
-            <form
-              className="mm-project-metadata-form"
-              onSubmit={handleSubmit}
-              noValidate
-            >
-              <section
-                className="mm-project-metadata-form__section"
-                aria-labelledby={`${titleId}-editable`}
-              >
-                <div className="mm-project-metadata-form__section-heading">
-                  <div>
-                    <h3 id={`${titleId}-editable`}>Informações editáveis</h3>
-                    <p>Esses dados aparecem no card e nas listagens.</p>
-                  </div>
-                </div>
-
-                <label className="mm-project-metadata-field">
-                  <span>Título</span>
-                  <input
-                    ref={nameInputRef}
-                    name="name"
-                    type="text"
-                    minLength={3}
-                    maxLength={120}
-                    required
-                    value={form.name}
-                    disabled={status === "saving" || status === "success"}
-                    onChange={(event) => {
-                      setForm((current) => ({
-                        ...current,
-                        name: event.target.value,
-                      }));
-
-                      if (status === "error") {
-                        setStatus("ready");
-                        setNotice(null);
-                      }
-                    }}
-                  />
-                  <small>{form.name.length}/120 caracteres</small>
-                </label>
-
-                <label className="mm-project-metadata-field">
-                  <span>Descrição</span>
-                  <textarea
-                    name="description"
-                    rows={6}
-                    maxLength={1000}
-                    value={form.description}
-                    disabled={status === "saving" || status === "success"}
-                    onChange={(event) => {
-                      setForm((current) => ({
-                        ...current,
-                        description: event.target.value,
-                      }));
-
-                      if (status === "error") {
-                        setStatus("ready");
-                        setNotice(null);
-                      }
-                    }}
-                  />
-                  <small>{form.description.length}/1.000 caracteres</small>
-                </label>
-              </section>
-
-              <section
-                className="mm-project-metadata-form__section"
-                aria-labelledby={`${titleId}-protected`}
-              >
-                <div className="mm-project-metadata-form__section-heading">
-                  <div>
-                    <h3 id={`${titleId}-protected`}>
-                      Identificação e histórico
-                    </h3>
-                    <p>Campos somente leitura, mantidos pelo sistema.</p>
-                  </div>
-                  <span className="mm-project-metadata-readonly-badge">
-                    Somente leitura
-                  </span>
-                </div>
-
-                <dl className="mm-project-metadata-history">
-                  <div>
-                    <dt>Slug</dt>
-                    <dd title={metadata.slug}>{metadata.slug}</dd>
-                  </div>
-                  <div>
-                    <dt>Organização</dt>
-                    <dd>{organizationName}</dd>
-                  </div>
-                  <div>
-                    <dt>Criado por</dt>
-                    <dd>{creatorName}</dd>
-                  </div>
-                  <div>
-                    <dt>Criado em</dt>
-                    <dd>{formatMetadataDate(metadata.createdAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>Última alteração por</dt>
-                    <dd>{updaterName}</dd>
-                  </div>
-                  <div>
-                    <dt>Última alteração em</dt>
-                    <dd>{formatMetadataDate(metadata.updatedAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>Versão dos metadados</dt>
-                    <dd>{metadata.metadataVersion}</dd>
-                  </div>
-                </dl>
-              </section>
-
-              <footer className="mm-project-metadata-panel__footer">
-                <div
-                  className="mm-project-metadata-panel__dirty-status"
-                  aria-live="polite"
-                >
-                  {dirty
-                    ? "Alterações não salvas"
-                    : "Nenhuma alteração pendente"}
-                </div>
-
-                <div className="mm-project-metadata-panel__footer-actions">
-                  <button
-                    type="button"
-                    className="mm-project-metadata-button is-secondary"
-                    disabled={status === "saving"}
-                    onClick={requestClose}
-                  >
-                    Cancelar
-                  </button>
-
-                  <button
-                    type="submit"
-                    className="mm-project-metadata-button is-primary"
-                    disabled={
-                      status === "saving" ||
-                      status === "success" ||
-                      status === "conflict"
-                    }
-                  >
-                    {status === "saving"
-                      ? "Salvando…"
-                      : status === "success"
-                        ? "Salvo"
-                        : "Salvar alterações"}
-                  </button>
-                </div>
-              </footer>
-            </form>
-          ) : null}
+      <header className="mm-project-metadata-panel__header">
+        <div>
+          <p className="mm-project-metadata-panel__eyebrow">INFORMAÇÕES DO PROJETO</p>
+          <h2 id={id + "-title"}>Editar projeto</h2>
+          <p id={id + "-intro"}>Altere somente as informações editáveis do projeto, como título e descrição.</p>
         </div>
-      </section>
-    </div>,
+        <button type="button" className="mm-project-metadata-panel__close"
+          aria-label="Fechar edição do projeto" disabled={busy} onClick={requestClose}>
+          <DocumentIcon name="close" />
+        </button>
+      </header>
+      <div ref={bodyRef} className="mm-project-metadata-panel__body">
+        {status === "loading" && (
+          <div className="mm-project-metadata-panel__loading" role="status">
+            <span className="mm-project-metadata-panel__spinner" aria-hidden="true" />
+            Carregando informações atualizadas…
+          </div>
+        )}
+        {(notice || denied) && (
+          <div ref={alertRef} tabIndex={-1} className={"mm-project-metadata-notice is-" + status}
+            role={status === "success" ? "status" : "alert"}>
+            <p>{denied ? "Você não tem mais permissão para editar este projeto." : notice}</p>
+            {status === "conflict" && !denied && (
+              <button type="button" onClick={loadConflictVersion}>Carregar versão atual</button>
+            )}
+            {status === "error" && !metadata && !denied && (
+              <button type="button" onClick={() => void loadMetadata()}>Tentar novamente</button>
+            )}
+          </div>
+        )}
+        {metadata && (
+          <>
+            <ProjectSummary metadata={metadata} />
+            <div className="mm-project-metadata-columns">
+              <form id={id + "-form"} className="mm-project-metadata-card is-editable"
+                aria-labelledby={id + "-editable"} onSubmit={handleSubmit} noValidate>
+                <h3 id={id + "-editable"}>Informações editáveis</h3>
+                <p>Esses dados aparecem no card do projeto e nas listagens da plataforma.</p>
+                <div className="mm-project-metadata-field">
+                  <label htmlFor={id + "-name"}>Título</label>
+                  <input
+                    id={id + "-name"} ref={nameInputRef}
+                    name="name" type="text" minLength={3} maxLength={TITLE_LIMIT} required
+                    value={form.name} readOnly={busy || denied || status === "loading"}
+                    aria-invalid={!!nameError} aria-describedby={id + "-name-info"}
+                    onChange={event => editField("name", event.target.value)}
+                  />
+                  <div id={id + "-name-info"}>
+                    <span aria-live="polite">{nameError}</span>
+                    <small>{form.name.length}/120 caracteres</small>
+                  </div>
+                </div>
+                <div className="mm-project-metadata-field">
+                  <label htmlFor={id + "-description"}>Descrição</label>
+                  <textarea
+                    id={id + "-description"} name="description" rows={4} maxLength={DESCRIPTION_LIMIT}
+                    value={form.description} readOnly={busy || denied || status === "loading"}
+                    aria-invalid={!!descriptionError} aria-describedby={id + "-description-info"}
+                    onChange={event => editField("description", event.target.value)}
+                  />
+                  <div id={id + "-description-info"}>
+                    <span aria-live="polite">{descriptionError}</span>
+                    <small>{form.description.length}/1.000 caracteres</small>
+                  </div>
+                </div>
+              </form>
+              <ProjectHistory metadata={metadata} id={id + "-history"} />
+            </div>
+          </>
+        )}
+      </div>
+      <footer className="mm-project-metadata-panel__footer">
+        <button className="mm-project-metadata-button is-cancel" type="button"
+          disabled={busy} onClick={requestClose}>Cancelar</button>
+        <button className="mm-project-metadata-button is-view" type="button"
+          onClick={viewProject} disabled={!metadata || busy || denied || status === "loading"}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14 4h6v6M20 4l-9 9M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+          </svg>
+          Visualizar projeto
+        </button>
+        <button className="mm-project-metadata-button is-primary" type="submit"
+          form={id + "-form"} disabled={!canSave}>
+          {status === "saving" ? (
+            <span className="mm-project-metadata-panel__spinner" aria-hidden="true" />
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6" /></svg>
+          )}
+          {status === "saving" ? "Salvando..." : status === "success" ? "Salvo" : "Salvar alterações"}
+        </button>
+      </footer>
+    </dialog>
+  );
+}
+
+function ProjectMetadataPanel({ open, project, ...props }: ProjectMetadataPanelProps) {
+  if (!open || !project || typeof document === "undefined") return null;
+  return createPortal(
+    <MetadataDialog key={project.slug} {...props} project={project} />,
     document.body,
   );
-};
+}
 
 export default ProjectMetadataPanel;
 export type { PanelState, ProjectMetadataPanelProps };

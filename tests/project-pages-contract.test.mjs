@@ -108,6 +108,12 @@ const preserved = {
   'functions/api/projects/favorites.js': '865f51ebd6921535e23176d29672bf5b63cba98520eaa8fa1ff46d4afcb69cbd',
 };
 const sha256 = text => createHash('sha256').update(text).digest('hex');
+// RF-20 replaces the entire drawer. Pin its replacement byte for byte even
+// in shallow CI. With history, also prove that the pre-modal panel differs
+// from the original above only by the independently reviewed instant fix.
+const panelPath = 'src/pages/Projects/components/ProjectMetadataPanel.tsx';
+const preModalCommit = 'edd50c749b9cecfb91cee14028e2e2749a29d329';
+const modalSha256 = 'f7153c2152141dc9d9bf62b3b7b15392b41038431cdceafbd296260d6891f7d9';
 // The later requested Documents cleanup removes only the decorative title icon.
 // Reverse those exact edits before checking the independently pinned original hash.
 function restoreApprovedDocumentTitleDelta(path, source) {
@@ -136,10 +142,18 @@ function restoreApprovedDocumentTitleDelta(path, source) {
 }
 for (const [path, expected] of Object.entries(preserved)) {
   test(`preserves original source: ${path}`, () => {
-    assert.equal(sha256(restoreApprovedThumbnailReliability(path, restoreApprovedDocumentTitleDelta(path, restoreTicketVisualExtraction(path, restoreApprovedDocumentHelperRemoval(path, restoreMaonoSelect(restoreTicketDocumentsProgressiveLoading(path, restoreLintModuleExtraction(path, read(path))))))))), expected, 'only exact approved deltas may differ, including the separately authorized thumbnail reliability fix; unrelated presentation, metadata and endpoints stay unchanged');
+    if (path === panelPath) {
+      assert.equal(sha256(read(path)), modalSha256, 'RF-20 modal source differs from its reviewed revision');
+    } else {
+      assert.equal(sha256(restoreApprovedThumbnailReliability(path, restoreApprovedDocumentTitleDelta(path, restoreTicketVisualExtraction(path, restoreApprovedDocumentHelperRemoval(path, restoreMaonoSelect(restoreTicketDocumentsProgressiveLoading(path, restoreLintModuleExtraction(path, read(path))))))))), expected, 'only exact approved deltas may differ, including the separately authorized thumbnail reliability fix; unrelated presentation, metadata and endpoints stay unchanged');
+    }
     if (hasOriginal) {
       const fromGit = execFileSync('git', ['show', `${original}:${path}`], { cwd: root, encoding: 'utf8' });
       assert.equal(sha256(fromGit), expected, 'pinned original is independently verified');
+      if (path === panelPath) {
+        const previous = execFileSync('git', ['show', `${preModalCommit}:${path}`], { cwd: root, encoding: 'utf8' });
+        assert.equal(restoreApprovedThumbnailReliability(path, previous), fromGit, 'the pre-modal time delta remains exact');
+      }
     }
   });
 }

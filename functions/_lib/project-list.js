@@ -5,6 +5,7 @@ import {
 } from "./projects.js";
 import { publicProjectPreview, previewProjectSelect } from "./project-preview.js";
 import { projectEventTimes } from "./project-instant.js";
+import { can } from "./permissions.js";
 
 const ACCESS_LEVELS = new Set(["owner", "editor", "viewer"]);
 
@@ -157,6 +158,46 @@ async function listFavoriteIdsForUser(env, userId) {
   }
 }
 
+// Visibility only. PATCH always makes its own current permission decision.
+// All rows have the same user and active organization. Resolve their common
+// policy once, then distinguish project grants without a query per card.
+async function withMetadataAccess(env, user, projects, favoriteIds) {
+  if (!projects?.length) return [];
+  const project = projects[0];
+  const organizationId = project.organization_id;
+  const decision = await can(env, user, "project.edit", { project, organizationId });
+  let all = decision.allowed;
+  const granted = new Set();
+  if (projects.length > 1 && (
+    decision.reason === "PROJECT_PERSISTENCE_PERMISSION" ||
+    decision.reason === "PROJECT_PERSISTENCE_PERMISSION_REQUIRED"
+  )) {
+    all = false;
+    try {
+      // Same scopes and expiry checks as hasScopedProjectPersistencePermission.
+      const { results } = await env.DB.prepare(`
+        SELECT organization_id, project_id, expires_at FROM user_permissions
+        WHERE user_id = ? AND permission = 'project.edit' AND active = 1
+          AND (expires_at IS NULL OR expires_at > ?)
+          AND (organization_id = ? OR project_id IN (
+            SELECT id FROM projects WHERE organization_id = ?
+          ))
+      `).bind(user.id, nowIso(), organizationId, organizationId).all();
+      for (const grant of results || []) {
+        if (grant.expires_at && new Date(grant.expires_at).getTime() <= Date.now()) continue;
+        if (grant.organization_id === organizationId) all = true;
+        else if (grant.project_id != null) granted.add(grant.project_id);
+      }
+    } catch {
+      // An unavailable grant inventory must not enable editing.
+      all = false;
+      granted.clear();
+    }
+  }
+  return projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)
+    .map(item => ({ ...item, canEditMetadata: all || granted.has(item.id) }));
+}
+
 export async function listProjectsForActiveOrganization(env, user) {
   const role = normalizeRole(user?.role);
   const activeOrganizationId = getActiveOrganizationId(user);
@@ -185,9 +226,7 @@ export async function listProjectsForActiveOrganization(env, user) {
       .bind(activeOrganizationId)
       .all();
 
-    return (results || [])
-      .map((project) => publicSafeProject(project, favoriteIds))
-      .filter(Boolean);
+    return withMetadataAccess(env, user, results, favoriteIds);
   }
 
   const { results } = await env.DB.prepare(
@@ -212,9 +251,7 @@ export async function listProjectsForActiveOrganization(env, user) {
     .bind(user.id, activeOrganizationId)
     .all();
 
-  return (results || [])
-    .map((project) => publicSafeProject(project, favoriteIds))
-    .filter(Boolean);
+  return withMetadataAccess(env, user, results, favoriteIds);
 }
 
 export async function listRecentProjectsForActiveOrganization(env, user) {

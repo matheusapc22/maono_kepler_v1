@@ -12,6 +12,7 @@ type Project = {
   active: boolean; accessLevel: string; favorite: boolean; favorited?: boolean;
   createdAt: string; updatedAt: string; thumbnailStatus: string; thumbnailUrl?: string;
   createdBy: { id: number; name: string }; permissions?: string[]; deniedPermissions?: string[];
+  updatedBy?: { id: number; name: string } | null; metadataVersion?: number; canEditMetadata?: boolean;
   configRevision?: number; thumbnailRevision?: number;
 };
 const projects: Project[] = Array.from({ length: 73 }, (_, index) => ({
@@ -33,6 +34,10 @@ type FixtureOptions = {
   failOrganizationSwitch?: () => boolean;
   organizations?: typeof organizations;
   beforeMapNavigation?: () => Promise<void>;
+  mapMode?: "viewer" | "editor";
+  beforeMetadata?: (method: string) => Promise<"offline" | "denied" | void>;
+  metadataResponse?: (method: "GET" | "PATCH", snapshot: Project) => Project;
+  sessionPermissions?: string[];
 };
 function deferred() {
   let resolve!: () => void;
@@ -51,7 +56,8 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   }));
   const session = () => authenticated ? ({
     authenticated: true,
-    user: { id: 1, name: options.userName ?? "Operador de demonstração", email: options.userEmail ?? "qa@example.test", role: options.role ?? "super_admin", activeOrganizationId: organizationId, deniedPermissions: options.deniedPermissions ?? [] },
+    user: { id: 1, name: options.userName ?? "Operador de demonstração", email: options.userEmail ?? "qa@example.test", role: options.role ?? "super_admin", activeOrganizationId: organizationId, deniedPermissions: options.deniedPermissions ?? [], permissions: options.sessionPermissions },
+    permissions: options.sessionPermissions,
     projects: state.filter(item => item.organizationId === organizationId), organizations: fixtureOrganizations,
     activeOrganization: fixtureOrganizations.find(item => item.id === organizationId),
   }) : ({ authenticated: false, user: null, projects: [], organizations: [], activeOrganization: null });
@@ -89,9 +95,44 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       if (options.failList?.()) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
       return route.fulfill({ json: { ok: true, projects: snapshot } });
     }
-    if (path.endsWith("/metadata")) {
-      const project = state.find(item => item.slug === path.split("/")[3]);
-      return route.fulfill({ json: { ok: true, project: { ...project, organization: organizations[0], metadataVersion: 1 } } });
+    if (/^\/api\/projects\/[^/]+\/metadata$/.test(path)) {
+      const method = request.method();
+      const project = state.find(item => item.slug === path.split("/")[3] && item.organizationId === organizationId);
+      if (!project) return route.fulfill({ status: 404, json: { ok: false } });
+      if (method !== "GET" && method !== "PATCH") return route.fulfill({ status: 405, json: { ok: false } });
+      const failure = await options.beforeMetadata?.(method);
+      if (failure === "offline") return route.abort("failed");
+      const permission = method === "PATCH" ? "project.edit" : "project.view";
+      if (failure === "denied" || options.deniedPermissions?.includes(permission) || project.deniedPermissions?.includes(permission)) {
+        return route.fulfill({ status: 403, json: { ok: false, error: { code: "FORBIDDEN", category: "AUTH", retryable: false } } });
+      }
+      const snapshot = () => ({
+        ...project, organization_id: organizationId, organization: fixtureOrganizations.find(org => org.id === organizationId),
+        metadataVersion: project.metadataVersion ?? 1,
+      });
+      if (method === "PATCH") {
+        const body = request.postDataJSON();
+        if (body?.metadataVersion !== snapshot().metadataVersion) {
+          return route.fulfill({ status: 409, json: { ok: false, error: {
+            code: "PROJECT_METADATA_VERSION_CONFLICT", category: "CONFLICT", retryable: false,
+            details: { currentProject: snapshot() },
+          } } });
+        }
+        const name = typeof body.name === "string" ? body.name.trim().replace(/\s+/g, " ") : "";
+        const description = typeof body.description === "string" ? body.description.trim() : null;
+        if (Object.keys(body).sort().join(",") !== "description,metadataVersion,name" ||
+          name.length < 3 || name.length > 120 || description === null || description.length > 1000) {
+          return route.fulfill({ status: 400, json: { ok: false, error: { code: "VALIDATION_ERROR" } } });
+        }
+        if (name !== project.name || description !== project.description) {
+          Object.assign(project, {
+            name, description, metadataVersion: body.metadataVersion + 1, updatedAt: "2026-10-02T12:00:00Z",
+            updatedBy: { id: 1, name: options.userName ?? "Operador de demonstração" },
+          });
+        }
+      }
+      const current = snapshot();
+      return route.fulfill({ json: { ok: true, project: options.metadataResponse?.(method, current) ?? current } });
     }
     if (path.endsWith("/thumbnail/status")) return route.fulfill({ json: { ok: true, thumbnailStatus: "READY", configRevision: 1, thumbnailRevision: 1, thumbnailAttempts: 1 } });
     if (path.endsWith("/thumbnail") || path === "/api/fixture-preview") return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#183124"/><path d="M0 280L640 80M120 0L440 360" stroke="#d8ad50" stroke-width="8"/></svg>' });
@@ -99,6 +140,14 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       await options.beforeMapNavigation?.();
       const project = state.find(item => item.slug === path.split("/")[3]);
       const requestedMode = url.searchParams.get("mode");
+      if (options.mapMode) {
+        const editor = options.mapMode === "editor";
+        return route.fulfill({ json: { ok: true,
+          project, organization: organizations[0], requestedMode, mode: options.mapMode, policyVersion: 1,
+          assignedMode: options.mapMode, defaultPanel: options.mapMode, allowed: true,
+          availablePanels: { viewer: true, editor, create: false }, capabilities: { viewMap: true, saveMap: editor, editLayers: editor }, features: {},
+        } });
+      }
       return route.fulfill({ json: { ok: true,
         project, organization: organizations[0], requestedMode, mode: "viewer", policyVersion: 1,
         assignedMode: "viewer", defaultPanel: "viewer", allowed: true,
@@ -375,6 +424,388 @@ test("existing thumbnail, menu keyboard dismissal and metadata editing flow rema
   await page.getByRole("button", { name: "Fechar edição do projeto" }).click();
   await expectCount(page, 1, 1);
   expect((await telemetry).status()).toBe(200);
+});
+
+test.describe("RF20 • Editar projeto", () => {
+  test.use({ viewport: { width: 1440, height: 900 }, timezoneId: "UTC" });
+
+  const original: Project = {
+    ...projects[1], name: "Inventário costeiro", description: "Primeira linha\nSegunda linha",
+    slug: "inventario-costeiro", metadataVersion: 7, accessLevel: "editor",
+    permissions: ["project.view", "project.edit"],
+    createdBy: { id: 12, name: "Autora inicial" }, updatedBy: { id: 13, name: "Revisor anterior" },
+    createdAt: "2026-07-01T00:30:00Z", updatedAt: "2026-08-01T21:45:00Z",
+  };
+  const endpoint = "/api/projects/" + original.slug + "/metadata";
+
+  async function edit(page: Page, options: FixtureOptions = {}) {
+    const { requests, state } = await setup(page, {
+      dataset: [original], role: "editor", userName: "Editora atual", ...options,
+    });
+    const trigger = cards(page).locator("button.mm-project-card__more");
+    const dialog = page.getByRole("dialog", { name: "Editar projeto", exact: true });
+    const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+    const open = async () => {
+      await trigger.click();
+      await page.getByRole("menuitem", { name: "Editar informações", exact: true }).click();
+      await expect(dialog).toBeVisible();
+    };
+    await open();
+    return {
+      requests, state, trigger, dialog, open,
+      title: dialog.getByRole("textbox", { name: /^Título\b/ }),
+      description: dialog.getByRole("textbox", { name: /^Descrição/ }),
+      history: dialog.locator("dl.mm-project-metadata-history"),
+      close: button("Fechar edição do projeto"), cancel: button("Cancelar"),
+      view: button("Visualizar projeto"), save: button("Salvar alterações"),
+      patches: () => requests.filter(entry => entry.method === "PATCH"),
+      navigation: () => requests.filter(entry => entry.path.endsWith("/map-navigation")),
+    };
+  }
+
+  async function confirmDiscard(page: Page, attempt: () => Promise<void>, accept: boolean) {
+    const answer = page.waitForEvent("dialog", { timeout: 5000 }).then(async prompt => {
+      const result = { type: prompt.type(), message: prompt.message() };
+      if (accept) await prompt.accept();
+      else await prompt.dismiss();
+      return result;
+    });
+    const [prompt] = await Promise.all([answer, attempt()]);
+    expect(prompt.type).toBe("confirm");
+    expect(prompt.message).toMatch(/descartar|não salvas/i);
+  }
+
+  test("carrega o GET atual, apresenta histórico de Brasília e contém o foco com fundo inerte", async ({ page }) => {
+    const gate = deferred();
+    const f = await edit(page, { beforeMetadata: () => gate.promise });
+    try {
+      await expect(f.dialog).toHaveAttribute("aria-modal", "true");
+      await expect(f.dialog).toHaveAttribute("aria-busy", "true");
+      await expect(f.dialog).toHaveAccessibleDescription(/Altere somente as informações editáveis do projeto/);
+      await expect(f.dialog.getByText(/Carregando/i).first()).toBeVisible();
+      await expect(f.close).toBeEnabled();
+      await expect(f.save).toBeDisabled();
+      await expect(f.view).toBeDisabled();
+      await expect(f.dialog.getByRole("textbox").filter({ visible: true })).toHaveCount(0);
+      f.state[0].name = "Levantamento costeiro";
+    } finally { gate.resolve(); }
+    await expect(f.title).toBeFocused();
+    await expect(f.dialog).toHaveAttribute("aria-busy", "false");
+    await expect(f.title).toHaveValue(f.state[0].name);
+    await expect(f.description).toHaveValue(original.description);
+    await expect(f.dialog.getByText(f.state[0].name, { exact: true })).toBeVisible();
+    await expect(f.dialog.getByText("Ativo", { exact: true })).toBeVisible();
+    await expect(f.dialog).toContainText("Projeto da organização " + organizations[0].name);
+    await expect(f.dialog).toContainText("Horário de Brasília");
+    await expect(f.dialog).toContainText("Somente leitura");
+    await expect(f.dialog.getByRole("textbox")).toHaveCount(2);
+    await expect(f.history).toHaveAttribute("data-metadata-version", "7");
+    await expect(f.history.locator("dt")).toHaveCount(6);
+    await expect(f.history.locator("dd")).toHaveCount(6);
+    const expected = [
+      ["Slug", original.slug], ["Organização", organizations[0].name],
+      ["Criado por", original.createdBy.name], ["Criado em", /30.*jun.*2026.*21:30/],
+      ["Última alteração por", original.updatedBy!.name], ["Última alteração em", /1.*ago.*2026.*18:45/],
+    ] as const;
+    for (const [label, value] of expected) {
+      const cell = f.history.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+      await expect(cell).toBeVisible();
+      await expect(cell).toHaveText(value);
+    }
+    await expect(f.save).toBeDisabled();
+    await expect(f.view).toBeEnabled();
+    await f.trigger.evaluate(element => (element as HTMLElement).focus());
+    await expect(f.title).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      const visited = new Set<string>();
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press(key);
+        const active = await f.dialog.evaluate(element => {
+          const focus = document.activeElement;
+          return focus && element.contains(focus) ? focus.tagName : null;
+        });
+        expect(active).not.toBeNull();
+        if (active) visited.add(active);
+      }
+      expect(visited).toEqual(new Set(["INPUT", "TEXTAREA", "BUTTON"]));
+    }
+    await page.keyboard.press("Escape");
+    await expect(f.dialog).toBeHidden();
+    await expect(f.trigger).toBeFocused();
+    await expect(page).toHaveURL(/\/projects$/);
+    expect(f.patches()).toHaveLength(0);
+  });
+
+  test("normaliza sem criar alteração, anuncia título inválido e conta caracteres até os limites", async ({ page }) => {
+    const f = await edit(page);
+    await f.title.fill("  Inventário   costeiro  ");
+    await expect(f.save).toBeDisabled();
+    await f.title.fill(" a ");
+    await expect(f.title).toHaveAttribute("aria-invalid", "true");
+    await expect(f.title).toHaveAccessibleDescription(/3 caracteres/i);
+    await expect(f.dialog.locator('[aria-live="polite"]').filter({ hasText: /3 caracteres/i })).toBeVisible();
+    await expect(f.save).toBeDisabled();
+    await f.title.press("Enter");
+    await expect(f.dialog).toBeVisible();
+    await f.title.fill("abc");
+    await f.description.fill("a\nb");
+    await expect(f.dialog).toContainText(/3\s*\/\s*120 caracteres/i);
+    await expect(f.dialog).toContainText(/3\s*\/\s*1\.000 caracteres/i);
+    await expect(f.save).toBeEnabled();
+    await f.title.fill("X".repeat(121));
+    await f.description.fill("Y".repeat(1001));
+    await expect(f.title).toHaveValue("X".repeat(120));
+    await expect(f.description).toHaveValue("Y".repeat(1000));
+    await expect(f.dialog).toContainText(/120\s*\/\s*120 caracteres/i);
+    await expect(f.dialog).toContainText(/1\.?000\s*\/\s*1\.000 caracteres/i);
+    await expect(f.save).toBeEnabled();
+    expect(f.patches()).toHaveLength(0);
+  });
+
+  test("um único PATCH, fechamento após resposta, card atualizado, foco e persistência após recarga", async ({ page }) => {
+    const gate = deferred();
+    const f = await edit(page, { beforeMetadata: async method => { if (method === "PATCH") await gate.promise; } });
+    const name = "Mapa costeiro";
+    const description = "Área norte\nÁrea sul";
+    await f.title.fill(" Mapa   costeiro ");
+    await f.description.fill("  " + description + "  ");
+    try {
+      await f.save.click();
+      await expect(f.dialog.getByRole("button", { name: /Salvando(?:\.\.\.|…)/ })).toBeDisabled();
+      await expect(f.dialog).toHaveAttribute("aria-busy", "true");
+      await expect(f.close).toBeDisabled();
+      await expect(f.cancel).toBeDisabled();
+      await expect(f.view).toBeDisabled();
+      await expect(f.title).not.toBeEditable();
+      await f.dialog.locator("form").evaluate(form => (form as HTMLFormElement).requestSubmit());
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Escape");
+      await page.mouse.click(5, 5);
+      await expect(f.dialog).toBeVisible();
+      await expect.poll(() => f.patches().length).toBe(1);
+      expect(f.patches()[0]).toMatchObject({
+        path: endpoint, query: "", organizationId: 1,
+        body: JSON.stringify({ name, description, metadataVersion: 7 }),
+      });
+      expect(f.state[0].name).toBe(original.name);
+      await expect(cards(page).locator("h2")).toHaveText(original.name);
+    } finally { gate.resolve(); }
+    await expect(f.dialog).toBeHidden();
+    await expect(f.trigger).toBeFocused();
+    await expect(cards(page).locator("h2")).toHaveText(name);
+    expect(listRequests(f.requests)).toHaveLength(1);
+    expect(f.state[0]).toMatchObject({ name, description, metadataVersion: 8, slug: original.slug, createdBy: original.createdBy });
+    await page.reload();
+    await f.open();
+    await expect(f.title).toHaveValue(name);
+    await expect(f.description).toHaveValue(description);
+    await expect(f.history).toHaveAttribute("data-metadata-version", "8");
+    await expect(f.history).toContainText("Editora atual");
+    await expect(f.history).toContainText(/2.*out.*2026.*09:00/);
+    await expect(f.save).toBeDisabled();
+    expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET", "PATCH", "GET"]);
+  });
+
+  for (const action of ["Cancelar", "X", "Esc"]) {
+    test(action + " protege o rascunho e restaura o foco somente após descarte", async ({ page }) => {
+      const f = await edit(page);
+      await f.description.fill("Rascunho em andamento");
+      await page.mouse.click(4, 4);
+      await expect(f.dialog).toBeVisible();
+      const close = () => action === "Esc" ? page.keyboard.press("Escape") : (action === "X" ? f.close : f.cancel).click();
+      await confirmDiscard(page, close, false);
+      await expect(f.description).toHaveValue("Rascunho em andamento");
+      await confirmDiscard(page, close, true);
+      await expect(f.dialog).toBeHidden();
+      await expect(f.trigger).toBeFocused();
+      await f.open();
+      await expect(f.description).toHaveValue(original.description);
+      await close();
+      await expect(f.dialog).toBeHidden();
+      expect(f.patches()).toHaveLength(0);
+      expect(f.navigation()).toHaveLength(0);
+    });
+  }
+
+  test("falha de GET permite recarregar e falha de PATCH preserva a edição para nova tentativa", async ({ page }) => {
+    const failOnce = new Set(["GET", "PATCH"]);
+    const f = await edit(page, { beforeMetadata: async method => {
+      if (failOnce.delete(method)) return "offline" as const;
+    } });
+    await expect(f.dialog.getByRole("alert")).toBeVisible();
+    await f.dialog.getByRole("button", { name: "Tentar novamente" }).click();
+    await expect(f.title).toBeFocused();
+    await f.title.fill("Amostragem costeira");
+    await f.description.fill("Norte\nSul");
+    await f.save.click();
+    await expect(f.dialog.getByRole("alert")).toBeVisible();
+    await expect(f.title).toHaveValue("Amostragem costeira");
+    await expect(f.description).toHaveValue("Norte\nSul");
+    await expect(f.save).toBeEnabled();
+    expect(f.patches()).toHaveLength(1);
+    expect(f.state[0].metadataVersion).toBe(7);
+    await f.save.click();
+    await expect(f.dialog).toBeHidden();
+    expect(f.patches()).toHaveLength(2);
+    expect(f.patches()[1].body).toBe(f.patches()[0].body);
+    expect(f.state[0].metadataVersion).toBe(8);
+  });
+
+  test("409 exige confirmação antes de carregar o snapshot concorrente e usa a nova versão", async ({ page }) => {
+    const f = await edit(page);
+    await f.title.fill("Minha edição");
+    Object.assign(f.state[0], { name: "Edição concorrente", metadataVersion: 8, description: "Versão publicada" });
+    await f.save.click();
+    const load = () => f.dialog.getByRole("button", { name: "Carregar versão atual", exact: true }).click();
+    await expect(f.dialog.getByRole("alert")).toBeVisible();
+    await expect(f.title).toHaveValue("Minha edição");
+    await expect(f.save).toBeDisabled();
+    await confirmDiscard(page, load, false);
+    await expect(f.title).toHaveValue("Minha edição");
+    await expect(f.history).toHaveAttribute("data-metadata-version", "7");
+    await confirmDiscard(page, load, true);
+    await expect(f.title).toHaveValue("Edição concorrente");
+    await expect(f.description).toHaveValue("Versão publicada");
+    await expect(f.history).toHaveAttribute("data-metadata-version", "8");
+    await expect(f.save).toBeDisabled();
+    expect(f.patches()).toHaveLength(1);
+    await f.title.fill("Edição reconciliada");
+    await f.save.click();
+    await expect(f.dialog).toBeHidden();
+    expect(f.patches().map(patch => JSON.parse(patch.body!).metadataVersion)).toEqual([7, 8]);
+    expect(f.state[0]).toMatchObject({ metadataVersion: 9, name: "Edição reconciliada", description: "Versão publicada" });
+  });
+
+  for (const reason of ["GET negado", "outra identidade"]) {
+    test(reason + " não revela campos nem habilita ações do projeto", async ({ page }) => {
+      const gate = deferred();
+      const f = await edit(page, { beforeMetadata: async () => {
+        await gate.promise;
+        if (reason === "GET negado") return "denied" as const;
+      } });
+      if (reason === "outra identidade") Object.assign(f.state[0], { id: 908, name: "Dados alheios" });
+      gate.resolve();
+      await expect(f.dialog.getByRole("alert")).toBeVisible();
+      await expect(f.dialog).not.toContainText("Dados alheios");
+      await expect(f.dialog.getByRole("textbox")).toHaveCount(0);
+      await expect(f.history).toHaveCount(0);
+      await expect(f.save).toBeDisabled();
+      await expect(f.view).toBeDisabled();
+      await f.close.click();
+      await expect(f.trigger).toBeFocused();
+      expect(f.patches()).toHaveLength(0);
+    });
+  }
+
+  test("403 após a abertura conserva o texto, impede novo envio e bloqueia a navegação", async ({ page }) => {
+    const f = await edit(page);
+    await f.description.fill("Texto que não pode ser perdido");
+    f.state[0].deniedPermissions = ["project.edit"];
+    await f.save.click();
+    await expect(f.dialog.getByRole("alert")).toContainText(/permissão|acesso/i);
+    await expect(f.description).toHaveValue("Texto que não pode ser perdido");
+    await expect(f.description).not.toBeEditable();
+    await expect(f.save).toBeDisabled();
+    await expect(f.view).toBeDisabled();
+    await confirmDiscard(page, () => f.cancel.click(), true);
+    await expect(f.dialog).toBeHidden();
+    expect(f.patches()).toHaveLength(1);
+    expect(f.navigation()).toHaveLength(0);
+    expect(f.state[0].metadataVersion).toBe(7);
+  });
+
+  test("canEditMetadata falso na lista prevalece sobre project.edit agregado somente no projeto negado", async ({ page }) => {
+    const allowed = { ...original, id: 987, slug: "outra-costa", name: "Outra costa", canEditMetadata: true };
+    const { requests } = await setup(page, {
+      role: "editor", sessionPermissions: ["project.view", "project.edit"],
+      dataset: [{ ...original, canEditMetadata: false }, allowed],
+    });
+    await expectCount(page, 2, 2);
+    const deniedCard = cards(page).filter({ hasText: original.name });
+    await expect(deniedCard).toBeVisible();
+    await expect(deniedCard.locator("button.mm-project-card__more")).toHaveCount(0);
+    const authorizedCard = cards(page).filter({ hasText: allowed.name });
+    await authorizedCard.getByRole("button", { name: "Mais ações do projeto " + allowed.name }).click();
+    await expect(page.getByRole("menuitem", { name: "Editar informações" })).toBeVisible();
+    expect(requests.some(request => request.path.endsWith("/metadata"))).toBe(false);
+  });
+
+  test("canEditMetadata falso no GET atual torna o formulário somente leitura sem admitir PATCH", async ({ page }) => {
+    const f = await edit(page, {
+      dataset: [{ ...original, canEditMetadata: true }],
+      sessionPermissions: ["project.view", "project.edit"],
+      metadataResponse: (method, snapshot) => method === "GET" ? { ...snapshot, canEditMetadata: false } : snapshot,
+    });
+    await expect(f.dialog.getByRole("alert")).toContainText("Você não tem mais permissão para editar este projeto.");
+    await expect(f.title).toHaveValue(original.name);
+    await expect(f.title).not.toBeEditable();
+    await expect(f.description).not.toBeEditable();
+    await expect(f.view).toBeDisabled();
+    await expect(f.save).toBeDisabled();
+    await f.dialog.locator("form").evaluate(form => (form as HTMLFormElement).requestSubmit());
+    await f.close.click();
+    await expect(f.trigger).toBeFocused();
+    expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET"]);
+    expect(f.navigation()).toHaveLength(0);
+  });
+
+  for (const [failure, delta] of [
+    ["versão antiga", { metadataVersion: original.metadataVersion }],
+    ["título divergente", { name: "Resposta com outro nome" }],
+    ["descrição divergente", { description: "Resposta com outra descrição" }],
+  ] as const) {
+    test("PATCH 200 com " + failure + " mantém o rascunho até a reconciliação explícita", async ({ page }) => {
+      // The server committed the draft. Only its response is inconsistent.
+      // Reconciliation must perform a fresh GET without replaying the PATCH.
+      const f = await edit(page, {
+        metadataResponse: (method, snapshot) => method === "PATCH" ? { ...snapshot, ...delta } : snapshot,
+      });
+      const name = "Inventário revisado";
+      const description = "Rascunho\nSegunda linha";
+      await f.title.fill(name);
+      await f.description.fill(description);
+      const response = page.waitForResponse(r => r.request().method() === "PATCH" && new URL(r.url()).pathname === endpoint);
+      await f.save.click();
+      const patch = await response;
+      expect(patch.status()).toBe(200);
+      expect((await patch.json()).project).toMatchObject(delta);
+      const alert = f.dialog.getByRole("alert");
+      await expect(alert.locator("p")).toHaveText("Não foi possível confirmar as alterações. Carregue a versão atual para conferir.");
+      await expect(f.title).toHaveValue(name);
+      await expect(f.description).toHaveValue(description);
+      await expect(f.history).toHaveAttribute("data-metadata-version", "7");
+      await expect(f.save).toBeDisabled();
+      await expect(cards(page).locator("h2")).toHaveText(original.name);
+      const reload = alert.getByRole("button", { name: "Carregar versão atual", exact: true });
+      await expect(reload).toBeEnabled();
+      await confirmDiscard(page, () => reload.click(), false);
+      await expect(f.description).toHaveValue(description);
+      expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET", "PATCH"]);
+      await confirmDiscard(page, () => reload.click(), true);
+      await expect(f.history).toHaveAttribute("data-metadata-version", "8");
+      await expect(alert).toHaveCount(0);
+      await expect(f.title).toHaveValue(name);
+      await expect(f.description).toHaveValue(description);
+      await expect(f.save).toBeDisabled();
+      expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET", "PATCH", "GET"]);
+      expect(f.navigation()).toHaveLength(0);
+    });
+  }
+
+  for (const mode of ["viewer", "editor"] as const) {
+    test("Visualizar projeto descarta somente com confirmação e respeita o painel " + mode, async ({ page }) => {
+      const f = await edit(page, { mapMode: mode });
+      await f.description.fill("Edição não publicada");
+      await confirmDiscard(page, () => f.view.click(), false);
+      await expect(f.description).toHaveValue("Edição não publicada");
+      expect(f.navigation()).toHaveLength(0);
+      await confirmDiscard(page, () => f.view.click(), true);
+      await expect(page).toHaveURL("/projects/" + original.slug + (mode === "editor" ? "/edit" : "/view"));
+      expect(f.navigation().slice(0, 2).map(r => r.query)).toEqual(["?mode=manage", "?mode=" + mode]);
+      expect(f.patches()).toHaveLength(0);
+      expect(f.state[0].description).toBe(original.description);
+    });
+  }
 });
 
 for (const width of [320, 390, 768, 1024, 1440, 1920]) {

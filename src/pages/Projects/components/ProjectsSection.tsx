@@ -2,12 +2,15 @@ import { subscribePreviewStatus } from "./preview-status-polling";
 import React, {
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
+import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
 import { ProjectGridSkeleton } from "../../../components/loading/Skeleton";
 import { useSkeletonCount } from "../../../components/loading/useSkeletonCount";
 import { usePreparedNavigate } from "../../../hooks/usePreparedNavigate";
+import { normalizeUserError } from "../../../lib/user-error-catalog";
 import { prepareProjectMapDestination } from "../../Kepler/map-panel/prepare-project-map-destination";
 import {
   type ProjectListItem,
@@ -101,7 +104,62 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   const [actionsOpenSlug, setActionsOpenSlug] = useState<string | null>(null);
   const [editingProject, setEditingProject] =
     useState<ProjectListItem | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const [navigationError, setNavigationError] = useState<string | null>(null);
   const { prepareNavigate } = usePreparedNavigate();
+  const canEditMetadata = (project: ProjectListItem) =>
+    canProjectEdit(project) && project.canEditMetadata !== false;
+
+  useEffect(() => {
+    // A confirmed edit can move the card off this page or out of the filter.
+    if (editingProject || !returnFocusRef.current || returnFocusRef.current.isConnected) return;
+    returnFocusRef.current = null;
+    const heading = workspaceRef.current?.closest(".mm-project-pages")
+      ?.querySelector<HTMLElement>(".mm-project-pages__header h1");
+    if (!heading) return;
+    if (!heading.hasAttribute("tabindex")) {
+      heading.tabIndex = -1;
+      heading.addEventListener("blur", () => heading.removeAttribute("tabindex"), { once: true });
+    }
+    heading.focus();
+  }, [editingProject]);
+
+  function openProject(selectedProject: ProjectListItem) {
+    const { slug } = selectedProject;
+    if (openingSlug === slug || !visibleProjects.some(project =>
+      project.slug === slug && projectCardKey(project) === projectCardKey(selectedProject),
+    )) return;
+
+    const fallbackDestination = `/projects/${encodeURIComponent(slug)}/manage`;
+    let destination = fallbackDestination;
+    setOpeningSlug(slug);
+    setActionsOpenSlug(null);
+    setNavigationError(null);
+
+    const clearOpening = () => setOpeningSlug(current => current === slug ? null : current);
+    void prepareNavigate({
+      route: "kepler",
+      to: () => destination,
+      handoffKey: (resolvedDestination) => `map:${resolvedDestination}`,
+      beforeNavigate: async (signal) => {
+        const prepared = await prepareProjectMapDestination(slug, signal);
+        destination = prepared.pathname;
+      },
+    })
+      .then((navigated) => {
+        if (!navigated) clearOpening();
+      })
+      .catch((failure) => {
+        // A rejected map context must not trigger a second navigation.
+        if (isRegionAccessDenied(failure) || [404, 409].includes(failure?.status)) {
+          clearOpening();
+          setNavigationError(normalizeUserError(failure).message);
+          return;
+        }
+        window.location.assign(fallbackDestination);
+      });
+  }
 
   useEffect(() => {
     if (
@@ -159,7 +217,7 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   const copy = PROJECT_PAGE_COPY[section];
   const hasAppliedFilters = Boolean(searchQuery.trim()) || appliedFilters.status !== "all";
   return (
-    <div className="mm-project-pages__workspace">
+    <div className="mm-project-pages__workspace" ref={workspaceRef}>
       {section === "all" ? <ProjectPageFiltersForm
         structurePending={structurePending}
         value={draftFilters}
@@ -179,6 +237,12 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
           setCurrentPage(1);
         }}
       /> : null}
+      {navigationError ? (
+        <div className="mm-project-pages__error" role="alert">
+          <p>{navigationError}</p>
+          <button type="button" className="mm-project-pages__button" onClick={() => setNavigationError(null)}>Fechar aviso</button>
+        </div>
+      ) : null}
       {actionError ? <div className="mm-project-pages__error" role="alert"><p>{actionError}</p>{onDismissActionError ? <button type="button" className="mm-project-pages__button" onClick={onDismissActionError}>Fechar aviso</button> : null}</div> : null}
       {error ? <section className="mm-project-pages__empty" role="alert">
         <h2>Não foi possível carregar os projetos</h2><p>{error}</p>
@@ -203,46 +267,19 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
             initialPresentationPending={contentPending && index < initialPreviewCount}
             canSave={canProjectSave(project)}
             canFavorite={canProjectFavorite(project)}
-            canEditMetadata={canProjectEdit(project)}
+            canEditMetadata={canEditMetadata(project)}
             actionsOpen={actionsOpenSlug === project.slug}
             favoriteBusy={Boolean(favoriteBusySlugs[project.slug])}
             opening={openingSlug === project.slug}
-            onOpen={(selectedProject) => {
-              const fallbackDestination =
-                `/projects/${encodeURIComponent(selectedProject.slug)}/manage`;
-              let destination = fallbackDestination;
-
-              setOpeningSlug(selectedProject.slug);
-              setActionsOpenSlug(null);
-
-              void prepareNavigate({
-                route: "kepler",
-                to: () => destination,
-                handoffKey: (resolvedDestination) =>
-                  `map:${resolvedDestination}`,
-                beforeNavigate: async (signal) => {
-                  const prepared = await prepareProjectMapDestination(
-                    selectedProject.slug,
-                    signal,
-                  );
-                  destination = prepared.pathname;
-                },
-              })
-                .then((navigated) => {
-                  if (!navigated) {
-                    setOpeningSlug((current) =>
-                      current === selectedProject.slug ? null : current,
-                    );
-                  }
-                })
-                .catch(() => {
-                  window.location.assign(fallbackDestination);
-                });
-            }}
+            onOpen={openProject}
             onActionsOpenChange={(open) => {
               setActionsOpenSlug(open ? project.slug : null);
             }}
             onEditMetadata={(selectedProject) => {
+              // Only one menu is expanded. Its item lives in a transient portal.
+              returnFocusRef.current = workspaceRef.current?.querySelector<HTMLButtonElement>(
+                'button.mm-project-card__more[aria-expanded="true"]',
+              ) ?? null;
               setActionsOpenSlug(null);
               setEditingProject(selectedProject);
             }}
@@ -269,8 +306,13 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
       <ProjectMetadataPanel
         project={editingProject}
         open={Boolean(editingProject)}
+        canEdit={canEditMetadata}
+        returnFocusRef={returnFocusRef}
+        onView={openProject}
         onClose={() => setEditingProject(null)}
-        onUpdated={(updatedProject) => {
+        onUpdated={(metadata) => {
+          // A cleared description is SQL NULL and is omitted from the PATCH JSON.
+          const updatedProject = { ...metadata, description: metadata.description ?? "" };
           setEditingProject(updatedProject);
           onProjectUpdated(updatedProject);
         }}

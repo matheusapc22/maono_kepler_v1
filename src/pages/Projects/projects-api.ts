@@ -22,6 +22,7 @@ export type ProjectThumbnailStatus =
   | "MISSING";
 
 export type ProjectListItem = MaonoProject & {
+  canEditMetadata?: boolean;
   favorite?: boolean;
   favorited?: boolean;
   thumbnailUrl?: string;

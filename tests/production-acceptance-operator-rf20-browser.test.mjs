@@ -85,9 +85,27 @@ function fixture(change = {}) {
     getByLabel: () => locator(''), waitFor: async () => {}, click: async () => click(label),
     inputValue: async () => label.includes('Título') ? before.name : value,
     fill: async next => { if (label.includes('Descrição')) value = next; },
-    innerText: async () => text[label] ?? String(state.metadataVersion),
+    innerText: async () => text[label],
+    getAttribute: async key => {
+      if (key !== 'data-metadata-version' || change.noPanelVersion) return null;
+      if (state === after && change.stalePanelAfterReload) return String(before.metadataVersion);
+      return change.panelVersion ?? String(state.metadataVersion);
+    },
     scrollIntoViewIfNeeded: async () => {},
-    evaluate: async () => change.crop ? null : { width: 10, height: 10, x: 8, y: 12 },
+    evaluate: async evaluateHistory => {
+      if (change.history) {
+        // Exercise the real shape guard. Any geometry read here would already
+        // be too late: no private or mislabeled cell may enter the crop.
+        const labels = ['Slug', 'Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
+        const children = labels.map(textContent => ({
+          matches: tag => tag === 'div',
+          children: [{ matches: tag => tag === 'dt', textContent }, { matches: tag => tag === 'dd' }],
+        }));
+        change.history(children);
+        return evaluateHistory({ children });
+      }
+      return change.crop ? null : { width: 10, height: 10, x: 8, y: 12 };
+    },
   });
   const page = {
     ...locator(''), url: () => origin + '/projects', getByText: label => label,
@@ -172,6 +190,10 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['duplicate list target', { duplicate: true }, 'LIST'],
   ['wrong project', { metadata: { id: 4 } }, 'SNAPSHOT'],
   ['stale version', { metadata: { metadataVersion: 5 } }, 'SNAPSHOT'],
+  ['missing history version', { noPanelVersion: true }, 'PANEL'],
+  ['wrong history version before admission', { panelVersion: '5' }, 'PANEL'],
+  ['noncanonical history version', { panelVersion: '06' }, 'PANEL'],
+  ['stale history version after reload', { stalePanelAfterReload: true }, 'PANEL', 1, 1],
   ['write before UI', { early: true }, 'WRITE'],
   ['cross-origin', { path: 'https://example.invalid/' }, 'ORIGIN'],
   ['wrong path', { path: endpoint + '?other' }, 'WRITE'],
@@ -189,6 +211,9 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['asset drift after reload', { assetDrift: true }, 'ASSETS', 1, 1],
   ['stale list after reload', { stale: true }, 'SNAPSHOT', 1, 1],
   ['display mismatch', { display: '01/01/2027 01:15' }, 'TIME', 1, 1],
+  ['unexpected extra history row', { history: cells => cells.push(cells[0]) }, 'CROP', 1, 1],
+  ['timestamp and actor swapped', { history: cells => { [cells[2], cells[3]] = [cells[3], cells[2]]; } }, 'CROP', 1, 1],
+  ['extra content in timestamp cell', { history: cells => cells[5].children.push(cells[0].children[1]) }, 'CROP', 1, 1],
   ['unsafe crop', { crop: true }, 'CROP', 1, 1],
   ['PNG dimensions differ from the restricted crop', { wrongSize: true }, 'PNG', 1, 1],
   ['invalid PNG', {}, 'PNG', 1, 1],
