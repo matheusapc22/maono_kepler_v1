@@ -11,6 +11,19 @@ const slug = s => typeof s === 'string' && s.length <= 255 && /^[a-z0-9]+(?:-[a-
 const utc = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s) &&
   Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s.slice(0, -1) + '.000Z';
 
+// Playwright otherwise copies the operator's environment, including Pages,
+// D1 and QA credentials, into Chromium. The session is added separately.
+function chromiumEnvironment() {
+  const names = process.platform === 'win32'
+    ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'TEMP', 'TMP']
+    : ['HOME', 'TMPDIR', 'LANG', 'PATH'];
+  const env = {};
+  for (const name of names) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return env;
+}
+
 // Never forward Playwright's call log (URLs, accessibility names, field values)
 // or an exception from an external transport to the operator report.
 class BrowserFailure extends AcceptanceError {
@@ -255,7 +268,7 @@ export async function editInBrowser({ origin, cookie, scope, before, marker, ass
   try {
     active();
     const engine = chromium ?? (await import('playwright')).chromium;
-    browser = await engine.launch({ headless: true, timeout: 20_000 });
+    browser = await engine.launch({ headless: true, timeout: 20_000, env: chromiumEnvironment() });
     active();
     const context = await browser.newContext({
       timezoneId: 'UTC', locale: 'pt-BR', viewport: VIEWPORT, deviceScaleFactor: 1,

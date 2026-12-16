@@ -20,7 +20,7 @@ function projectProof(project, options, manifest) {
 }
 
 // Never expose provider responses, QA identifiers, content or exception text in
-// the workflow's public report. The full private report is kept on the volume.
+// the workflow's public report. The full report stays in the private store.
 function publicReport(report) {
   const { reportVersion, suite, suiteVersion, mode, expectedCommit, generatedAt, finishedAt, ok,
     complete, cleanupComplete, configurationRestored, operationalTestsPassed, acceptanceExecuted,
@@ -67,14 +67,17 @@ async function logout(cookie, deps) {
 
 // Closure never sends an application PATCH. Only V+2 with the approved
 // baseline, author and immutable creation instant can certify restoration.
-async function reconcile(context, scope, store, readRow, report) {
+async function reconcile(context, scope, store, readRow, report, prior) {
   const receipt = JSON.parse(await store.read("armed.json"));
   const restoring = JSON.parse(await store.read("restoring.json"));
   check(receipt.runId === context.runId && receipt.scopeHash === report.scopeHash &&
+    receipt.workflowRunId === prior.priorWorkflowRunId &&
     receipt.recoveryRef === scope.recoveryRef && receipt.before?.metadata_version === scope.metadataVersion &&
     receipt.before.id === scope.projectId && receipt.before.organization_id === scope.organizationId, "RECEIPT");
   const changed = restoring.observed;
   check(restoring.runId === receipt.runId && restoring.scopeHash === receipt.scopeHash &&
+    restoring.workflowRunId === receipt.workflowRunId &&
+    Date.parse(restoring.restoringAt) <= Date.parse(prior.checkedAt) &&
     /^[a-f0-9]{64}$/.test(receipt.markerHash) && restoring.markerHash === receipt.markerHash &&
     Date.parse(restoring.restoringAt) >= Date.parse(receipt.startedAt) &&
     changed?.id === scope.projectId && changed.organization_id === scope.organizationId &&
@@ -82,7 +85,7 @@ async function reconcile(context, scope, store, readRow, report) {
     changed.created_at === receipt.before.created_at && changed.updated_at >= receipt.before.updated_at, "RESTORE_RECEIPT");
   const { row } = await projectAccess(context, scope, readRow).state(scope.metadataVersion + 2, scope.descriptionSha256);
   check(row.created_at === receipt.before.created_at && row.updated_at >= changed.updated_at, "CLOSURE");
-  report.cleanupComplete = true;
+  report.priorSessionClearance = prior;
   report.reconciled = row;
 }
 
@@ -106,6 +109,7 @@ export async function runProtected(options, env, runtime, manifest) {
     generatedAt: time(),
   });
   let context, grant, scope, release, observation, releaseArgs, approval;
+  if (mode !== "preflight") report.cleanupComplete = false;
   const failReport = code => {
     report.error ??= { code, message: "TZ-09 incompleta. Conferir o canal protegido antes de prosseguir." };
     report.ok = report.complete = false;
@@ -148,13 +152,14 @@ export async function runProtected(options, env, runtime, manifest) {
     if (mode === "preflight") {
       report.cleanupComplete = report.configurationRestored = true;
     } else {
-      verifyPreparation(await store.read("preflight.json"), grant, scope, release, Date.parse(report.generatedAt));
+      const preparation = await store.read("preflight.json");
+      const checkPreparation = () => verifyPreparation(preparation, grant, scope, release, now());
+      checkPreparation();
       const token = env.MAONO_ACCEPTANCE_RF20_D1_READ_TOKEN;
       check(typeof token === "string" && token.trim() && token !== releaseArgs.token, "READER");
       if (mode === "run") {
         budget.constrainDeadline(Date.parse(grant.expiresAt));
         budget.enter("suite");
-        report.cleanupComplete = true;
       }
       const profiles = await authenticate(env, scope, manifest, deps, session);
       report.qa = { editor: { userId: profiles.editor.user.id, role: "editor" } };
@@ -162,11 +167,11 @@ export async function runProtected(options, env, runtime, manifest) {
         profiles, runId: grant.windowId, expectedCommit, mutationMode: mode === "closure" ? "read_only" : manifest.mutationMode, deps });
       const readRow = () => (runtime.readProjectRow || readProjectRow)({ ...deps, scope, token });
       if (mode === "closure") {
-        await reconcile(context, scope, store, readRow, report);
+        await reconcile(context, scope, store, readRow, report, grant.priorSessionClearance);
       } else {
         report.acceptanceExecuted = true;
         observation = await exercise({
-          context, scope, store, release, recheck, validateGrant, readRow, now, report,
+          context, scope, store, release, recheck, validateGrant, checkPreparation, readRow, now, report,
           browser: runtime.editInBrowser || editInBrowser, signal: AbortSignal.timeout(budget.remainingMs()),
         });
         report.operationalTestsPassed = true;
@@ -181,7 +186,14 @@ export async function runProtected(options, env, runtime, manifest) {
         const errors = context ? await context.cleanup() : [];
         await logout(session.cookie, deps);
         report.sessionClosed = true;
+        if (mode === "run") {
+          await store.save("session.json", json({
+            runId: grant.windowId, workflowRunId: grant.workflowRunId,
+            scopeHash: report.scopeHash, closedAt: time(), closed: true,
+          }));
+        }
         check(errors.length === 0, "CLEANUP");
+        report.cleanupComplete = mode === "run" || Boolean(report.reconciled);
       } catch (error) {
         report.cleanupComplete = false;
         failReport(errorCode(error));

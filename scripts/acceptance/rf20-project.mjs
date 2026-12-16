@@ -55,7 +55,7 @@ export function projectAccess(context, scope, readRow) {
 }
 
 export async function exercise({
-  context, scope, store, release, recheck, validateGrant, readRow, browser, signal, now, report,
+  context, scope, store, release, recheck, validateGrant, checkPreparation, readRow, browser, signal, now, report,
 }) {
   const access = projectAccess(context, scope, readRow);
   const version = scope.metadataVersion;
@@ -74,7 +74,7 @@ export async function exercise({
     check(current.project.createdAt === before.createdAt && current.row.updated_at >= antes.updated_at,
       "CLEANUP_DRIFT");
     await store.save("restoring.json", json({
-      runId: context.runId, scopeHash: report.scopeHash, markerHash,
+      runId: context.runId, workflowRunId: report.workflowRunId, scopeHash: report.scopeHash, markerHash,
       observed: current.row, restoringAt: new Date(now()).toISOString(),
     }));
     await validateGrant();
@@ -99,14 +99,16 @@ export async function exercise({
     const fresh = await access.state(version, scope.descriptionSha256);
     check(fresh.project.createdAt === before.createdAt && fresh.project.updatedAt === before.updatedAt &&
       fresh.row.updated_by === antes.updated_by, "BEFORE_DRIFT");
+    checkPreparation();
     startedAt = new Date(now()).toISOString();
-    // Durable O_EXCL reservation precedes the only browser write. A second
+    // Durable create-only reservation precedes the only browser write. A second
     // dispatcher cannot reuse this window even after an interrupted run.
     await store.save("armed.json", json({
-      runId: context.runId, scopeHash: report.scopeHash, startedAt, markerHash,
+      runId: context.runId, workflowRunId: report.workflowRunId, scopeHash: report.scopeHash, startedAt, markerHash,
       recoveryRef: scope.recoveryRef, before: antes,
     }));
     await validateGrant();
+    checkPreparation();
     context.assertAdmission();
     signal.throwIfAborted();
     armed = true;

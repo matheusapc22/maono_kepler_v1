@@ -21,10 +21,10 @@ const slug = v => typeof v === "string" && v.length <= 255 && /^[a-z0-9]+(?:-[a-
 const digest = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 
-// The dispatcher, never a workflow input, supplies an exclusive private volume
-// for this reservation. A missing mount is fatal. No fallback to the checkout.
+// POSIX adapter for a trusted private mount. The production dispatcher injects
+// its own durable store. Never accept storage paths from workflow inputs.
 const files = new Set(["window.json", "preflight.json", "armed.json", "recarga.png",
-  "restoring.json", "restored.json", "report.json", "observacao.json", "closure.json"]);
+  "restoring.json", "restored.json", "session.json", "report.json", "observacao.json", "closure.json"]);
 export function privateStore(root = "/run/maono-acceptance/rf20") {
   async function access(name, flags, operation) {
     check(files.has(name), "FILE");
@@ -34,7 +34,7 @@ export function privateStore(root = "/run/maono-acceptance/rf20") {
     try {
       const stat = await file.stat();
       check(stat.isFile() && stat.uid === dir.uid && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
-        stat.size <= 2_000_000, "PRIVATE_FILE");
+        stat.size <= (name === "recarga.png" ? 8_000_000 : 2_000_000), "PRIVATE_FILE");
       return await operation(file);
     } finally { await file.close(); }
   }
@@ -87,6 +87,17 @@ export function authorize(grant, options, env, manifest, now) {
     (edit.expiresAt === null || (Date.parse(edit.expiresAt) > end &&
       new Date(edit.expiresAt).toISOString() === edit.expiresAt)), "PROJECT_EDIT");
   check(mode === "preflight" || digest(grant.preflightSha256), "PREFLIGHT_REQUIRED");
+  if (mode === "closure") {
+    // A successful logout in this new job says nothing about the interrupted
+    // session. Require a separate, dated clearance from the protected inventory.
+    const prior = grant.priorSessionClearance;
+    const checked = Date.parse(prior?.checkedAt);
+    check(prior?.windowId === grant.windowId && prior.editorId === s.editorId &&
+      typeof prior.priorWorkflowRunId === "string" && /^[1-9]\d*$/.test(prior.priorWorkflowRunId) &&
+      prior.priorWorkflowRunId !== grant.workflowRunId && prior.noActiveSessions === true &&
+      start <= checked && checked <= now && new Date(checked).toISOString() === prior.checkedAt &&
+      digest(prior.evidenceSha256), "PRIOR_SESSION");
+  }
   return Object.freeze({
     organizationId, organizationSlug: s.organizationSlug, slug: s.slug, editorId: s.editorId,
     projectId: s.projectId, metadataVersion: s.metadataVersion, nameSha256: s.nameSha256,
@@ -102,6 +113,7 @@ export function verifyPreparation(bytes, grant, scope, release, now) {
     p.suiteVersion === grant.version && p.expectedCommit === grant.expectedCommit &&
     p.organizationId === scope.organizationId && p.scopeHash === hash(json(scope)) &&
     p.runId === grant.windowId && /^[1-9]\d*$/.test(p.workflowRunId) && p.workflowRunId !== grant.workflowRunId &&
+    (grant.mode !== "closure" || p.workflowRunId !== grant.priorSessionClearance.priorWorkflowRunId) &&
     JSON.stringify(p.preflight) === JSON.stringify(release.project) &&
     p.ok === true && p.complete === true && p.cleanupComplete === true && p.configurationRestored === true &&
     p.acceptanceExecuted === false && p.writesPerformed === false && p.acceptanceIncomplete === false &&

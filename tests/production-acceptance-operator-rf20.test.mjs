@@ -53,7 +53,11 @@ async function fixture(t) {
     permissions: ["project.view", "project.edit"], deniedPermissions: [],
   };
   const calls = [];
-  const state = { files, calls, db, session, description: original, grant: () => {}, configure: () => {} };
+  const state = {
+    files, calls, db, session, description: original, grant: () => {}, configure: () => {},
+    now: Date.parse(timestamp), activeSessions: new Set(),
+  };
+  let loginSequence = 0;
   const dto = () => ({
     id: db.id, name, slug: scope.slug, description: state.description, metadataVersion: db.metadata_version,
     organizationId: scope.organizationId, organization_id: scope.organizationId, organization: { ...session.activeOrganization }, active: true, accessLevel: "editor",
@@ -77,15 +81,16 @@ async function fixture(t) {
   };
   state.release = release;
   const runtime = {
-    now: () => Date.parse(timestamp),
+    now: () => state.now,
     store: {
       async read(key) { assert.ok(files.has(key)); return files.get(key); },
       async save(key, bytes) {
         if (files.has(key) || state.failFile === key) throw new Error("Private storage failure");
         files.set(key, bytes);
+        if (key === "armed.json") state.afterArmed?.();
       },
     },
-    async verifyRelease() { calls.push("release"); return structuredClone(release); },
+    async verifyRelease() { calls.push("release"); state.onRelease?.(); return structuredClone(release); },
     async verifyControl() { calls.push("control"); },
     async readProjectRow() { calls.push("D1"); return { ...db }; },
     async fetchImpl(url, init) {
@@ -93,20 +98,24 @@ async function fixture(t) {
       assert.equal(init.redirect, "error");
       if (url.pathname === "/api/auth/login") {
         calls.push("login");
+        const cookie = "maono_session=synthetic-only-" + ++loginSequence;
+        state.activeSessions.add(cookie);
         state.loggedOut = false;
+        if (state.lostLogin) throw new Error("Lost response after issuing a synthetic session");
         return Response.json({ ok: true, authenticated: true, user: { id: scope.editorId, role: state.role || "editor" } },
-          { headers: { "set-cookie": "maono_session=synthetic-only; HttpOnly" } });
+          { headers: { "set-cookie": cookie + "; HttpOnly" } });
       }
-      assert.equal(init.headers.Cookie, "maono_session=synthetic-only");
+      assert.equal(init.headers.Cookie, "maono_session=synthetic-only-" + loginSequence);
       if (url.pathname === "/api/auth/logout") {
         assert.equal(init.method, "POST");
         calls.push("logout");
         state.loggedOut = !state.stillActive;
+        if (state.loggedOut) state.activeSessions.delete(init.headers.Cookie);
         return Response.json({ ok: true, authenticated: false, user: null });
       }
       if (url.pathname === "/api/session") {
         calls.push("session");
-        if (state.loggedOut) return Response.json({ authenticated: false, user: null });
+        if (!state.activeSessions.has(init.headers.Cookie)) return Response.json({ authenticated: false, user: null });
         return Response.json(session);
       }
       assert.equal(url.pathname, "/api/projects/" + scope.slug + "/metadata");
@@ -148,6 +157,10 @@ async function fixture(t) {
       expiresAt: "2027-01-01T04:00:00.000Z",
       preflightSha256: files.has("preflight.json") ? hash(files.get("preflight.json")) : undefined,
     };
+    if (mode === "closure") grant.priorSessionClearance = {
+      windowId: grant.windowId, editorId: scope.editorId, priorWorkflowRunId: "2",
+      noActiveSessions: true, checkedAt: timestamp, evidenceSha256: hash("evidence"),
+    };
     state.grant(grant);
     files.set("window.json", json(grant));
     const env = {
@@ -184,6 +197,10 @@ test("RF20 OP-05 protected preparation, V+1 and V+2 in one UTC second, private e
   assert.equal(run.cleanupComplete, true);
   assert.equal(run.configurationRestored, true);
   assert.deepEqual(f.calls.slice(-3), ["logout", "session", "release"]);
+  assert.equal(f.activeSessions.size, 0);
+  const closed = JSON.parse(f.files.get("session.json"));
+  assert.equal(closed.closed, true);
+  assert.equal(closed.workflowRunId, "2");
   assert.equal(f.description, original);
   assert.equal(f.db.metadata_version, 9);
   assert.deepEqual(f.calls.filter(c => ["edit", "restore"].includes(c)), ["edit", "restore"]);
@@ -247,6 +264,83 @@ test("RF20 rejects the ticket identity triple before network", async t => {
   assert.deepEqual(f.calls, []);
 });
 
+// Start the run 3h59 after preparation, with a fresh and independently valid
+// run lease. Only preflight freshness expires when the clock advances by 2 min.
+async function nearExpiry(t) {
+  const f = await fixture(t);
+  const start = f.now;
+  f.now -= 239 * 60_000;
+  f.grant = grant => {
+    grant.startsAt = new Date(f.now - 60_000).toISOString();
+    grant.expiresAt = new Date(f.now + 120 * 60_000).toISOString();
+  };
+  assert.equal((await f.invoke("preflight")).ok, true);
+  f.grant = () => {};
+  f.now = start;
+  f.expire = () => { f.now = start + 120_000; };
+  return f;
+}
+
+for (const [phase, hook, login, armed] of [
+  ["while attesting the release", "onRelease", false, false],
+  ["before arming", "beforeAdmission", true, false],
+  ["during durable receipt persistence", "afterArmed", true, true],
+]) test("RF20 OP-03 expired preparation " + phase + " prevents the browser PATCH", async t => {
+  const f = await nearExpiry(t);
+  f[hook] = f.expire;
+  const run = await f.invoke("run");
+  assert.equal(run.ok, false);
+  assert.equal(run.acceptanceIncomplete, true);
+  assert.equal(run.error.code, "RF20_PREFLIGHT_DRIFT");
+  assert.equal(f.calls.includes("login"), login);
+  assert.equal(f.files.has("armed.json"), armed);
+  assert.equal(f.calls.includes("edit"), false);
+  assert.equal(f.calls.includes("restore"), false);
+  assert.equal(f.db.metadata_version, scope.metadataVersion);
+  assert.equal(f.activeSessions.size, 0);
+});
+
+test("RF20 OP-09 preflight expiry after the authorized PATCH does not block cleanup", async t => {
+  const f = await nearExpiry(t);
+  f.afterCommit = f.expire;
+  const run = await f.invoke("run");
+  assert.deepEqual(f.calls.filter(c => ["edit", "restore"].includes(c)), ["edit", "restore"]);
+  assert.equal(run.cleanupComplete, true);
+  assert.equal(f.description, original);
+  assert.equal(f.db.metadata_version, scope.metadataVersion + 2);
+  assert.equal(f.activeSessions.size, 0);
+  assert.equal(JSON.parse(f.files.get("session.json")).closed, true);
+});
+
+test("RF20 OP-09 lost login response leaves session cleanup unconfirmed", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.invoke("preflight")).ok, true);
+  f.lostLogin = true;
+  const run = await f.invoke("run");
+  assert.equal(run.ok, false);
+  assert.equal(run.cleanupComplete, false);
+  assert.equal(f.activeSessions.size, 1);
+  assert.equal(f.calls.filter(c => c === "login").length, 1);
+  assert.equal(f.calls.includes("edit"), false);
+  assert.equal(f.calls.includes("logout"), false);
+  assert.equal(f.files.has("session.json"), false);
+  assert.equal(f.files.has("report.json"), false);
+});
+
+test("RF20 OP-09 missing durable logout evidence prevents a clean result", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.invoke("preflight")).ok, true);
+  f.failFile = "session.json";
+  const run = await f.invoke("run");
+  assert.equal(run.ok, false);
+  assert.equal(run.cleanupComplete, false);
+  assert.equal(f.activeSessions.size, 0);
+  assert.equal(f.calls.filter(c => c === "logout").length, 1);
+  assert.equal(f.db.metadata_version, scope.metadataVersion + 2);
+  assert.equal(f.files.has("session.json"), false);
+  assert.equal(f.files.has("report.json"), false);
+});
+
 for (const [reason, change, restores, cleaned] of [
   ["lost response after commit", f => { f.afterCommit = () => { throw Error("lost"); }; }, 1, true],
   ["uncertain request at V", f => { f.beforeCommit = true; }, 0, false],
@@ -282,6 +376,46 @@ test("RF20 closure attests V+2 without replaying a lost restoration", async t =>
   const closure = await f.invoke("closure");
   assert.equal(closure.ok, true);
   assert.equal(closure.acceptanceExecuted, false);
+  assert.equal(f.calls.filter(c => c === "restore").length, 1);
+});
+
+test("RF20 closure cannot clear a prior active session by logging out a new one", async t => {
+  const f = await fixture(t);
+  await f.invoke("preflight");
+  f.stillActive = true;
+  assert.equal((await f.invoke("run")).cleanupComplete, false);
+  assert.equal(f.activeSessions.size, 1);
+  assert.equal(f.files.has("session.json"), false);
+  assert.equal(f.db.metadata_version, scope.metadataVersion + 2);
+  f.stillActive = false;
+  f.grant = grant => { delete grant.priorSessionClearance; };
+  const closure = await f.invoke("closure");
+  assert.equal(closure.ok, false);
+  assert.equal(closure.cleanupComplete, false);
+  assert.equal(closure.error.code, "RF20_PRIOR_SESSION");
+  assert.equal(f.calls.filter(c => c === "login").length, 1);
+  assert.equal(f.activeSessions.size, 1);
+  assert.equal(f.files.has("closure.json"), false);
+});
+
+for (const [reason, change] of [
+  ["another window", { windowId: uuid(8) }],
+  ["another account", { editorId: scope.editorId + 1 }],
+  ["another run", { priorWorkflowRunId: "99" }],
+  ["active sessions", { noActiveSessions: false }],
+  ["check before restoration", { checkedAt: "2027-01-01T01:14:59.999Z" }],
+  ["future check", { checkedAt: "2027-01-01T01:16:00.000Z" }],
+  ["missing evidence", { evidenceSha256: "" }],
+]) test("RF20 closure rejects prior session clearance for " + reason, async t => {
+  const f = await fixture(t);
+  await f.invoke("preflight");
+  f.restoreLost = true;
+  assert.equal((await f.invoke("run")).ok, false);
+  f.grant = grant => Object.assign(grant.priorSessionClearance, change);
+  const closure = await f.invoke("closure");
+  assert.equal(closure.ok, false);
+  assert.equal(closure.cleanupComplete, false);
+  assert.equal(f.files.has("closure.json"), false);
   assert.equal(f.calls.filter(c => c === "restore").length, 1);
 });
 

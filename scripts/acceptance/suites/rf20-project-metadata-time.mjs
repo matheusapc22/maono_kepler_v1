@@ -15,7 +15,7 @@ export const manifest = Object.freeze({
   requiredPermissions: Object.freeze({ editor: Object.freeze(["project.view", "project.edit"]) }),
   managedFlags: Object.freeze({}),
   prerequisites: Object.freeze([
-    "Protected dispatcher with exclusive RF-20 grant, fixed production origin and private durable evidence volume",
+    "Protected dispatcher with exclusive RF-20 grant, fixed production origin and private durable evidence store",
     "Authorized synthetic organization, project, version, content digests, recovery reference and dedicated editor",
     "Successful preflight, separate window approval and scoped D1 reader before a single UI edit",
   ]),

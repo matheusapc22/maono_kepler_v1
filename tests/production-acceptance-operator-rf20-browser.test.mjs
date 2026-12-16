@@ -48,7 +48,8 @@ function fixture(change = {}) {
         sent.push({ path, method, options });
         if (method === 'PATCH' && change.lost) throw new Error('PRIVATE EXCEPTION ' + input.cookie);
         return {
-          url: () => url, headers: () => ({ 'content-type': 'application/json' }),
+          url: () => path === '/api/session' && change.sessionRedirect ? 'https://invalid.example/api/session' : url,
+          headers: () => ({ 'content-type': 'application/json' }),
           body: () => Buffer.from(data), json: () => data,
           status: () => method === 'PATCH' ? change.status ?? 200 : 200,
         };
@@ -91,7 +92,14 @@ function fixture(change = {}) {
   const page = {
     ...locator(''), url: () => origin + '/projects', getByText: label => label,
     setDefaultTimeout() {}, mainFrame: () => frame, goto: load, reload: load, evaluate: async () => true,
-    screenshot: async () => Buffer.alloc(0),
+    screenshot: async () => {
+      if (!change.wrongSize) return Buffer.alloc(0);
+      const bytes = Buffer.alloc(65);
+      bytes.write('89504e470d0a1a0a', 'hex');
+      bytes.writeUInt32BE(11, 16);
+      bytes.writeUInt32BE(10, 20);
+      return bytes;
+    },
   };
   const context = {
     addCookies: async () => {}, cookies: async url => {
@@ -110,6 +118,34 @@ function fixture(change = {}) {
   } });
   return { run, sent, get admissions() { return admissions; }, get closes() { return closes; } };
 }
+
+function checkLaunchEnv(env) {
+  const allowed = process.platform === 'win32'
+    ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'TEMP', 'TMP']
+    : ['HOME', 'TMPDIR', 'LANG', 'PATH'];
+  // Never print process.env as an assertion operand, even on regression.
+  assert.ok(env && env !== process.env);
+  assert.deepEqual(Object.keys(env).sort(), allowed.filter(name => process.env[name]).sort());
+  for (const name of Object.keys(env)) assert.ok(env[name] === process.env[name]);
+}
+
+test('RF20 | Chromium receives only the required system environment, never operator credentials', async t => {
+  const names = [
+    'MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN', 'MAONO_ACCEPTANCE_RF20_D1_READ_TOKEN',
+    'MAONO_ACCEPTANCE_RF20_QA_CREDENTIALS_JSON', 'GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN',
+    'RF20_UNRELATED_PRIVATE_VALUE',
+  ];
+  for (const key of names) {
+    if (Object.hasOwn(process.env, key)) continue;
+    process.env[key] = 'RF20-private-sentinel';
+    t.after(() => { delete process.env[key]; });
+  }
+  let launched;
+  const chromium = { async launch(options) { launched = options; throw Error('stop before browser'); } };
+  await assert.rejects(editInBrowser({ ...input, chromium }), { code: 'RF20_BROWSER_UI' });
+  checkLaunchEnv(launched.env);
+  assert.ok(!Object.values(launched.env).includes('RF20-private-sentinel'));
+});
 
 test('RF20 | origin, cookie, slug, snapshot and asset validation precede launch', async () => {
   let launches = 0;
@@ -146,6 +182,7 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['duplicate write in flight', { twice: true }, 'WRITE'],
   ['window refusal', { denied: true }, 'ADMISSION', 1],
   ['abort after grant', { cancel: true }, 'ABORTED', 1],
+  ['session response from another URL with HTTP 200', { sessionRedirect: true }, 'REDIRECT'],
   ['redirect', { status: 307 }, 'REDIRECT', 1, 1],
   ['conflict', { status: 409 }, 'HTTP', 1, 1],
   ['lost response', { lost: true }, 'TRANSPORT', 1, 1],
@@ -153,6 +190,7 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['stale list after reload', { stale: true }, 'SNAPSHOT', 1, 1],
   ['display mismatch', { display: '01/01/2027 01:15' }, 'TIME', 1, 1],
   ['unsafe crop', { crop: true }, 'CROP', 1, 1],
+  ['PNG dimensions differ from the restricted crop', { wrongSize: true }, 'PNG', 1, 1],
   ['invalid PNG', {}, 'PNG', 1, 1],
 ]) {
   test('RF20 | fail closed on ' + label, async () => {
@@ -187,6 +225,7 @@ if (process.env.RF20_OFFLINE_BROWSER === '1') test('RF20 | isolated built applic
   const calls = [];
   const local = {
     async launch(options) {
+      checkLaunchEnv(options.env);
       const browser = await chromium.launch({ ...options,
         ...(process.platform === 'win32' ? { channel: 'chrome' } : {}),
         args: ['--host-resolver-rules=MAP * ~NOTFOUND', '--disable-background-networking'],
