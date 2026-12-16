@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/production-acceptance-operator.yml'
       - '.github/scripts/acceptance-browser/**'
+      - '.github/scripts/rf20/**'
+      - 'docs/runbooks/rf20-protected-dispatch.md'
       - 'scripts/acceptance/**'
       - 'tests/production-acceptance-operator*.test.mjs'
       - 'docs/runbooks/production-acceptance-operator.md'
@@ -29,7 +31,7 @@ on:
         required: true
         type: string
       expected_product_sha:
-        description: "Optional full product SHA. Stop before approval if the canonical branch differs."
+        description: "Full product SHA, mandatory for RF20. Stop before approval if the canonical branch differs."
         required: false
         type: string
       qa_user_ids:
@@ -68,6 +70,78 @@ env:
   PRODUCT_BRANCH: mano_kepler_v1
 
 jobs:
+  rf20-protected:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'rf20-project-metadata-time'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    environment: production-acceptance
+    env:
+      MODE: ${{ inputs.mode }}
+      SUITE: ${{ inputs.suite }}
+      ORG_ID: ${{ inputs.organization_id }}
+      PROJECT_SLUG: ${{ inputs.project_slug }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
+      VALIDATED_RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+    steps:
+      - name: Checkout the protected control revision
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Checkout the audited product separately
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate.outputs.release_sha }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - timeout-minutes: 2
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Prepare the isolated RF20 browser without credentials
+        if: inputs.mode == 'run'
+        timeout-minutes: 5
+        working-directory: product
+        shell: bash
+        run: bash .github/scripts/acceptance-browser/setup.sh
+      - name: Recheck both branches and the RF20 contract before credentials
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$VALIDATED_RELEASE_SHA"
+          test "$EXPECTED_PRODUCT_SHA" = "$VALIDATED_RELEASE_SHA"
+          for tree in control product; do
+            test -z "$(git -C "$tree" status --porcelain --untracked-files=no)"
+          done
+          node --input-type=module - <<'NODE'
+          import { verifyManifest } from './control/.github/scripts/rf20/dispatch.mjs';
+          import { publicManifest } from './product/scripts/acceptance/registry.mjs';
+          verifyManifest(publicManifest('rf20-project-metadata-time'));
+          NODE
+          test "$(git -C control ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          test "$(git -C product ls-remote --exit-code origin "refs/heads/$PRODUCT_BRANCH" | cut -f1)" = "$VALIDATED_RELEASE_SHA"
+      - name: Execute only the protected RF20 operator
+        timeout-minutes: 192
+        shell: bash
+        env:
+          MAONO_PAGES_WINDOW_OWNER: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
+          MAONO_ACCEPTANCE_RF20_PAGES_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_RF20_PAGES_READ_TOKEN }}
+          MAONO_ACCEPTANCE_RF20_STORAGE_JSON: ${{ secrets.MAONO_ACCEPTANCE_RF20_STORAGE_JSON }}
+          MAONO_ACCEPTANCE_RF20_D1_READ_TOKEN: ${{ (inputs.mode == 'run' || inputs.mode == 'closure') && secrets.MAONO_ACCEPTANCE_RF20_D1_READ_TOKEN || '' }}
+          MAONO_ACCEPTANCE_RF20_QA_CREDENTIALS_JSON: ${{ (inputs.mode == 'run' || inputs.mode == 'closure') && secrets.MAONO_ACCEPTANCE_RF20_QA_CREDENTIALS_JSON || '' }}
+        run: node control/.github/scripts/rf20/dispatch.mjs
+
   contracts:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -86,6 +160,8 @@ jobs:
           node --check scripts/acceptance/suites/cc04-selective-access.mjs
           bash -n .github/scripts/acceptance-browser/setup.sh
           node --check .github/scripts/acceptance-browser/smoke.mjs
+          node --check .github/scripts/rf20/dispatch.mjs
+          node --check .github/scripts/rf20/store.mjs
       - name: Validate acceptance operator contracts
         run: node --test tests/production-acceptance-operator*.test.mjs
 
@@ -128,11 +204,26 @@ jobs:
           ORG_ID: ${{ inputs.organization_id }}
           SUITE: ${{ inputs.suite }}
           QA_USER_IDS: ${{ inputs.qa_user_ids }}
+          EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
+          PROJECT_SLUG: ${{ inputs.project_slug }}
+          CC03_WINDOW: ${{ inputs.cc03_window }}
+          CC07_PLAN: ${{ inputs.cc07_plan }}
         run: |
           set -euo pipefail
           test "$ACTOR" = "$OWNER"
           test "$DISPATCH_REF" = "main"
           [[ "$ORG_ID" =~ ^[1-9][0-9]*$ ]]
+          # The product trims suite IDs. Refuse aliases before routing jobs.
+          [[ "$SUITE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          if [[ "$SUITE" = "rf20-project-metadata-time" ]]; then
+            test "$GITHUB_REPOSITORY" = "matheusapc22/maono_kepler_v1"
+            test "$GITHUB_REF" = "refs/heads/main"
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "${RUNNER_DEBUG:-0}" != 1
+            [[ "$EXPECTED_PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$PROJECT_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "${#PROJECT_SLUG}" -le 255 ]]
+            test -z "$QA_USER_IDS$CC03_WINDOW$CC07_PLAN"
+          fi
           if [[ "$SUITE" = "organization-management-readiness" ]]; then
             test "$MODE" = "preflight"
           fi
@@ -156,6 +247,7 @@ jobs:
         id: pin
         shell: bash
         env:
+          SUITE: ${{ inputs.suite }}
           EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
         run: |
           set -euo pipefail
@@ -164,6 +256,10 @@ jobs:
           if [[ -n "$EXPECTED_PRODUCT_SHA" && "$sha" != "$EXPECTED_PRODUCT_SHA" ]]; then
             echo "::error::Canonical product does not match the requested SHA."
             exit 1
+          fi
+          if [[ "$SUITE" = "rf20-project-metadata-time" ]]; then
+            git merge-base --is-ancestor 29b806d267112f91960ee4600ccf234bedebaa2a "$sha"
+            git merge-base --is-ancestor 9f235a27379a3182ff478146c2373427de412ab4 "$sha"
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Pinned product SHA: $sha" >> "$GITHUB_STEP_SUMMARY"
@@ -198,12 +294,18 @@ jobs:
           });
           NODE
           description="$(node scripts/acceptance/operator.mjs --mode describe --suite "$SUITE")"
+          if [[ "$SUITE" = "rf20-project-metadata-time" ]]; then
+            node -e 'const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+              if (d.id!==process.env.SUITE || d.version!==1 || d.requiresBrowser!==true ||
+                  d.mutationMode!=="controlled_mutation" || Object.keys(d.managedFlags).length ||
+                  JSON.stringify(d.cases)!=="[\"TZ-09\"]") process.exit(1)' <<<"$description"
+          fi
           browser_required="$(node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(0,"utf8")); process.stdout.write(String(d.requiresBrowser===true));' <<<"$description")"
           echo "browser_required=$browser_required" >> "$GITHUB_OUTPUT"
           node --test tests/production-acceptance-operator*.test.mjs
 
   protected:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'rf20-project-metadata-time'
     needs: validate
     runs-on: ubuntu-24.04
     # Bounded steps: setup11 + operator192 + summary/artifacts3 =206 minutes.
