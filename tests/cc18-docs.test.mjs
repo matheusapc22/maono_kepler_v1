@@ -35,3 +35,15 @@ test('source inventory is portable across Windows paths and checkout line ending
  assert.equal(sourceFingerprint('a\r\nb\r\n','c\r\n'),sourceFingerprint('a\nb\n','c\n'));
  assert.notEqual(sourceFingerprint('a\nb\n','c\n'),sourceFingerprint('a\nchanged\n','c\n'));
 });
+
+test('notice contract documents only the authenticated recipient preference and preserves legacy actions',()=>{
+ const route=spec.paths['/api/organizations/{id}/ticket-notifications'];
+ const [current,legacy,preference]=spec.components.schemas.NotificationRecipientAction.anyOf;
+ assert.deepEqual(current.not.required,['receivesNotices']);
+ assert.deepEqual(legacy.allOf,[{not:{required:['receivesNotices']}}]);
+ assert.deepEqual(preference.required,['receivesNotices']);
+ assert.deepEqual(preference.properties,{receivesNotices:{type:'boolean'}});
+ assert.equal(preference.additionalProperties,false);
+ assert.deepEqual(spec.components.schemas.NotificationInbox.properties.preference.required,['receivesNotices']);
+ assert.deepEqual(route.patch.responses['200'].content['application/json'].schema.anyOf[1].required,['ok','preference']);
+});

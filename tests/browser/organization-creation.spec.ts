@@ -50,7 +50,7 @@ async function fill(page:Page){
   const dialog=page.getByRole('dialog');
   await dialog.getByLabel('Nome',{exact:true}).fill('Organização sintética');
   await dialog.getByRole('combobox',{name:'E-mail do responsável'}).fill('responsavel@example.test');
-  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('checkbox', { name: 'Confirmo o cadastro e o vínculo de proprietário.', exact: true }).check();
   await expect(dialog.getByRole('button',{name:'Criar organização',exact:true})).toBeEnabled();
   return dialog;
 }
@@ -94,6 +94,25 @@ for(const width of [1280,390])test(`criação ${width}px mantém centro e permit
   expect(state.requests.filter(request=>request.startsWith('POST '))).toEqual([]);
 });
 
+test('classificar como Cliente é opcional e não substitui confirmar o cadastro',async({page})=>{
+  await setup(page);
+  const dialog=page.getByRole('dialog',{name:'Nova organização',exact:true});
+  await dialog.getByLabel('Nome',{exact:true}).fill('Organização sintética');
+  await dialog.getByRole('combobox',{name:'E-mail do responsável'}).fill('responsavel@example.test');
+  await expect(dialog.getByText('Usuário ativo confirmado.',{exact:true})).toBeVisible();
+  const customer=dialog.getByRole('checkbox',{name:'Marcar como cliente da Maõno',exact:true});
+  const confirm=dialog.getByRole('checkbox',{name:'Confirmo o cadastro e o vínculo de proprietário.',exact:true});
+  const submit=dialog.getByRole('button',{name:'Criar organização',exact:true});
+  await expect(customer).not.toBeChecked();
+  await customer.check();
+  await expect(confirm).not.toBeChecked();
+  await expect(submit).toBeDisabled();
+  await confirm.check();
+  const request=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname.endsWith('/operations'));
+  await submit.click();
+  expect((await request).postDataJSON().items[0]).toMatchObject({centralCustomer:true});
+});
+
 test('nome invalida imediatamente, ignora resposta antiga e consulta falha sem liberar criação',async({page})=>{
   await setup(page);const d=await fill(page),name=d.getByLabel('Nome',{exact:true}),submit=d.getByRole('button',{name:'Criar organização',exact:true});
   await expect(d.getByLabel('Identificador',{exact:true})).toHaveCount(0);
@@ -105,7 +124,7 @@ test('nome invalida imediatamente, ignora resposta antiga e consulta falha sem l
 });
 test('autocomplete tem nome/email, teclado, Escape local, seleção explícita e invalidação',async({page},info)=>{
   const state=await setup(page);const d=page.getByRole('dialog'),owner=d.getByRole('combobox',{name:'E-mail do responsável'});
-  await d.getByLabel('Nome',{exact:true}).fill('Organização sintética');await d.getByRole('checkbox').check();
+  await d.getByLabel('Nome',{exact:true}).fill('Organização sintética');await d.getByRole('checkbox', { name: 'Confirmo o cadastro e o vínculo de proprietário.', exact: true }).check();
   await owner.fill('res');const option=d.getByRole('option',{name:'Responsável sintético responsavel@example.test'});await expect(option).toBeVisible();
   await expect(d.getByRole('button',{name:'Criar organização',exact:true})).toBeDisabled();
   await page.screenshot({path:info.outputPath('autocomplete.png'),fullPage:true});
