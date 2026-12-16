@@ -206,9 +206,11 @@ async function openPanel(page, scope, traffic) {
   const metadata = traffic.metadata;
   const history = dialog.locator('dl.mm-project-metadata-history');
   const field = label => history.locator('div').filter({ has: page.getByText(label, { exact: true }) });
+  // V2 keeps the concurrency token on the history element. Compare it with
+  // the independently checked GET both before admission and after reload.
   check(metadata && await title.inputValue() === metadata.name && await description.inputValue() === metadata.description &&
     await field('Slug').locator('dd').innerText() === metadata.slug &&
-    await field('Versão dos metadados').locator('dd').innerText() === String(metadata.metadataVersion), 'PANEL');
+    await history.getAttribute('data-metadata-version') === String(metadata.metadataVersion), 'PANEL');
   return { dialog, title, description, history, field };
 }
 
@@ -222,9 +224,12 @@ async function capture(page, { history, field }, metadata) {
   // Current two-column history places both timestamps in adjacent cells on
   // the right. Refuse a changed layout rather than collecting names or slugs.
   const clip = await history.evaluate(dl => {
-    const cells = [...dl.children], targets = ['Criado em', 'Última alteração em'].map(label =>
-      cells.find(cell => cell.querySelector('dt')?.textContent === label));
-    if (targets.some(cell => !cell || cell.children.length !== 2)) return null;
+    const cells = [...dl.children];
+    const labels = ['Slug', 'Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
+    if (cells.length !== labels.length || cells.some((cell, index) =>
+      !cell.matches('div') || cell.children.length !== 2 || !cell.children[0].matches('dt') ||
+      cell.children[0].textContent !== labels[index] || !cell.children[1].matches('dd'))) return null;
+    const targets = [cells[3], cells[5]];
     const [a, b] = targets.map(cell => cell.getBoundingClientRect());
     if (a.left !== b.left || a.right !== b.right || b.top < a.bottom || b.top - a.bottom > 2) return null;
     const x = Math.ceil(a.left), y = Math.ceil(a.top), right = Math.floor(b.right), bottom = Math.floor(b.bottom);

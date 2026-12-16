@@ -39,7 +39,7 @@ function getProjectPermissionContext(project, slug) {
   };
 }
 
-function publicProjectForMetadataResponse(metadata, authorizedProject) {
+function publicProjectForMetadataResponse(metadata, authorizedProject, canEditMetadata) {
   if (!metadata) {
     return null;
   }
@@ -52,6 +52,7 @@ function publicProjectForMetadataResponse(metadata, authorizedProject) {
   return {
     ...metadata,
     ...projectEventTimes(metadata),
+    canEditMetadata,
     accessLevel,
     access_level: accessLevel,
     permissions: Array.isArray(authorizedProject?.permissions)
@@ -298,6 +299,7 @@ export async function onRequest(context) {
         );
       }
 
+      const edit = await can(env, user, "project.edit", getProjectPermissionContext(project, slug));
       await auditProjectMetadata(
         env,
         request,
@@ -314,7 +316,7 @@ export async function onRequest(context) {
 
       return jsonResponse({
         ok: true,
-        project: publicProjectForMetadataResponse(metadata, project),
+        project: publicProjectForMetadataResponse(metadata, project, edit.allowed),
       });
     }
 
@@ -359,7 +361,7 @@ export async function onRequest(context) {
 
     return jsonResponse({
       ok: true,
-      project: publicProjectForMetadataResponse(updated, project),
+      project: publicProjectForMetadataResponse(updated, project, true),
     });
   } catch (error) {
     const status = Number(error?.status || 500);

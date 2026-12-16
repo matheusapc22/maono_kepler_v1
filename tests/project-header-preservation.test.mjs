@@ -61,6 +61,10 @@ const mutations = [
   [section, 'filterAndSortProjects(projects, { ...appliedFilters, search: searchQuery })', 'filterAndSortProjects(projects, DEFAULT_PROJECT_FILTERS)'],
   [section, 'projectPage(filteredProjects, currentPage, pageSize)', 'projectPage(projects, currentPage, pageSize)'],
   [section, 'onFavoriteToggle={onFavoriteToggle}', 'onFavoriteToggle={() => {}}'],
+  [section, 'onView={openProject}', 'onView={() => {}}'],
+  [section, 'canEdit={canEditMetadata}', 'canEdit={() => true}'],
+  [section, 'project.canEditMetadata !== false', 'true'],
+  [section, 'prepareProjectMapDestination(slug, signal)', 'prepareProjectMapDestination("other", signal)'],
 ];
 for (const [path, before, after] of mutations) {
   test(`header scope guard rejects unrelated or altered delta: ${path}: ${before}`, () => {

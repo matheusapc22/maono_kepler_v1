@@ -64,7 +64,7 @@ test("menu depende de canEditMetadata e autor vem do projeto", () => {
   assert.doesNotMatch(cardSource, /useSession\(/);
 });
 
-test("ProjectsSection controla um menu e integra o drawer fora do map", () => {
+test("ProjectsSection controla um menu e integra o modal fora do map", () => {
   assert.match(sectionSource, /actionsOpenSlug/);
   assert.match(
     sectionSource,
@@ -72,6 +72,12 @@ test("ProjectsSection controla um menu e integra o drawer fora do map", () => {
   );
   assert.match(sectionSource, /<ProjectMetadataPanel/);
   assert.match(sectionSource, /open=\{Boolean\(editingProject\)\}/);
+  assert.match(sectionSource, /const canEditMetadata = \(project: ProjectListItem\) =>\s*canProjectEdit\(project\) && project\.canEditMetadata !== false;/);
+  assert.match(sectionSource, /canEditMetadata=\{canEditMetadata\(project\)\}/);
+  assert.match(sectionSource, /canEdit=\{canEditMetadata\}/);
+  assert.match(sectionSource, /returnFocusRef=\{returnFocusRef\}/);
+  assert.match(sectionSource, /onOpen=\{openProject\}/);
+  assert.match(sectionSource, /onView=\{openProject\}/);
   assert.match(sectionSource, /onProjectUpdated\(updatedProject\)/);
 
   const panelIndex = sectionSource.indexOf("<ProjectMetadataPanel");
@@ -99,18 +105,54 @@ test("cards deixam de depender de um gate global de thumbnails", () => {
   assert.match(sectionSource, /FAILED_FINAL.*SUPERSEDED/);
 });
 
-test("drawer consulta metadados atuais e edita somente título e descrição", () => {
+test("modal consulta metadados atuais e edita somente título e descrição", () => {
   assert.match(panelSource, /fetchProjectMetadata\(project\.slug/);
   assert.match(panelSource, /updateProjectMetadata\(metadata\.slug/);
   assert.match(panelSource, /name="name"/);
   assert.match(panelSource, /name="description"/);
+  assert.match(panelSource, /const TITLE_LIMIT = 120;/);
+  assert.match(panelSource, /const DESCRIPTION_LIMIT = 1000;/);
+  assert.match(panelSource, /minLength=\{3\} maxLength=\{TITLE_LIMIT\} required/);
+  assert.match(panelSource, /maxLength=\{DESCRIPTION_LIMIT\}/);
   assert.match(panelSource, /metadataVersion:\s*metadata\.metadataVersion/);
   assert.doesNotMatch(panelSource, /name="slug"/);
   assert.doesNotMatch(panelSource, /name="organization/);
   assert.doesNotMatch(panelSource, /name="createdBy"/);
+  assert.doesNotMatch(panelSource, /name="(?:active|id|createdAt|updatedAt|updatedBy|metadataVersion)"/);
 });
 
-test("drawer possui estados, dialog modal e trap de foco", () => {
+test("RF-20 usa o resumo autorizado, os limites e as mensagens associadas a cada campo", () => {
+  assert.match(panelSource, /<strong>\{metadata\.name\}<\/strong>/);
+  assert.match(panelSource, /const active = metadata\.active/);
+  assert.match(panelSource, /active === true \? "Ativo" : active === false \? "Inativo" : "Status não informado"/);
+  assert.match(panelSource, /const organization = metadata\.organization\?\.name\?\.trim\(\)/);
+  for (const [key, label, limit] of [["name", "Título", "120"], ["description", "Descrição", "1.000"]]) {
+    assert.ok(panelSource.includes('<label htmlFor={id + "-' + key + '"}>' + label + '</label>'));
+    assert.ok(panelSource.includes('id={id + "-' + key + '"}'));
+    assert.ok(panelSource.includes('aria-describedby={id + "-' + key + '-info"}'));
+    assert.ok(panelSource.includes('id={id + "-' + key + '-info"}'));
+    assert.ok(panelSource.includes('aria-invalid={!!' + key + 'Error}'));
+    assert.ok(panelSource.includes('aria-live="polite">{' + key + 'Error}'));
+    assert.ok(panelSource.includes('{form.' + key + '.length}/' + limit + ' caracteres'));
+  }
+});
+
+test("RF-20 mantém seis dados protegidos e vincula a versão do histórico ao GET", () => {
+  const history = panelSource.match(/function ProjectHistory\b[\s\S]*?<\/dl>/)?.[0];
+  assert.ok(history);
+  assert.match(history, /<dl className="mm-project-metadata-history"/);
+  assert.match(history, /data-metadata-version=\{metadata\.metadataVersion\}/);
+  assert.deepEqual([...history.matchAll(/\["([^"]+)",/g)].map(match => match[1]), [
+    "Slug", "Organização", "Criado por", "Criado em", "Última alteração por", "Última alteração em",
+  ]);
+  assert.match(history, /fields\.map\(\(\[label, value\]\)[\s\S]*<dt>\{label\}<\/dt>\s*<dd>\{value\}<\/dd>/);
+  assert.match(history, /formatMetadataDate\(metadata\.createdAt\)/);
+  assert.match(history, /formatMetadataDate\(metadata\.updatedAt\)/);
+  assert.match(panelSource, /Horário de Brasília/);
+  assert.match(panelSource, /Somente leitura/);
+});
+
+test("modal possui estados, fundo inerte, nome acessível e contenção de foco", () => {
   for (const state of [
     "closed",
     "loading",
@@ -118,23 +160,34 @@ test("drawer possui estados, dialog modal e trap de foco", () => {
     "saving",
     "success",
     "conflict",
+    "denied",
     "error",
   ]) {
     assert.match(panelSource, new RegExp(`"${state}"`));
   }
 
+  assert.match(panelSource, /<dialog\b/);
+  assert.match(panelSource, /\.showModal\(\)/);
+  assert.match(panelSource, /\.close\(\)/);
   assert.match(panelSource, /role="dialog"/);
   assert.match(panelSource, /aria-modal="true"/);
+  assert.match(panelSource, /aria-labelledby=\{id \+ "-title"\}/);
+  assert.match(panelSource, /id=\{id \+ "-title"\}>Editar projeto<\/h2>/);
+  assert.match(panelSource, /aria-describedby=\{id \+ "-intro"\}/);
+  assert.match(panelSource, /onCancel=/);
   assert.match(panelSource, /FOCUSABLE_SELECTOR/);
   assert.match(panelSource, /event\.key !== "Tab"/);
   assert.match(panelSource, /event\.key === "Escape"/);
   assert.match(panelSource, /returnFocusRef/);
 });
 
-test("drawer protege alterações não salvas", () => {
+test("modal protege alterações não salvas e oferece visualização sem submeter", () => {
   assert.match(panelSource, /Descartar as alterações não salvas/);
   assert.match(panelSource, /window\.confirm/);
   assert.match(panelSource, /dirty/);
+  assert.match(panelSource, /is-view" type="button"\s+onClick=\{viewProject\}[\s\S]*?Visualizar projeto/);
+  assert.match(panelSource, /function viewProject\(\)[\s\S]*?!allowDiscard\(\)\) return;\s*onClose\(\);\s*onView\(project\)/);
+  assert.doesNotMatch(panelSource, /onMouseDown=\{[\s\S]*?event\.target === event\.currentTarget/);
 });
 
 test("conflito não sobrescreve e oferece carregar versão atual", () => {
@@ -148,6 +201,9 @@ test("conflito não sobrescreve e oferece carregar versão atual", () => {
 });
 
 test("salvar atualiza o card e fecha após sucesso", () => {
+  assert.match(panelSource, /const canSave = !!metadata && dirty && !nameError && !descriptionError &&\s*!denied/);
+  assert.match(panelSource, /form=\{id \+ "-form"\} disabled=\{!canSave\}/);
+  assert.match(panelSource, /if \(!metadata \|\| !canSave \|\| savingRef\.current\) return;\s*savingRef\.current = true;/);
   assert.match(panelSource, /onUpdated\(updated\)/);
   assert.match(panelSource, /setStatus\("success"\)/);
   assert.match(panelSource, /window\.setTimeout/);
@@ -163,13 +219,18 @@ test("CSS posiciona ações e mantém contraste", () => {
   assert.match(cardsCssSource, /focus-visible/);
 });
 
-test("CSS do drawer é responsivo e evita overflow horizontal", () => {
-  assert.match(panelCssSource, /z-index:\s*12000/);
-  assert.match(panelCssSource, /width:\s*min\(480px,\s*92vw\)/);
-  assert.match(panelCssSource, /height:\s*100dvh/);
+test("CSS do diálogo nativo centraliza o modal V2 e limita a rolagem ao interior", () => {
+  assert.match(panelCssSource, /\.mm-project-metadata-panel::backdrop/);
+  assert.match(panelCssSource, /width:\s*min\(1140px,\s*calc\(100% - 48px\)\)/);
+  assert.match(panelCssSource, /max-height:\s*calc\(100dvh - 48px\)/);
+  assert.match(panelCssSource, /min-height:\s*0/);
+  assert.match(panelCssSource, /grid-template-columns:\s*minmax\(0,\s*1\.25fr\)\s+minmax\(0,\s*1fr\)/);
+  assert.doesNotMatch(panelCssSource, /translateX\(28px\)|min\(480px,\s*92vw\)/);
   assert.match(panelCssSource, /overflow-x:\s*hidden/);
   assert.match(panelCssSource, /overflow-y:\s*auto/);
   assert.match(panelCssSource, /@media \(max-width:\s*767px\)/);
+  assert.match(panelCssSource, /calc\(100% - 24px\)/);
   assert.match(panelCssSource, /width:\s*100%/);
+  assert.match(panelCssSource, /:focus-visible/);
   assert.match(panelCssSource, /prefers-reduced-motion/);
 });

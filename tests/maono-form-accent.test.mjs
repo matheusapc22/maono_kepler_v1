@@ -4,10 +4,11 @@ import test from "node:test";
 
 const ROOT = new URL("../", import.meta.url);
 
-const [forms, tokens, main] = await Promise.all([
+const [forms, tokens, main, panel] = await Promise.all([
   readFile(new URL("src/pages/Projects/maono-form-accent.css", ROOT), "utf8"),
   readFile(new URL("src/maono-design-tokens.css", ROOT), "utf8"),
   readFile(new URL("src/main.tsx", ROOT), "utf8"),
+  readFile(new URL("src/pages/Projects/components/project-metadata-panel.css", ROOT), "utf8"),
 ]);
 
 test("camada de formulários é carregada depois dos tokens globais", () => {
@@ -28,13 +29,17 @@ test("inputs, textareas e selects usam borda e glow dourados no foco", () => {
   assert.match(forms, /box-shadow:\s*0 0 0 3px var\(--maono-accent-glow\)/);
 });
 
-test("focus-visible usa o focus ring dourado da PR 109", () => {
-  assert.match(forms, /focus-visible[\s\S]*outline:\s*3px solid var\(--maono-focus-ring\)/);
+test("foco dourado do modal V2 e anel global das demais superfícies", () => {
+  assert.match(panel, /--metadata-focus:\s*#f3de67;/i);
+  assert.match(panel, /\.mm-project-metadata-panel button:focus-visible,\s*\.mm-project-metadata-notice:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--metadata-focus\)/);
+  assert.match(panel, /:is\(input, textarea\):focus\s*\{[^}]*outline:\s*2px solid var\(--metadata-focus\)/);
   assert.match(forms, /ticket-center-shell[\s\S]*focus-visible[\s\S]*outline:\s*2px solid var\(--maono-focus-ring\)/);
   assert.match(tokens, /--maono-focus-ring:\s*var\(--maono-accent-bright\)/);
 });
 
-test("drawer de metadados migra branding visual para dourado", () => {
+test("modal de metadados mantém o dourado do sistema sem duplicar a especificidade", () => {
+  const modal = forms.slice(0, forms.indexOf("Formulários compartilhados de Projects"));
+  assert.doesNotMatch(modal, /\.mm-project-metadata-panel\.mm-project-metadata-panel/);
   for (const requiredToken of [
     "var(--maono-accent-surface)",
     "var(--maono-accent-text)",
@@ -42,7 +47,7 @@ test("drawer de metadados migra branding visual para dourado", () => {
     "var(--maono-accent-strong)",
     "var(--maono-accent-glow)",
   ]) {
-    assert.ok(forms.includes(requiredToken), `token ausente no drawer: ${requiredToken}`);
+    assert.ok(modal.includes(requiredToken), `token ausente no modal: ${requiredToken}`);
   }
 
   assert.match(forms, /mm-project-metadata-panel__eyebrow/);
@@ -51,7 +56,7 @@ test("drawer de metadados migra branding visual para dourado", () => {
 });
 
 test("labels comuns permanecem neutros para preservar hierarquia", () => {
-  assert.match(forms, /mm-project-metadata-field[\s\S]*> span[\s\S]*color:\s*#e2e8f0/);
+  assert.match(forms, /mm-project-metadata-field\s*>\s*label\s*\{\s*color:\s*#e2e8f0/);
   assert.match(forms, /ticket-filter-label/);
   assert.match(forms, /var\(--mm-text-soft, #c6c0b1\)/);
 });

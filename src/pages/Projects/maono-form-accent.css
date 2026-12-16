@@ -7,77 +7,29 @@
  */
 
 /* =========================================================
-   Drawer: informações do projeto
+   Modal: informações do projeto
 ========================================================= */
 
-.mm-project-metadata-panel.mm-project-metadata-panel {
-  background:
-    radial-gradient(
-      circle at 100% 0%,
-      var(--maono-accent-surface),
-      transparent 30%
-    ),
-    linear-gradient(180deg, #0b1420 0%, #07101a 100%);
-}
-
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-panel__eyebrow {
+.mm-project-metadata-panel .mm-project-metadata-panel__eyebrow {
   color: var(--maono-accent-text);
 }
 
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-panel__close:hover:not(:disabled) {
+.mm-project-metadata-panel .mm-project-metadata-panel__close:hover:not(:disabled) {
   border-color: var(--maono-accent-border-strong);
   background: var(--maono-accent-surface);
 }
 
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-panel__spinner {
+.mm-project-metadata-panel .mm-project-metadata-panel__spinner {
   border-top-color: var(--maono-accent-bright);
 }
 
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-field
-  :is(input, textarea):focus {
-  border-color: var(--maono-accent-border-strong);
-  box-shadow: 0 0 0 3px var(--maono-accent-glow);
+.mm-project-metadata-panel .mm-project-metadata-button.is-primary:hover:not(:disabled) {
+  border-color: var(--maono-accent-strong);
+  box-shadow: 0 4px 18px var(--maono-accent-glow);
 }
 
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-button.is-primary {
-  border-color: var(--maono-accent-border-strong);
-  color: #171105;
-  background: linear-gradient(
-    135deg,
-    var(--maono-accent-bright),
-    var(--maono-accent-strong)
-  );
-  box-shadow: 0 10px 24px var(--maono-accent-glow);
-}
-
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-button.is-primary:hover:not(:disabled) {
-  border-color: var(--maono-focus-ring);
-  box-shadow: 0 12px 28px var(--maono-accent-glow-strong);
-}
-
-.mm-project-metadata-panel.mm-project-metadata-panel
-  :is(button, input, textarea, select, [href], [tabindex]):focus-visible {
-  outline: 3px solid var(--maono-focus-ring);
-  outline-offset: 3px;
-}
-
-/* Labels de campo continuam neutros: o dourado marca hierarquia e interação. */
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-field
-  > span {
+.mm-project-metadata-panel .mm-project-metadata-field > label {
   color: #e2e8f0;
-}
-
-.mm-project-metadata-panel.mm-project-metadata-panel
-  .mm-project-metadata-form__section-heading
-  h3 {
-  color: #f8fafc;
 }
 
 /* =========================================================

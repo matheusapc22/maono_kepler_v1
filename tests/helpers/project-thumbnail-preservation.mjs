@@ -23,6 +23,28 @@ const changes = {
 // Exact inverse of the separately approved operation-owned preview refactor.
 const pipelineChanges = {
   "functions/_lib/project-list.js": [
+    // RF-20 adds the edit decision to the two list paths. Require the full
+    // reviewed policy before reversing the existing preview and time deltas.
+    {
+      "before": "",
+      "after": "import { can } from \"./permissions.js\";\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "// Visibility only. PATCH always makes its own current permission decision.\n// All rows have the same user and active organization. Resolve their common\n// policy once, then distinguish project grants without a query per card.\nasync function withMetadataAccess(env, user, projects, favoriteIds) {\n  if (!projects?.length) return [];\n  const project = projects[0];\n  const organizationId = project.organization_id;\n  const decision = await can(env, user, \"project.edit\", { project, organizationId });\n  let all = decision.allowed;\n  const granted = new Set();\n  if (projects.length > 1 && (\n    decision.reason === \"PROJECT_PERSISTENCE_PERMISSION\" ||\n    decision.reason === \"PROJECT_PERSISTENCE_PERMISSION_REQUIRED\"\n  )) {\n    all = false;\n    try {\n      // Same scopes and expiry checks as hasScopedProjectPersistencePermission.\n      const { results } = await env.DB.prepare(`\n        SELECT organization_id, project_id, expires_at FROM user_permissions\n        WHERE user_id = ? AND permission = 'project.edit' AND active = 1\n          AND (expires_at IS NULL OR expires_at > ?)\n          AND (organization_id = ? OR project_id IN (\n            SELECT id FROM projects WHERE organization_id = ?\n          ))\n      `).bind(user.id, nowIso(), organizationId, organizationId).all();\n      for (const grant of results || []) {\n        if (grant.expires_at && new Date(grant.expires_at).getTime() <= Date.now()) continue;\n        if (grant.organization_id === organizationId) all = true;\n        else if (grant.project_id != null) granted.add(grant.project_id);\n      }\n    } catch {\n      // An unavailable grant inventory must not enable editing.\n      all = false;\n      granted.clear();\n    }\n  }\n  return projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)\n    .map(item => ({ ...item, canEditMetadata: all || granted.has(item.id) }));\n}\n\n",
+      "count": 1
+    },
+    {
+      "before": "    return (results || [])\n      .map((project) => publicSafeProject(project, favoriteIds))\n      .filter(Boolean);\n",
+      "after": "    return withMetadataAccess(env, user, results, favoriteIds);\n",
+      "count": 1
+    },
+    {
+      "before": "  return (results || [])\n    .map((project) => publicSafeProject(project, favoriteIds))\n    .filter(Boolean);\n",
+      "after": "  return withMetadataAccess(env, user, results, favoriteIds);\n",
+      "count": 1
+    },
     {
       "before": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview } from \"./project-preview.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
       "after": "  publicProject,\n} from \"./projects.js\";\nimport { publicProjectPreview, previewProjectSelect } from \"./project-preview.js\";\nimport { projectEventTimes } from \"./project-instant.js\";\n\nconst ACCESS_LEVELS = new Set([\"owner\", \"editor\", \"viewer\"]);\n",
@@ -40,6 +62,12 @@ const pipelineChanges = {
     }
   ],
   "src/pages/Projects/projects-api.ts": [
+    // Older list responses do not carry this additive capability.
+    {
+      "before": "",
+      "after": "  canEditMetadata?: boolean;\n",
+      "count": 1
+    },
     {
       "before": "  thumbnailUpdatedAt?: string | null;\n  thumbnailAttempts?: number;\n};\n\n",
       "after": "  thumbnailUpdatedAt?: string | null;\n  thumbnailAttempts?: number;\n  artifactId?: string | null;\n  jobState?: string | null;\n};\n\n",
@@ -86,6 +114,68 @@ const pipelineChanges = {
     }
   ],
   "src/pages/Projects/components/ProjectsSection.tsx": [
+    // RF-20 shares the existing map opener with the modal and restores focus
+    // to the card. Reverse exactly this later delta before the preview changes.
+    {
+      "before": "",
+      "after": "  useRef,\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "import { isRegionAccessDenied } from \"../../../components/loading/region-loading-policy\";\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "import { normalizeUserError } from \"../../../lib/user-error-catalog\";\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  const workspaceRef = useRef<HTMLDivElement | null>(null);\n  const returnFocusRef = useRef<HTMLElement | null>(null);\n  const [navigationError, setNavigationError] = useState<string | null>(null);\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  const canEditMetadata = (project: ProjectListItem) =>\n    canProjectEdit(project) && project.canEditMetadata !== false;\n\n  useEffect(() => {\n    // A confirmed edit can move the card off this page or out of the filter.\n    if (editingProject || !returnFocusRef.current || returnFocusRef.current.isConnected) return;\n    returnFocusRef.current = null;\n    const heading = workspaceRef.current?.closest(\".mm-project-pages\")\n      ?.querySelector<HTMLElement>(\".mm-project-pages__header h1\");\n    if (!heading) return;\n    if (!heading.hasAttribute(\"tabindex\")) {\n      heading.tabIndex = -1;\n      heading.addEventListener(\"blur\", () => heading.removeAttribute(\"tabindex\"), { once: true });\n    }\n    heading.focus();\n  }, [editingProject]);\n\n  function openProject(selectedProject: ProjectListItem) {\n    const { slug } = selectedProject;\n    if (openingSlug === slug || !visibleProjects.some(project =>\n      project.slug === slug && projectCardKey(project) === projectCardKey(selectedProject),\n    )) return;\n\n    const fallbackDestination = `/projects/${encodeURIComponent(slug)}/manage`;\n    let destination = fallbackDestination;\n    setOpeningSlug(slug);\n    setActionsOpenSlug(null);\n    setNavigationError(null);\n\n    const clearOpening = () => setOpeningSlug(current => current === slug ? null : current);\n    void prepareNavigate({\n      route: \"kepler\",\n      to: () => destination,\n      handoffKey: (resolvedDestination) => `map:${resolvedDestination}`,\n      beforeNavigate: async (signal) => {\n        const prepared = await prepareProjectMapDestination(slug, signal);\n        destination = prepared.pathname;\n      },\n    })\n      .then((navigated) => {\n        if (!navigated) clearOpening();\n      })\n      .catch((failure) => {\n        // A rejected map context must not trigger a second navigation.\n        if (isRegionAccessDenied(failure) || [404, 409].includes(failure?.status)) {\n          clearOpening();\n          setNavigationError(normalizeUserError(failure).message);\n          return;\n        }\n        window.location.assign(fallbackDestination);\n      });\n  }\n",
+      "count": 1
+    },
+    {
+      "before": "    <div className=\"mm-project-pages__workspace\">\n",
+      "after": "    <div className=\"mm-project-pages__workspace\" ref={workspaceRef}>\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "      {navigationError ? (\n        <div className=\"mm-project-pages__error\" role=\"alert\">\n          <p>{navigationError}</p>\n          <button type=\"button\" className=\"mm-project-pages__button\" onClick={() => setNavigationError(null)}>Fechar aviso</button>\n        </div>\n      ) : null}\n",
+      "count": 1
+    },
+    {
+      "before": "            canEditMetadata={canProjectEdit(project)}\n",
+      "after": "            canEditMetadata={canEditMetadata(project)}\n",
+      "count": 1
+    },
+    {
+      "before": "            onOpen={(selectedProject) => {\n              const fallbackDestination =\n                `/projects/${encodeURIComponent(selectedProject.slug)}/manage`;\n              let destination = fallbackDestination;\n\n              setOpeningSlug(selectedProject.slug);\n              setActionsOpenSlug(null);\n\n              void prepareNavigate({\n                route: \"kepler\",\n                to: () => destination,\n                handoffKey: (resolvedDestination) =>\n                  `map:${resolvedDestination}`,\n                beforeNavigate: async (signal) => {\n                  const prepared = await prepareProjectMapDestination(\n                    selectedProject.slug,\n                    signal,\n                  );\n                  destination = prepared.pathname;\n                },\n              })\n                .then((navigated) => {\n                  if (!navigated) {\n                    setOpeningSlug((current) =>\n                      current === selectedProject.slug ? null : current,\n                    );\n                  }\n                })\n                .catch(() => {\n                  window.location.assign(fallbackDestination);\n                });\n            }}\n",
+      "after": "            onOpen={openProject}\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "              // Only one menu is expanded. Its item lives in a transient portal.\n              returnFocusRef.current = workspaceRef.current?.querySelector<HTMLButtonElement>(\n                'button.mm-project-card__more[aria-expanded=\"true\"]',\n              ) ?? null;\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "        canEdit={canEditMetadata}\n        returnFocusRef={returnFocusRef}\n        onView={openProject}\n",
+      "count": 1
+    },
+    {
+      "before": "        onUpdated={(updatedProject) => {\n",
+      "after": "        onUpdated={(metadata) => {\n          // A cleared description is SQL NULL and is omitted from the PATCH JSON.\n          const updatedProject = { ...metadata, description: metadata.description ?? \"\" };\n",
+      "count": 1
+    },
     {
       "before": "import React, {\n  useEffect,\n",
       "after": "import { subscribePreviewStatus } from \"./preview-status-polling\";\nimport React, {\n  useEffect,\n",

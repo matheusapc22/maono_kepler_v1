@@ -6,6 +6,8 @@ import { onRequest as listProjects } from "../functions/api/projects/index.js";
 import { onRequest as recentProjects } from "../functions/api/projects/recent.js";
 import { onRequest as favoriteProjects } from "../functions/api/projects/favorites.js";
 import { onRequest as readSession } from "../functions/api/session.js";
+import { requireSession } from "../functions/_lib/auth.js";
+import { can } from "../functions/_lib/permissions.js";
 import { persistenceFixture } from "./helpers/project-persistence-fixture.mjs";
 
 const metadataUrl = new URL(
@@ -184,7 +186,7 @@ function metadataFixture(t) {
   async function request(handler, path, { patch, userId = 1, status = 200 } = {}) {
     const response = await handler({
       env,
-      params: { slug: "original" },
+      params: { slug: path.split("/")[1] },
       request: new Request("https://offline.invalid/api/projects" + path, {
         method: patch ? "PATCH" : "GET",
         headers: { ...headers(userId), "Content-Type": "application/json" },
@@ -198,7 +200,7 @@ function metadataFixture(t) {
   }
   return {
     ...fixture,
-    read: (options) => request(metadata, "/original/metadata", options),
+    read: (options) => request(metadata, "/" + (options?.slug ?? "original") + "/metadata", options),
     list: async (userId = 1) => (await request(listProjects, "", { userId })).projects,
     recent: async () => (await request(recentProjects, "/recent")).projects,
     favorites: async () => (await request(favoriteProjects, "/favorites")).projects,
@@ -304,6 +306,7 @@ test("TZ-08 | a rota rejeita campos protegidos, versão ausente e limites invál
   }
   for (const [patch, code] of [
     [{ name: "Sem versão" }, "PROJECT_METADATA_VERSION_REQUIRED"],
+    [{ metadataVersion: 1, canEditMetadata: true }, "PROJECT_METADATA_FIELD_UNKNOWN"],
     [{ metadataVersion: 1, name: " AB " }, "PROJECT_NAME_TOO_SHORT"],
     [{ metadataVersion: 1, name: "A".repeat(121) }, "PROJECT_NAME_TOO_LONG"],
     [{ metadataVersion: 1, description: "B".repeat(1001) }, "PROJECT_DESCRIPTION_TOO_LONG"],
@@ -331,7 +334,99 @@ test("TZ-08 | a rota isola organizações e revalida project.edit após abrir o 
   }
   f.db.exec(`INSERT INTO user_permission_denials (user_id, organization_id, permission)
              VALUES (1, 1, 'project.edit')`);
-  assert.deepEqual((await f.read()).project, project);
+  assert.equal(project.canEditMetadata, true);
+  assert.deepEqual((await f.read()).project, { ...project, canEditMetadata: false });
   assert.equal((await f.read({ patch, status: 403 })).error.code, "FORBIDDEN");
   assert.deepEqual(f.project(), original);
+});
+
+function scopedFixture(t, role) {
+  const f = metadataFixture(t);
+  f.db.prepare("UPDATE users SET role = ? WHERE id = 1").run(role);
+  f.db.prepare("UPDATE organization_users SET access_level = ? WHERE user_id = 1").run(role);
+  f.db.prepare("UPDATE user_projects SET access_level = ? WHERE user_id = 1")
+    .run(role === "viewer" ? "viewer" : "editor");
+  f.db.exec(`
+    INSERT INTO projects (id, name, slug, organization_id, dropbox_root_path)
+      VALUES (2, 'Segundo', 'segundo', 1, '/offline/a/segundo'),
+             (3, 'Externo', 'externo', 2, '/offline/b/externo');
+    INSERT INTO user_projects (user_id, project_id, access_level) VALUES (1, 2, 'viewer');
+    INSERT INTO favorite_projects (user_id, project_id) VALUES (1, 2);
+  `);
+  return f;
+}
+
+for (const [role, grant, expected] of [
+  ["editor", "primeiro", [true, false]],
+  ["editor", "segundo", [false, true]],
+  ["editor", "organização", [true, true]],
+  ["editor", "fora do escopo", [false, false]],
+  ["editor", "negado", [false, false]],
+  ["viewer", "ausente", [false, false]],
+  ["viewer", "segundo", [false, true]],
+  ["owner", "ausente", [true, true]],
+  ["owner", "negado", [false, false]],
+  ["admin", "ausente", [true, true]],
+  ["admin", "negado", [false, false]],
+  ["super_admin", "negado", [true, true]],
+]) {
+  test("RF20 S01 | permissão efetiva em lista, GET e PATCH • " + role + " • " + grant, async t => {
+    const f = scopedFixture(t, role);
+    const add = f.db.prepare(`INSERT INTO user_permissions
+      (user_id, permission, organization_id, project_id, expires_at, active)
+      VALUES (1, 'project.edit', ?, ?, ?, ?)`);
+    if (grant === "primeiro") add.run(null, 1, null, 1);
+    if (grant === "segundo") add.run(null, 2, "2099-01-01T00:00:00Z", 1);
+    if (grant === "organização" || grant === "negado") add.run(1, null, null, 1);
+    if (grant === "negado") {
+      f.db.exec("INSERT INTO user_permission_denials (user_id,organization_id,permission) VALUES (1,1,'project.edit')");
+    }
+    if (grant === "fora do escopo") {
+      add.run(null, null, null, 1);
+      add.run(2, null, null, 1);
+      add.run(null, 3, null, 1);
+      add.run(null, 2, "2000-01-01T00:00:00Z", 1);
+      add.run(null, 1, null, 0);
+    }
+    const user = await requireSession(f.env, new Request("https://offline.invalid/", { headers: f.headers(1) }));
+    for (const list of [f.list, f.recent, f.favorites]) {
+      const rows = (await list()).sort((a, b) => a.id - b.id);
+      assert.deepEqual(rows.map(row => row.id), [1, 2]);
+      assert.deepEqual(rows.map(row => row.canEditMetadata), expected);
+    }
+    for (const [index, slug] of ["original", "segundo"].entries()) {
+      const { project } = await f.read({ slug });
+      const decision = await can(f.env, user, "project.edit", { project, organizationId: 1 });
+      assert.equal(decision.allowed, expected[index]);
+      assert.equal(project.canEditMetadata, decision.allowed);
+      const patch = { metadataVersion: project.metadataVersion, name: "Edição de " + slug };
+      const result = await f.read({ slug, patch, status: decision.allowed ? 200 : 403 });
+      if (decision.allowed) assert.equal(result.project.canEditMetadata, true);
+      else assert.equal(result.error.code, "FORBIDDEN");
+      const after = (await f.read({ slug })).project;
+      assert.equal(after.metadataVersion, project.metadataVersion + Number(decision.allowed));
+      assert.equal(after.name, decision.allowed ? patch.name : project.name);
+    }
+  });
+}
+
+test("RF20 S01 | a quantidade de consultas da listagem independe do número de projetos", async t => {
+  const f = scopedFixture(t, "editor");
+  f.db.exec("INSERT INTO user_permissions(user_id,permission,project_id) VALUES(1,'project.edit',2)");
+  await f.list();
+  async function count(size) {
+    const start = f.sqlCalls.length;
+    const list = await f.list();
+    assert.equal(list.length, size);
+    assert.deepEqual(list.filter(row => row.canEditMetadata).map(row => row.id), [2]);
+    return f.sqlCalls.length - start;
+  }
+  const calls = await count(2);
+  for (let id = 4; id <= 31; id++) {
+    f.db.prepare("INSERT INTO projects(id,name,slug,organization_id,dropbox_root_path) VALUES(?,?,?,1,?)")
+      .run(id, "Teste " + id, "t-" + id, "/offline/a/t-" + id);
+    f.db.prepare("INSERT INTO user_projects(user_id,project_id,access_level) VALUES(1,?,'editor')").run(id);
+  }
+  assert.equal(await count(30), calls);
+  t.diagnostic(`D1: ${calls} consultas para 2 e 30 projetos na mesma organização.`);
 });
