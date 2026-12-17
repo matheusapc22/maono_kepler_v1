@@ -323,7 +323,10 @@ test('removing the final layer still waits for Deck to acknowledge and clear its
   expect(result).toEqual({ early: false, quality: 'faithful', differences: 0 });
 });
 
-for (const source of [{ width: 1216, height: 720 }, { width: 390, height: 844 }]) test(`legacy nonuniform framing is explicit for ${source.width}x${source.height} source pixels`, async ({ page }, testInfo) => {
+for (const source of [
+  { width: 1216, height: 720 }, { width: 390, height: 844 },
+  { width: 844, height: 390 }, { width: 960, height: 540 },
+]) test(`centered 16:9 framing preserves geometry for ${source.width}x${source.height} source pixels`, async ({ page }, testInfo) => {
   const result = await page.evaluate(async source => {
     const f = (window as any).captureFixture;
     document.body.innerHTML = `<div class="kepler-gl" id="source-root" style="position:absolute;left:0;top:0;width:${source.width}px;height:${source.height}px"><canvas width="${source.width}" height="${source.height}" style="position:absolute;inset:0;width:100%;height:100%"></canvas></div>`;
@@ -341,20 +344,86 @@ for (const source of [{ width: 1216, height: 720 }, { width: 390, height: 844 }]
     }
     const baseline = (window as any).baselineCapture;
     let baselineDifferences: number | null = null;
-    if (baseline) {
+    // Pixel equivalence with the legacy renderer is expected for 16:9 only.
+    if (baseline && source.width * 9 === source.height * 16) {
       const prior = await baseline.captureProjectThumbnail({ mapState: f.camera }, { datasets: [], config: { mapState: f.camera, visState: { layers: [] } } });
       const pixels = await f.decode(prior.blob);
       baselineDifferences = decoded.pixels.filter((v: number, i: number) => v !== pixels.pixels[i]).length;
     }
     f.releaseCaptureCanvas(capture.canvas);
     return { sourcePixels: [sourceCanvas.width, sourceCanvas.height], outputPixels: [decoded.width, decoded.height], sourceCircleDiameter: 120,
-      outputCircleWidth: maxX - minX + 1, outputCircleHeight: maxY - minY + 1, expectedWidth: 120 * 960 / source.width, expectedHeight: 120 * 540 / source.height,
-      baselineDifferences, policy: 'legacy independent X/Y scaling; no aspect-ratio geometry preservation' };
+      outputCircleWidth: maxX - minX + 1, outputCircleHeight: maxY - minY + 1,
+      centerX: (minX + maxX + 1) / 2, centerY: (minY + maxY + 1) / 2,
+      baselineDifferences, policy: 'uniform scale with centered 16:9 crop' };
   }, source);
   await testInfo.attach(`framing-${source.width}x${source.height}.json`, { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
   expect(result.sourcePixels).toEqual([source.width, source.height]); expect(result.outputPixels).toEqual([960, 540]);
-  expect(Math.abs(result.outputCircleWidth - result.expectedWidth)).toBeLessThanOrEqual(2);
-  expect(Math.abs(result.outputCircleHeight - result.expectedHeight)).toBeLessThanOrEqual(2);
-  expect(result.outputCircleWidth).not.toBe(result.outputCircleHeight);
+  const diameter = result.sourceCircleDiameter * Math.max(960 / source.width, 540 / source.height);
+  expect(Math.abs(result.outputCircleWidth - diameter)).toBeLessThanOrEqual(3);
+  expect(Math.abs(result.outputCircleHeight - diameter)).toBeLessThanOrEqual(3);
+  expect(Math.abs(result.outputCircleWidth - result.outputCircleHeight)).toBeLessThanOrEqual(2);
+  expect(Math.abs(result.centerX - 480)).toBeLessThanOrEqual(1);
+  expect(Math.abs(result.centerY - 270)).toBeLessThanOrEqual(1);
   if (result.baselineDifferences !== null) expect(result.baselineDifferences).toBe(0);
+});
+
+test('overlay blending survives composition without affecting the next surface', async ({ page }) => {
+  const values = await page.evaluate(() => {
+    const f = (window as any).captureFixture;
+    const root = document.createElement('div');
+    root.style.cssText = 'position:relative;width:960px;height:540px';
+    document.body.appendChild(root);
+    function layer(color: string, width: number) {
+      const c = document.createElement('canvas');
+      c.width = width; c.height = 540;
+      c.style.cssText = 'position:absolute;left:0;top:0';
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = color; ctx.fillRect(0, 0, width, 540);
+      root.appendChild(c);
+      return c;
+    }
+    layer('#404040', 960);
+    const overlay = layer('#808080', 960);
+    layer('#cccccc', 100);
+    return ['normal', 'screen', 'darken'].map(mode => {
+      overlay.style.mixBlendMode = mode;
+      const result = f.freezeCompositedPixels(root);
+      const ctx = result.canvas.getContext('2d');
+      const pixels = [480, 50].map(x => ctx.getImageData(x, 270, 1, 1).data[0]);
+      f.releaseCaptureCanvas(result.canvas);
+      return pixels;
+    });
+  });
+  expect(values[0]).toEqual([128, 204]);
+  expect(Math.abs(values[1][0] - 160)).toBeLessThanOrEqual(1);
+  expect(values[1][1]).toBe(204);
+  expect(values[2]).toEqual([64, 204]);
+});
+
+test('portrait crop uses one frame for an offset base, a high-DPI overlay and the frozen DOM', async ({ page }) => {
+  const out = await page.evaluate(async () => {
+    const f = (window as any).captureFixture;
+    document.body.innerHTML = `<div style="position:absolute;left:22px;top:11px;width:360px;height:720px">
+      <canvas width="360" height="720" style="position:absolute;inset:0"></canvas>
+      <canvas width="480" height="360" style="position:absolute;left:80px;top:320px;width:160px;height:120px"></canvas>
+      <canvas width="360" height="50" style="position:absolute;inset:0"></canvas>
+    </div>`;
+    const root = document.body.firstElementChild as HTMLElement;
+    const [base, overlay, excluded] = Array.from(root.querySelectorAll('canvas'), item => item.getContext('2d')!);
+    base.fillStyle = '#226688'; base.fillRect(0, 0, 360, 720);
+    base.fillStyle = '#cc2222'; base.fillRect(150, 330, 60, 60);
+    overlay.fillStyle = '#33cc55'; overlay.fillRect(270, 90, 60, 60);
+    excluded.fillStyle = '#ff00ff'; excluded.fillRect(0, 0, 360, 50);
+    const direct = f.freezeCompositedPixels(root);
+    const fallback = await f.beginFrozenHtmlCapture(root, new AbortController().signal);
+    return [direct, fallback].map(capture => {
+      const ctx = capture.canvas.getContext('2d');
+      const colors = [[480,270],[530,270],[480,315],[1,1],[958,538]].map(([x,y]) =>
+        Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0,3));
+      f.releaseCaptureCanvas(capture.canvas);
+      return colors;
+    });
+  });
+  const expected = [[51,204,85],[204,34,34],[204,34,34],[34,102,136],[34,102,136]];
+  expect(out).toEqual([expected, expected]);
 });

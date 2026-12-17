@@ -1,5 +1,5 @@
 import { pointClusterCaptureExpectation } from "../clustering/point-cluster-render-provenance.ts";
-import { mapCaptureRenderInputs, captureStyleExpectation, captureViews, maonoCaptureStyleRuntimes, maonoCaptureDeckRuntimes } from "./capture-render-generation";
+import { assertDesktopCaptureState, mapCaptureRenderInputs, captureStyleExpectation, captureViews, maonoCaptureStyleRuntimes, maonoCaptureDeckRuntimes } from "./capture-render-generation";
 import { freezeMaonoMapCaptureGeneration } from "../map-url-loader/map-visual-readiness";
 import { prepareThumbnailSnapshot } from "./capture-snapshot";
 import { applyDegradedStateOverlay } from "./capture-overlay";
@@ -28,6 +28,9 @@ export type ProjectThumbnailCaptureOptions = {
   signal?: AbortSignal;
   /** Upper bound for renderer/tiles/fonts/visibility readiness. Default 8s. */
   timeoutMs?: number;
+  mountDesktop?: (state: any, signal: AbortSignal, isCurrent: () => boolean) => Promise<{
+    root: HTMLElement; state: any; release: () => void; failed: () => boolean;
+  }>;
 };
 
 type ActiveCapture = {
@@ -47,10 +50,25 @@ async function performCapture(mapState: any, savedConfig: any, options: ProjectT
   const started = performance.now();
   throwIfCaptureAborted(signal);
   const snapshot = prepareThumbnailSnapshot(mapState, savedConfig);
+  if (!options.mountDesktop) return captureSurface(mapState, snapshot, options, signal, started);
+  assertDesktopCaptureState(mapState, snapshot.savedConfig.config);
+  const current = () => options.root.isConnected && options.isCurrent();
+  const desktop = await options.mountDesktop(mapState, signal, current);
+  try {
+    return await captureSurface(desktop.state, snapshot, {
+      ...options, root: desktop.root, isCurrent: () => current() && !desktop.failed(),
+    }, signal, started);
+  } finally {
+    desktop.release();
+  }
+}
+
+async function captureSurface(mapState: any, snapshot: ReturnType<typeof prepareThumbnailSnapshot>, options: ProjectThumbnailCaptureOptions, signal: AbortSignal, started: number): Promise<ProjectThumbnailCapture> {
+  throwIfCaptureAborted(signal);
   const renderInputs = mapCaptureRenderInputs(mapState);
   const clusterExpectation = pointClusterCaptureExpectation(snapshot.savedConfig.maono, snapshot.layers, mapState, snapshot.savedConfig.datasets);
   const styleExpectation = captureStyleExpectation(mapState?.mapStyle);
-  const views = captureViews(mapState?.mapState || snapshot.camera);
+  const views = captureViews(options.mountDesktop ? snapshot.savedConfig.config.mapState : mapState?.mapState || snapshot.camera);
   const frozen: { capture: CanvasCapture | null; fallback: Promise<CanvasCapture> | null } = { capture: null, fallback: null };
   const diagnostics: string[] = [];
   let freezeStartedAt = started;

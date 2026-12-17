@@ -89,6 +89,16 @@ export function assertVerifiedCaptureSurfaces(root: HTMLElement, verified: Set<H
   if (surfaceItems(root).some(item => !verified.has(item.canvas))) throw new Error("CAPTURE_UNVERIFIED_SURFACE");
 }
 
+// One centered 16:9 frame for the whole editor, in CSS coordinates. Using the
+// same scale on both axes prevents portrait screens from flattening the map.
+// Individual backing stores may still have different pixel densities.
+function previewFrame(width: number, height: number) {
+  if (!(width > 0 && height > 0)) throw new Error("CAPTURE_EMPTY_EDITOR");
+  const scale = Math.max(PREVIEW_WIDTH / width, PREVIEW_HEIGHT / height);
+  const w = PREVIEW_WIDTH / scale, h = PREVIEW_HEIGHT / scale;
+  return { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h, scale };
+}
+
 /** Copy the editor's pixels synchronously at the verified render boundary.
  * No per-surface encoding, no global canvas search, and no black-pixel masking:
  * opaque black is legitimate map content; transparent Deck pixels stay alpha. */
@@ -96,15 +106,24 @@ export function freezeCompositedPixels(root: HTMLElement): CanvasCapture {
   const target = root.getBoundingClientRect();
   const items = surfaceItems(root);
   if (!items.length) throw new Error("CAPTURE_NO_EDITOR_CANVASES");
+  const frame = previewFrame(target.width, target.height);
+  const originX = target.left + frame.x, originY = target.top + frame.y;
   const { canvas, ctx } = newPreviewCanvas();
   try {
     ctx.fillStyle = "#08090B"; ctx.fillRect(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
     for (const item of items) {
       const { rect, canvas: source } = item;
-      const left = Math.max(rect.left, target.left), top = Math.max(rect.top, target.top);
-      const width = Math.min(rect.right, target.right) - left, height = Math.min(rect.bottom, target.bottom) - top;
+      const left = Math.max(rect.left, originX), top = Math.max(rect.top, originY);
+      const width = Math.min(rect.right, originX + frame.width) - left;
+      const height = Math.min(rect.bottom, originY + frame.height) - top;
+      if (width <= 0 || height <= 0) continue;
       ctx.globalAlpha = item.opacity;
-      ctx.drawImage(source, (left - rect.left) * source.width / rect.width, (top - rect.top) * source.height / rect.height, width * source.width / rect.width, height * source.height / rect.height, (left - target.left) * PREVIEW_WIDTH / target.width, (top - target.top) * PREVIEW_HEIGHT / target.height, width * PREVIEW_WIDTH / target.width, height * PREVIEW_HEIGHT / target.height);
+      const blend = item.style.mixBlendMode;
+      ctx.globalCompositeOperation = blend === "screen" || blend === "darken" ? blend : "source-over";
+      const densityX = source.width / rect.width, densityY = source.height / rect.height;
+      ctx.drawImage(source,
+        (left - rect.left) * densityX, (top - rect.top) * densityY, width * densityX, height * densityY,
+        (left - originX) * frame.scale, (top - originY) * frame.scale, width * frame.scale, height * frame.scale);
     }
     ctx.globalAlpha = 1;
     assertReadableContent(canvas); // Includes the controlled origin-clean check.
@@ -166,11 +185,8 @@ export function beginFrozenHtmlCapture(root: HTMLElement, signal: AbortSignal): 
     }, signal, 4000, "html2canvas", releaseCaptureCanvas).then((captured) => {
       const { canvas, ctx } = newPreviewCanvas();
       try {
-        // Keep the previous html2canvas fallback's centered 16:9 crop.
-        const ratio = PREVIEW_WIDTH / PREVIEW_HEIGHT;
-        const width = Math.min(captured.width, captured.height * ratio);
-        const height = Math.min(captured.height, captured.width / ratio);
-        ctx.drawImage(captured, (captured.width - width) / 2, (captured.height - height) / 2, width, height, 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+        const frame = previewFrame(captured.width, captured.height);
+        ctx.drawImage(captured, frame.x, frame.y, frame.width, frame.height, 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
         assertReadableContent(canvas);
         return { canvas, method: "html2canvas", diagnostics: ["source=frozen-editor-dom"], quality: "faithful" as const };
       } catch (error) { releaseCaptureCanvas(canvas); throw error; }

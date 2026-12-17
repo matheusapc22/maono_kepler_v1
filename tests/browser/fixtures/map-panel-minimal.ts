@@ -276,7 +276,10 @@ export async function saveMap(page: Page, fixture: Awaited<ReturnType<typeof ins
   const receipt = (await response.json()).operation.receipt;
   expect(receipt.publishedRevision).toBe(fixture.revision);
   expect(receipt.operationId).toBe(fixture.saves[count].operationId);
-  await expect(panel(page).locator('.maono-layer-panel__save-message[role=status]')).toHaveText("Projeto salvo.");
+  const confirmation = page.locator('body > [data-maono-save-notice="success"][role=status]');
+  await expect(confirmation).toHaveText("Projeto salvo.");
+  await expect(confirmation).toBeVisible();
+  await expect(panel(page).locator('.maono-layer-panel__save-footer')).toHaveAttribute('data-save-state', 'saved');
   await expect(button).toBeEnabled();
   // The durable receipt preserves the live editor. Loading the saved map is an
   // explicit reopen below in the specs, never an automatic save-side remount.

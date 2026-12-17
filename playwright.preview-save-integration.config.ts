@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Compiled map with map, preview and clustering flags. HTTP accounts/storage are local fixtures.
 export default defineConfig({
-  testDir: './tests/browser', testMatch: 'project-save-preview-integration.spec.ts',
+  testDir: './tests/browser', testMatch: ['project-save-preview-integration.spec.ts', 'desktop-thumbnail-render.spec.ts'],
   outputDir: 'test-results/preview-save-integration', timeout: 90_000,
   expect: { timeout: 10_000 }, workers: 1, fullyParallel: false,
   use: { baseURL: 'http://127.0.0.1:4176', locale: 'pt-BR', timezoneId: 'America/Sao_Paulo',

@@ -80,6 +80,10 @@ async function mountSaveButton(page: any, query = "") {
   await page.route("**/src/pages/Kepler/engine-adapter/index.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const useKeplerEngineAdapter = () => ({ commands: {}, state: { transientDatasetIds: [] } });' }));
   await page.route("**/src/pages/Kepler/thumbnail/capture-thumbnail.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const serializeProjectConfig = state => structuredClone(state.savedConfig);' }));
   await page.route("**/src/pages/Kepler/thumbnail/background-thumbnail-job.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const enqueueProjectThumbnailJob = async () => "READY"; export const prepareProjectThumbnailCapture = () => ({ promise: Promise.resolve(null), cancel() {} });' }));
+  await page.route("**/src/pages/Kepler/thumbnail/desktop-preview.tsx*", (route: any) => route.fulfill({
+    contentType: "application/javascript",
+    body: 'export function mountDesktopPreview() { throw new Error("Unexpected renderer in isolated recovery fixture"); }',
+  }));
   await page.goto(`/tests/browser/fixtures/durable-save-button.html${query}`);
   await expect(page.getByRole("button", { name: query.includes("new") ? "Salvar como projeto" : "Salvar mapa", exact: true })).toBeVisible();
 }
@@ -153,10 +157,13 @@ test("real mounted save bridge shows a plain admission failure, support and same
   const primary = footer.locator('[data-panel-save-proxy=primary]');
   await primary.click();
   await expect(primary).toHaveText('Tentar novamente');
-  await expect(footer.getByRole('alert')).toHaveText('Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.');
+  const alert = page.locator('body > [data-maono-save-notice="error"][role=alert]');
+  await expect(alert).toHaveText('Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.');
+  await expect(alert).toBeVisible();
+  await expect(footer.getByRole('alert')).toHaveCount(0);
   await expect(footer).not.toContainText(/tentativa|7 dias|revisão|PRIVATE|provider|Referência|snapshot|PNG/i);
   expect(calls.map(call => call.method)).toEqual(['GET', 'POST', 'GET']);
-  await footer.screenshot({ path: testInfo.outputPath('plain-save-error.png') });
+  await alert.screenshot({ path: testInfo.outputPath('plain-save-error.png') });
   const support = footer.getByRole('button', { name: 'Abrir central de chamados' });
   await support.focus(); await expect(support).toBeFocused();
   // Verify the existing Central URL, in a separate tab so no draft is navigated away.
@@ -169,6 +176,8 @@ test("real mounted save bridge shows a plain admission failure, support and same
   await primary.click();
   await expect(primary).toHaveText('Salvo');
   await expect(footer).toHaveAttribute('data-save-state', 'saved');
+  await expect(page.locator('[data-maono-save-notice]')).toHaveText('Projeto salvo.');
+  await expect(alert).toHaveCount(0);
   await footer.screenshot({ path: testInfo.outputPath('confirmed-save.png') });
   expect(new Set(calls.map(call => call.id)).size).toBe(1);
   expect(calls.filter(call => call.method === 'PUT')).toHaveLength(1);
@@ -176,6 +185,7 @@ test("real mounted save bridge shows a plain admission failure, support and same
   await expect(primary).toHaveText('Salvar mapa');
   await expect(footer).toHaveAttribute('data-save-state', 'idle');
   await expect(footer).not.toContainText('Projeto salvo.');
+  await expect(page.locator('[data-maono-save-notice]')).toHaveCount(0);
 });
 
 test("a successful transport with an invalid receipt never displays Saved and keeps the clicked bytes", async ({ page }) => {
@@ -187,6 +197,7 @@ test("a successful transport with an invalid receipt never displays Saved and ke
   const retained = await page.evaluate(async () => {
     const { defaultDurableSaveStore } = await import('/src/pages/Kepler/durable-save-controller.ts');
     const [snapshot] = await defaultDurableSaveStore.listAccount('22', '9');
+    if (!snapshot?.serialized.body) throw new Error('Invalid receipt discarded the pending map bytes');
     return { state: snapshot.localState, body: await snapshot.serialized.body.text() };
   });
   expect(retained.state).toBe('pending'); expect(JSON.parse(retained.body).config.label).toBe('clicked');
@@ -219,15 +230,17 @@ test("a terminal conflict preserves the draft without offering an impossible ret
   await mountSaveButton(page, '?panel=1');
   await page.getByRole('button', { name: 'Salvar mapa', exact: true }).click();
   const footer = page.locator('[data-panel-save-action]');
-  await expect(footer.getByRole('alert')).toContainText('o projeto foi alterado');
+  const alert = page.locator('body > [data-maono-save-notice="error"][role=alert]');
+  await expect(alert).toContainText('o projeto foi alterado');
   await expect(footer.getByRole('button', { name: 'Tentar novamente', exact: true })).toHaveCount(0);
   await expect(footer.getByRole('button', { name: 'Abrir central de chamados' })).toBeVisible();
   await page.reload();
-  await expect(footer.getByRole('alert')).toContainText('o projeto foi alterado');
+  await expect(alert).toContainText('o projeto foi alterado');
   expect(reads).toBe(1);
   const retained = await page.evaluate(async () => {
     const { defaultDurableSaveStore } = await import('/src/pages/Kepler/durable-save-controller.ts');
     const [snapshot] = await defaultDurableSaveStore.listAccount('22', '9');
+    if (!snapshot?.serialized.body) throw new Error('Terminal conflict discarded the map bytes after reload');
     return { state: snapshot.localState, body: await snapshot.serialized.body.text(), base: snapshot.expectedConfigRevision };
   });
   expect(retained.state).toBe('conflict'); expect(retained.base).toBe(7); expect(JSON.parse(retained.body).config.label).toBe('clicked');

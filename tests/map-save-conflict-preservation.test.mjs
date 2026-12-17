@@ -2,9 +2,65 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { confirmationMatchesEditor, executePreparedProjectUpdate } from "../src/pages/Kepler/durable-save-controller.ts";
+import { savePresentation, scheduleNoticeExpiry } from "../src/pages/Kepler/components/map-notice/map-save-feedback.ts";
 import { memoryStore, snapshot, status, published } from "./helpers/durable-save-browser-fixtures.mjs";
 const component = await readFile(new URL("../src/pages/Kepler/components/maono-save-button.tsx", import.meta.url), "utf8");
 const adapter = await readFile(new URL("../src/pages/Kepler/engine-adapter/KeplerEngineAdapterProvider.tsx", import.meta.url), "utf8");
+
+for (const [tone, duration] of [["success", 3000], ["error", 5000]]) {
+  test(`map save ${tone} expires once at ${duration}ms and leaves the operation state intact`, t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const event = Object.freeze({ route: "user:org:project", tone, message: "Resultado" });
+    const state = savePresentation(event, event.route, true);
+    assert.equal(state.notice, event);
+    assert.equal(state.inline, "");
+    const dismissed = [];
+    const cancel = scheduleNoticeExpiry(state.notice, notice => dismissed.push(notice));
+    t.mock.timers.tick(duration - 1);
+    assert.deepEqual(dismissed, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(dismissed, [event]);
+    t.mock.timers.tick(duration);
+    assert.equal(dismissed.length, 1);
+    assert.equal(state.tone, tone);
+    cancel();
+  });
+}
+
+test("a new operation with identical text owns a fresh timer and cleanup cancels its expiry", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = { route: "user:org:project", tone: "error", message: "Tente novamente." };
+  const next = { ...first };
+  const dismissed = [];
+  const start = event => scheduleNoticeExpiry(event, notice => dismissed.push(notice));
+  const cancelFirst = start(first);
+  t.mock.timers.tick(4999);
+  cancelFirst();
+  start(next);
+  t.mock.timers.tick(4999);
+  assert.equal(dismissed.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(dismissed[0], next);
+  const unmount = start({ ...next });
+  unmount();
+  t.mock.timers.tick(6000);
+  assert.equal(dismissed.length, 1);
+});
+
+test("newer edits and creation retain inline feedback while a different account or map sees none", () => {
+  const warning = { route: "user:org:project", tone: "warning", message: "Há alterações ainda não salvas." };
+  assert.deepEqual(savePresentation(warning, warning.route, true), {
+    notice: null, inline: warning.message, tone: "warning",
+  });
+  const error = { ...warning, tone: "error", message: "Tente novamente." };
+  assert.deepEqual(savePresentation(error, error.route, false), {
+    notice: null, inline: error.message, tone: "error",
+  });
+  for (const route of ["other:org:project", "user:other:project", "user:org:other"]) {
+    assert.deepEqual(savePresentation(error, route, true), { notice: null, inline: "", tone: null });
+  }
+});
+
 test("late local edits and reload editor generations are never marked clean by old receipt", async () => {
   const value = await snapshot();
   assert.equal(confirmationMatchesEditor(value, "editor-one", 2), true);

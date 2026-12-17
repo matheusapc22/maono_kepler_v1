@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { captureCameraMatches, mapCaptureRenderInputs, recordMaonoDeckRenderInputs, acknowledgeMaonoDeckRender, taggedCaptureMapStyle, captureStyleExpectation, registerMaonoCaptureStyleRuntime, registerMaonoCaptureDeckRuntime } from '../src/pages/Kepler/thumbnail/capture-render-generation.ts';
 import { boundedCaptureWait } from '../src/pages/Kepler/thumbnail/capture-waits.ts';
+import { assertDesktopCaptureState } from '../src/pages/Kepler/thumbnail/capture-render-generation.ts';
 import { freezeMaonoMapCaptureGeneration, registerMaonoMapRuntime, registerMaonoDeckRuntime, resetMaonoMapVisualReadinessRuntime, getMaonoMapVisualReadinessDiagnostics } from '../src/pages/Kepler/map-url-loader/map-visual-readiness.ts';
 
 function load(path, mocks = {}, extra = '') {
@@ -17,6 +18,23 @@ function load(path, mocks = {}, extra = '') {
 const snapshot = load('src/pages/Kepler/thumbnail/capture-snapshot.ts', { '@kepler.gl/schemas': { KeplerGlSchema: { save: (v) => v } } });
 const camera = { longitude: 1, latitude: 2, zoom: 4, pitch: 0, bearing: 0 };
 const saved = { config: { mapState: camera, visState: { layers: [], filters: [] } }, datasets: [] };
+
+test('desktop capture requires the selected hydrated basemap and the saved camera for every view', () => {
+  const mapStyle = { styleType: 'B', mapStyles: { B: { style: { version: 8 } } }, bottomMapStyle: {} };
+  const config = { mapState: camera, mapStyle: { styleType: 'B' } };
+  assert.doesNotThrow(() => assertDesktopCaptureState({ mapState: camera, mapStyle }, config));
+  for (const patch of [{ isLoading: { B: true } }, { mapStyles: { B: {} } }, { styleType: 'A' }]) {
+    assert.throws(() => assertDesktopCaptureState({ mapState: camera, mapStyle: { ...mapStyle, ...patch } }, config), /STYLE/);
+  }
+  const other = { ...camera, longitude: 12, zoom: 8 };
+  const split = { ...camera, isSplit: true, isViewportSynced: false, splitMapViewports: [camera, other] };
+  assert.throws(() => assertDesktopCaptureState({ mapState: other, mapStyle }, config), /CAMERA/);
+  assert.throws(() => assertDesktopCaptureState({ mapState: split, mapStyle }, config), /CAMERA/);
+  const both = { ...config, mapState: split };
+  assert.doesNotThrow(() => assertDesktopCaptureState({ mapState: split, mapStyle }, both));
+  const wrong = { ...split, splitMapViewports: [camera, camera] };
+  assert.throws(() => assertDesktopCaptureState({ mapState: wrong, mapStyle }, both), /CAMERA/);
+});
 
 test('snapshot owns saved camera, filters and order; saved/runtime duplicates are never merged', () => {
   const layer = { id: 'same', type: 'point', config: { dataId: 'd', isVisible: true } };

@@ -1,10 +1,19 @@
-import { expect, test, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { canvasGeometry, expectStableCanvas, openLayers, openMap, panel, rows, saveMap } from './fixtures/map-panel-minimal';
 
 // Built React/Kepler and real PNG/network bytes; domain accounts/storage remain synthetic.
 test.setTimeout(90_000);
+
+// saveMap checks the transient notice at publication. The PNG may arrive after
+// that notice expires, so the footer must still confirm the original JSON save.
+async function expectConfirmedSave(page: Page) {
+  const footer = panel(page).locator('.maono-layer-panel__save-footer');
+  await expect(footer).toHaveAttribute('data-save-state', 'saved');
+  await expect(footer.locator('[data-panel-save-proxy="primary"]')).toHaveText('Salvo');
+  await expect(page.locator('[data-maono-save-notice="error"]')).toHaveCount(0);
+}
 
 async function attachPng(testInfo: TestInfo, name: string, bytes: Buffer) {
   const path = testInfo.outputPath(name);
@@ -44,7 +53,7 @@ test('explicit map save publishes a PNG bound to the exact JSON receipt without 
   expect(preview.bytes.length).toBe(preview.manifest.sizeBytes);
   await attachPng(testInfo, 'published-preview.png', preview.bytes);
   await attachPng(testInfo, 'mounted-map.png', await page.locator('.maono-kepler-viewport').screenshot());
-  await expect(panel(page).locator('.maono-layer-panel__save-message')).toContainText('Projeto salvo.');
+  await expectConfirmedSave(page);
   expect(fixture.saves).toHaveLength(1);
   expect(fixture.unexpectedWrites).toEqual([]);
   expect(fixture.errors).toEqual([]);
@@ -66,7 +75,7 @@ test('a failed PNG upload preserves the confirmed map receipt and live editor', 
   expect(fixture.saves).toHaveLength(1);
   expect(fixture.previews.uploads).toEqual([]);
   await expect(panel(page).locator('.maono-layer-panel__save-button')).toBeEnabled();
-  await expect(panel(page).locator('.maono-layer-panel__save-message')).toContainText('Projeto salvo.');
+  await expectConfirmedSave(page);
   expect(fixture.unexpectedWrites).toEqual([]);
   expect(fixture.errors).toEqual([]);
   expect(fixture.configLoads).toBe(loads);
@@ -132,7 +141,7 @@ test('a clustering-only edit publishes the new policy and a changed PNG without 
   await attachPng(testInfo, 'ungrouped-preview.png', before.bytes);
   await attachPng(testInfo, 'grouped-preview.png', after.bytes);
   await expect(panel(page).locator('.maono-layer-panel__save-footer')).toHaveAttribute('data-preview-state', 'READY');
-  await expect(panel(page).locator('.maono-layer-panel__save-message')).toHaveText('Projeto salvo.');
+  await expectConfirmedSave(page);
   expect(fixture.configLoads).toBe(loads);
   await expectStableCanvas(page, canvas);
   expect(fixture.unexpectedWrites).toEqual([]);
@@ -206,7 +215,7 @@ test('a late historical PNG receipt cannot replace the newer save confirmation i
     await expect.poll(() => fixture.previews.uploads.length, { timeout: 20_000 }).toBe(2);
     expect(fixture.previews.uploads[0].manifest.editGeneration).toBe(fixture.previews.uploads[1].manifest.editGeneration);
     await expect(panel(page).locator('.maono-layer-panel__save-footer')).toHaveAttribute('data-preview-state', 'READY');
-  await expect(panel(page).locator('.maono-layer-panel__save-message')).toHaveText('Projeto salvo.');
+    await expectConfirmedSave(page);
   } finally { release(); }
   // Wait until A's real status response has been processed and its local spool
   // removed, then let React paint its callback. Merely releasing HTTP is too early.
@@ -222,9 +231,65 @@ test('a late historical PNG receipt cannot replace the newer save confirmation i
   }), firstPreviewId)).toBe(true);
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(panel(page).locator('.maono-layer-panel__save-footer')).toHaveAttribute('data-preview-state', 'READY');
-  await expect(panel(page).locator('.maono-layer-panel__save-message')).toHaveText('Projeto salvo.');
+  await expectConfirmedSave(page);
   expect(fixture.revision).toBe(3);
   expect(fixture.saves).toHaveLength(2);
   expect(fixture.unexpectedWrites).toEqual([]);
   expect(fixture.errors).toEqual([]);
 });
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`map save feedback clears the toolbar and expires at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const fixture = await openMap(page, { layerCount: 1 });
+    await openLayers(page);
+    const button = panel(page).locator('[data-panel-save-proxy="primary"]');
+    const toolbar = page.locator('.maono-map-overlay__buttons');
+    await expect(toolbar).toBeVisible();
+    const tools = (await toolbar.boundingBox())!;
+    const buttonRect = (await button.boundingBox())!;
+    expect(buttonRect.x + buttonRect.width).toBeLessThanOrEqual(tools.x);
+    const release = fixture.holdNextSave();
+    await button.click();
+    try {
+      await expect.poll(() => fixture.saves.length).toBe(1);
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveAttribute('aria-busy', 'true');
+      await expect(button.locator('.mm-universal-loader')).toBeVisible();
+      await expect(page.locator('[data-maono-save-notice]')).toHaveCount(0);
+    } finally { release(); }
+
+    for (const tone of ['success', 'error'] as const) {
+      const success = tone === 'success';
+      if (!success) {
+        fixture.rejectSaves(409);
+        await button.click();
+      }
+      const notice = page.locator(`body > [data-maono-save-notice="${tone}"]`);
+      await expect(notice).toBeVisible();
+      await expect(notice).toHaveAttribute('role', success ? 'status' : 'alert');
+      await expect(page.locator('[data-maono-save-notice]')).toHaveCount(1);
+      await expect(button.locator('.mm-universal-loader')).toHaveCount(0);
+      const rect = (await notice.boundingBox())!;
+      const right = viewport.width - rect.x - rect.width;
+      expect(right).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThanOrEqual(24);
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      if (success) {
+        expect(rect.y).toBeGreaterThan(viewport.height * 0.65);
+        expect(rect.y + rect.height <= tools.y || rect.y >= tools.y + tools.height).toBe(true);
+      } else {
+        expect(rect.y).toBeGreaterThanOrEqual(0);
+        expect(rect.y).toBeLessThanOrEqual(90);
+      }
+      await testInfo.attach(tone, { body: await page.screenshot(), contentType: 'image/png' });
+      // Exact delays and stale-timer cleanup are checked by the virtual clock in the Node suite.
+      await expect(notice).toHaveCount(0, { timeout: success ? 4500 : 6500 });
+      if (success) await expect(button).toHaveText('Salvo');
+      else await expect(panel(page).locator('[data-panel-save-proxy="support"]')).toBeVisible();
+    }
+    expect(fixture.saves).toHaveLength(2);
+    expect(fixture.unexpectedWrites).toEqual([]);
+    expect(fixture.errors).toEqual([]);
+  });
+}

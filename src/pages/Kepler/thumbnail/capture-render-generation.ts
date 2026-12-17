@@ -103,6 +103,21 @@ export function captureCameraMatches(actual: Record<string, unknown>, expected: 
     && wrappedDelta(Number(actual.bearing), expected.bearing) <= 1e-9;
 }
 
+/** The SDK can keep the previous style surfaces while fetching a new style.
+ * Do not publish an old basemap or a different split camera under this save. */
+export function assertDesktopCaptureState(clicked: any, saved: any) {
+  const { styleType, mapStyles, isLoading } = clicked.mapStyle;
+  const style = mapStyles?.[styleType]?.style;
+  if (styleType !== saved.mapStyle?.styleType || isLoading?.[styleType] || !style || typeof style !== "object") {
+    throw new Error("CAPTURE_DESKTOP_STYLE_PENDING");
+  }
+  const actual = captureViews(clicked.mapState);
+  const expected = captureViews(saved.mapState);
+  if (actual.length !== expected.length || actual.some((view, i) => !captureCameraMatches(view.camera, expected[i].camera))) {
+    throw new Error("CAPTURE_DESKTOP_CAMERA_MISMATCH");
+  }
+}
+
 export type CaptureStyleRuntime = { style?: { stylesheet?: { metadata?: Record<string, unknown> } }; getCanvas?: () => HTMLCanvasElement; getStyle?: () => { metadata?: Record<string, unknown> }; isStyleLoaded?: () => boolean; areTilesLoaded?: () => boolean; isMoving?: () => boolean; getCenter?: () => { lng: number; lat: number }; getZoom?: () => number; getPitch?: () => number; getBearing?: () => number; on?: (event: string, callback: () => void) => void; off?: (event: string, callback: () => void) => void; triggerRepaint?: () => void };
 type StyleEntry = { role: "bottom" | "top"; index: number; map: CaptureStyleRuntime; rendered: { token: unknown; camera: Record<string, unknown> } | null };
 const styleRuntimes = new Set<StyleEntry>();
