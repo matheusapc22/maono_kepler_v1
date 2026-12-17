@@ -122,10 +122,13 @@ test("modal consulta metadados atuais e edita somente título e descrição", ()
 });
 
 test("RF-20 usa o resumo autorizado, os limites e as mensagens associadas a cada campo", () => {
+  assert.match(panelSource, /<ProjectPageIcon\s+name="map-pinned"/);
+  assert.doesNotMatch(panelSource, /<DocumentIcon\s+name="folder"|Projeto da organização/);
   assert.match(panelSource, /<strong>\{metadata\.name\}<\/strong>/);
   assert.match(panelSource, /const active = metadata\.active/);
   assert.match(panelSource, /active === true \? "Ativo" : active === false \? "Inativo" : "Status não informado"/);
-  assert.match(panelSource, /const organization = metadata\.organization\?\.name\?\.trim\(\)/);
+  assert.match(panelSource, /<form\b[^>]*aria-label="Informações editáveis do projeto"/);
+  assert.doesNotMatch(panelSource, /-editable"\}|>Informações editáveis<|Esses dados aparecem no card/);
   for (const [key, label, limit] of [["name", "Título", "120"], ["description", "Descrição", "1.000"]]) {
     assert.ok(panelSource.includes('<label htmlFor={id + "-' + key + '"}>' + label + '</label>'));
     assert.ok(panelSource.includes('id={id + "-' + key + '"}'));
@@ -137,24 +140,27 @@ test("RF-20 usa o resumo autorizado, os limites e as mensagens associadas a cada
   }
 });
 
-test("RF-20 mantém seis dados protegidos e vincula a versão do histórico ao GET", () => {
+test("RF-20 mantém cinco dados protegidos e vincula a versão do histórico ao GET", () => {
   const history = panelSource.match(/function ProjectHistory\b[\s\S]*?<\/dl>/)?.[0];
   assert.ok(history);
-  assert.match(history, /<dl className="mm-project-metadata-history"/);
+  assert.match(history, /<dl\s+className="mm-project-metadata-history"/);
   assert.match(history, /data-metadata-version=\{metadata\.metadataVersion\}/);
-  assert.deepEqual([...history.matchAll(/\["([^"]+)",/g)].map(match => match[1]), [
-    "Slug", "Organização", "Criado por", "Criado em", "Última alteração por", "Última alteração em",
+  assert.deepEqual([...history.matchAll(/\[\s*"([^"]+)",/g)].map(match => match[1]), [
+    "Organização", "Criado por", "Criado em", "Última alteração por", "Última alteração em",
   ]);
-  assert.match(history, /fields\.map\(\(\[label, value\]\)[\s\S]*<dt>\{label\}<\/dt>\s*<dd>\{value\}<\/dd>/);
+  assert.match(history, /fields\.map\([\s\S]*<dt>\{label\}<\/dt>\s*<dd>\{value\}<\/dd>/);
+  assert.match(history, /metadata\.organization\?\.name\?\.trim\(\)/);
+  assert.doesNotMatch(history, /metadata\.slug|Slug/);
   assert.match(history, /formatMetadataDate\(metadata\.createdAt\)/);
   assert.match(history, /formatMetadataDate\(metadata\.updatedAt\)/);
-  assert.match(panelSource, /Horário de Brasília/);
-  assert.match(panelSource, /Somente leitura/);
+  assert.doesNotMatch(panelSource, /Horário de Brasília|Campos somente leitura, mantidos pelo sistema/);
+  assert.match(history, /Somente leitura/);
 });
 
 test("modal possui estados, fundo inerte, nome acessível e contenção de foco", () => {
   for (const state of [
     "closed",
+    "opening",
     "loading",
     "ready",
     "saving",
@@ -171,9 +177,12 @@ test("modal possui estados, fundo inerte, nome acessível e contenção de foco"
   assert.match(panelSource, /\.close\(\)/);
   assert.match(panelSource, /role="dialog"/);
   assert.match(panelSource, /aria-modal="true"/);
-  assert.match(panelSource, /aria-labelledby=\{id \+ "-title"\}/);
-  assert.match(panelSource, /id=\{id \+ "-title"\}>Editar projeto<\/h2>/);
-  assert.match(panelSource, /aria-describedby=\{id \+ "-intro"\}/);
+  assert.match(panelSource, /const DIALOG_TITLE = "INFORMAÇÕES DO PROJETO"/);
+  assert.match(panelSource, /aria-label=\{opening \? DIALOG_TITLE : undefined\}/);
+  assert.match(panelSource, /aria-labelledby=\{opening \? undefined : id \+ "-title"\}/);
+  assert.match(panelSource, /<h2\b[^>]*id=\{id \+ "-title"\}[^>]*>\{DIALOG_TITLE\}<\/h2>/);
+  assert.match(panelSource, /<UniversalLoader accessibleLabel="Carregando informações do projeto"/);
+  assert.doesNotMatch(panelSource, /-intro"|Editar projeto|Altere somente as informações editáveis/);
   assert.match(panelSource, /onCancel=/);
   assert.match(panelSource, /FOCUSABLE_SELECTOR/);
   assert.match(panelSource, /event\.key !== "Tab"/);
@@ -221,10 +230,10 @@ test("CSS posiciona ações e mantém contraste", () => {
 
 test("CSS do diálogo nativo centraliza o modal V2 e limita a rolagem ao interior", () => {
   assert.match(panelCssSource, /\.mm-project-metadata-panel::backdrop/);
-  assert.match(panelCssSource, /width:\s*min\(1140px,\s*calc\(100% - 48px\)\)/);
+  assert.match(panelCssSource, /width:\s*min\(1032px,\s*calc\(100% - 48px\)\)/);
   assert.match(panelCssSource, /max-height:\s*calc\(100dvh - 48px\)/);
   assert.match(panelCssSource, /min-height:\s*0/);
-  assert.match(panelCssSource, /grid-template-columns:\s*minmax\(0,\s*1\.25fr\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(panelCssSource, /grid-template-columns:\s*minmax\(0,\s*1\.17fr\)\s+minmax\(0,\s*1fr\)/);
   assert.doesNotMatch(panelCssSource, /translateX\(28px\)|min\(480px,\s*92vw\)/);
   assert.match(panelCssSource, /overflow-x:\s*hidden/);
   assert.match(panelCssSource, /overflow-y:\s*auto/);

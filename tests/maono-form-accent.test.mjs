@@ -50,7 +50,7 @@ test("modal de metadados mantém o dourado do sistema sem duplicar a especificid
     assert.ok(modal.includes(requiredToken), `token ausente no modal: ${requiredToken}`);
   }
 
-  assert.match(forms, /mm-project-metadata-panel__eyebrow/);
+  assert.match(forms, /mm-project-metadata-panel__title/);
   assert.match(forms, /mm-project-metadata-panel__spinner/);
   assert.match(forms, /mm-project-metadata-button\.is-primary/);
 });

@@ -5,20 +5,20 @@ dialog.mm-project-metadata-panel {
   --metadata-line: #2b3540;
   --metadata-control: #666f7a;
   --metadata-focus: #f3de67;
-  --metadata-gutter: 33px;
+  --metadata-gutter: 28px;
   --metadata-radius: 16px;
   position: fixed;
-  inset: clamp(0px, 100dvh - 776px, 32px) 0 0;
+  inset: clamp(0px, 100dvh - 616px, 22px) 0 0;
   margin: auto;
   padding: 0;
-  width: min(1140px, calc(100% - 48px));
+  width: min(1032px, calc(100% - 48px));
   max-width: none;
   max-height: calc(100dvh - 48px);
   box-sizing: border-box;
   overflow: hidden;
   overscroll-behavior: contain;
   border: 1px solid transparent;
-  border-radius: 20px;
+  border-radius: 16px;
   background:
     radial-gradient(ellipse at 15% -30%, #ffffff08, transparent 58%) padding-box,
     linear-gradient(125deg, #0f1620, #09121c 72%, #0d141c) padding-box,
@@ -37,6 +37,19 @@ dialog.mm-project-metadata-panel {
   animation: mm-metadata-in 150ms ease-out;
 }
 
+dialog.mm-project-metadata-loader[open] {
+  display: grid;
+  place-items: center;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  overflow: visible;
+}
+
+.mm-project-metadata-loader::backdrop,
 .mm-project-metadata-panel::backdrop {
   background: rgb(0 6 14 / 65%);
   backdrop-filter: blur(4px);
@@ -109,38 +122,22 @@ dialog.mm-project-metadata-panel {
 .mm-project-metadata-panel__header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: 20px;
-  padding: 27px 23px 22px calc(var(--metadata-gutter) + 8px);
+  padding: 14px 16px 14px calc(var(--metadata-gutter) + 8px);
   flex: none;
 }
 
-.mm-project-metadata-panel__header h2 {
-  margin: 4px 0 6px;
-  font-size: 34px;
-  font-weight: 700;
-  line-height: 41px;
-  letter-spacing: 0.35px;
-}
-
-.mm-project-metadata-panel__header h2 + p {
+.mm-project-metadata-panel__header .mm-project-metadata-panel__title {
   font-size: 16px;
-  line-height: 23px;
-  color: var(--metadata-muted);
-}
-
-.mm-project-metadata-panel__header .mm-project-metadata-panel__eyebrow {
-  font-size: 14px;
-  font-weight: 750;
-  line-height: 20px;
-  letter-spacing: 0.9px;
-  color: var(--metadata-focus);
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: 0.6px;
 }
 
 .mm-project-metadata-panel .mm-project-metadata-panel__close {
-  width: 46px;
+  width: 44px;
   height: 44px;
-  margin-top: -4px;
   flex: none;
   padding: 0;
   background: linear-gradient(140deg, #fff1ca08, #0d141c);
@@ -163,9 +160,8 @@ dialog.mm-project-metadata-panel {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  gap: 23px;
-  min-height: 94px;
-  padding: 15px 23px;
+  gap: 22px;
+  padding: 12px 20px;
   border: 1px solid #6e6859;
   border-radius: var(--metadata-radius);
   background:
@@ -192,7 +188,7 @@ dialog.mm-project-metadata-panel {
 .mm-project-metadata-summary__tile {
   display: grid;
   place-items: center;
-  flex: 0 0 66px;
+  flex: 0 0 64px;
   height: 60px;
   border-radius: 13px;
   background: linear-gradient(150deg, #413620, #1d1e1e);
@@ -201,17 +197,15 @@ dialog.mm-project-metadata-panel {
 }
 
 .mm-project-metadata-summary__tile svg {
-  width: 32px;
-  height: 32px;
-}
-
-.mm-project-metadata-summary__identity {
-  min-width: 0;
+  width: 40px;
+  height: 40px;
+  stroke-width: 1.5;
 }
 
 .mm-project-metadata-summary__line,
 .mm-project-metadata-card__heading {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 22px;
@@ -221,12 +215,6 @@ dialog.mm-project-metadata-panel {
   font-size: 22px;
   font-weight: 700;
   line-height: 28px;
-}
-
-.mm-project-metadata-summary__identity p {
-  margin-top: 4px;
-  color: var(--metadata-muted);
-  line-height: 22px;
 }
 
 .mm-project-metadata-status,
@@ -265,15 +253,15 @@ dialog.mm-project-metadata-panel {
 
 .mm-project-metadata-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  gap: 20px;
-  margin-top: 20px;
+  grid-template-columns: minmax(0, 1.17fr) minmax(0, 1fr);
+  gap: 18px;
+  margin-top: 18px;
 }
 
 .mm-project-metadata-card {
   min-width: 0;
-  min-height: 357px;
-  padding: 15px 22px 15px 24px;
+  min-height: 0;
+  padding: 26px 22px 14px 24px;
   margin: 0;
   border: 1px solid #404a56;
   border-radius: var(--metadata-radius);
@@ -288,17 +276,6 @@ dialog.mm-project-metadata-panel {
   letter-spacing: 0.1px;
 }
 
-.mm-project-metadata-card > p {
-  margin-top: 4px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--metadata-muted);
-}
-
-.mm-project-metadata-field {
-  margin-top: 16px;
-}
-
 .mm-project-metadata-field + .mm-project-metadata-field {
   margin-top: 10px;
 }
@@ -310,14 +287,23 @@ dialog.mm-project-metadata-panel {
   font-weight: 600;
 }
 
-.mm-project-metadata-field :is(input, textarea) {
+.mm-project-metadata-control {
+  position: relative;
   display: block;
   margin-top: 6px;
+}
+
+.mm-project-metadata-control.is-multiline {
+  margin-top: 7px;
+}
+
+.mm-project-metadata-field :is(input, textarea) {
+  display: block;
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  height: 44px;
-  padding: 9px 17px;
+  height: 42px;
+  padding: 9px 48px 9px 16px;
   border-radius: 11px;
   border: 1px solid var(--metadata-control);
   background: #050e18;
@@ -329,11 +315,27 @@ dialog.mm-project-metadata-panel {
 }
 
 .mm-project-metadata-field textarea {
-  margin-top: 7px;
-  min-height: 100px;
-  height: 100px;
+  min-height: 76px;
+  height: 76px;
   resize: vertical;
   line-height: 25px;
+}
+
+.mm-project-metadata-edit-icon {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%);
+  color: #d0d7df;
+  opacity: 0.65;
+  pointer-events: none;
+  user-select: none;
+}
+
+.mm-project-metadata-control > [readonly] + .mm-project-metadata-edit-icon {
+  display: none;
 }
 
 .mm-project-metadata-field :is(input, textarea):focus {
@@ -353,7 +355,7 @@ dialog.mm-project-metadata-panel {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 4px 8px;
-  margin-top: 6px;
+  margin-top: 5px;
   font-size: 13px;
   line-height: 17px;
   color: #ffb6b6;
@@ -366,7 +368,7 @@ dialog.mm-project-metadata-panel {
 }
 
 .mm-project-metadata-card.is-history {
-  padding: 18px 24px 12px;
+  padding: 14px 20px;
   background: linear-gradient(150deg, #ffffff03, transparent 60%), #0d1620;
 }
 
@@ -386,28 +388,32 @@ dialog.mm-project-metadata-panel {
 .mm-project-metadata-card .mm-project-metadata-history {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: 14px;
-  border-bottom: 1px solid var(--metadata-line);
+  margin-top: 5px;
 }
 
 .mm-project-metadata-history > div {
   position: relative;
   min-width: 0;
-  min-height: 77px;
-  padding: 14px 9px;
+  min-height: 66px;
+  padding: 10px 5px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   border-top: 1px solid var(--metadata-line);
 }
 
-.mm-project-metadata-history > div:nth-child(even) {
+.mm-project-metadata-history > .is-wide {
+  grid-column: 1 / -1;
+  border-top: 0;
+}
+
+.mm-project-metadata-history > .is-right {
   padding-left: 16px;
   padding-right: 3px;
 }
 
-.mm-project-metadata-history > div:nth-child(even)::before {
+.mm-project-metadata-history > .is-right::before {
   content: "";
   position: absolute;
   left: 0;
@@ -431,22 +437,13 @@ dialog.mm-project-metadata-panel {
   line-height: 22px;
 }
 
-.mm-project-metadata-zone {
-  display: block;
-  margin-top: 7px;
-  color: var(--metadata-muted);
-  font-size: 12px;
-  line-height: 17px;
-  text-align: right;
-}
-
 .mm-project-metadata-panel__footer {
   flex: none;
   display: flex;
   align-items: center;
   margin: 0 var(--metadata-gutter);
-  padding: 19px 0 28px;
-  gap: 20px;
+  padding: 16px 0 20px;
+  gap: 16px;
   border-top: 1px solid var(--metadata-line);
 }
 
@@ -457,7 +454,7 @@ dialog.mm-project-metadata-panel {
 }
 
 .mm-project-metadata-button:is(.is-primary, .is-view) {
-  width: 203px;
+  width: 200px;
 }
 
 .mm-project-metadata-button.is-primary {
@@ -470,7 +467,7 @@ dialog.mm-project-metadata-panel {
 
 .mm-project-metadata-button.is-primary:disabled {
   color: #191711;
-  filter: saturate(0.42) brightness(0.9);
+  filter: saturate(0.65);
   box-shadow: none;
 }
 
@@ -530,15 +527,11 @@ dialog.mm-project-metadata-panel {
   }
 
   .mm-project-metadata-panel__header {
-    padding: 22px var(--metadata-gutter) 18px;
+    padding-inline: var(--metadata-gutter);
   }
 
   .mm-project-metadata-columns {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mm-project-metadata-card {
-    min-height: 0;
   }
 
   .mm-project-metadata-panel__footer {
@@ -557,30 +550,13 @@ dialog.mm-project-metadata-panel {
   }
 
   .mm-project-metadata-panel__header {
-    padding: 16px var(--metadata-gutter);
+    padding-block: 12px;
     gap: 8px;
   }
 
-  .mm-project-metadata-panel__header .mm-project-metadata-panel__eyebrow {
-    font-size: 11px;
-    line-height: 16px;
-    letter-spacing: 0.6px;
-  }
-
-  .mm-project-metadata-panel__header h2 {
-    font-size: 26px;
-    line-height: 31px;
-  }
-
-  .mm-project-metadata-panel__header h2 + p,
-  .mm-project-metadata-summary__identity p {
+  .mm-project-metadata-panel__header .mm-project-metadata-panel__title {
     font-size: 14px;
     line-height: 20px;
-  }
-
-  .mm-project-metadata-panel .mm-project-metadata-panel__close {
-    width: 44px;
-    margin-top: 0;
   }
 
   .mm-project-metadata-summary {
@@ -630,7 +606,7 @@ dialog.mm-project-metadata-panel {
   }
 
   .mm-project-metadata-field :is(input, textarea) {
-    padding-inline: 12px;
+    padding-left: 12px;
   }
 
   .mm-project-metadata-panel__body {
@@ -667,13 +643,13 @@ dialog.mm-project-metadata-panel {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .mm-project-metadata-history > div:nth-child(n) {
+  .mm-project-metadata-card .mm-project-metadata-history > div {
     min-height: 0;
     padding: 10px 0;
     gap: 4px;
   }
 
-  .mm-project-metadata-history > div:nth-child(even)::before {
+  .mm-project-metadata-history > .is-right::before {
     display: none;
   }
 }
@@ -686,11 +662,6 @@ dialog.mm-project-metadata-panel {
 
   .mm-project-metadata-panel__header {
     padding-block: 12px;
-  }
-
-  .mm-project-metadata-panel__header h2 {
-    font-size: 24px;
-    line-height: 30px;
   }
 
   .mm-project-metadata-panel__body {

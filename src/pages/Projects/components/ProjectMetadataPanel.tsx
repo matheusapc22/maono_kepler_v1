@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { UniversalLoader } from "../../../components/loading";
 import { normalizeUserError } from "../../../lib/user-error-catalog";
 import {
   fetchProjectMetadata,
@@ -17,6 +18,7 @@ import {
   type ProjectMetadata,
 } from "../projects-api";
 import { DocumentIcon } from "./DocumentsUi";
+import { ProjectPageIcon } from "./ProjectPagesUi";
 import { formatMetadataDate } from "./project-date";
 import "./project-metadata-panel.css";
 
@@ -36,6 +38,7 @@ type DialogProps = Omit<ProjectMetadataPanelProps, "open" | "project"> & {
 
 type PanelState =
   | "closed"
+  | "opening"
   | "loading"
   | "ready"
   | "saving"
@@ -48,6 +51,7 @@ type FormState = { name: string; description: string };
 
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
+const DIALOG_TITLE = "INFORMAÇÕES DO PROJETO";
 const TITLE_LIMIT = 120;
 const DESCRIPTION_LIMIT = 1000;
 
@@ -84,20 +88,16 @@ function accessLost(error: unknown) {
 
 function ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {
   const active = metadata.active;
-  const organization = metadata.organization?.name?.trim();
   return (
     <div className="mm-project-metadata-summary">
       <div className="mm-project-metadata-summary__tile">
-        <DocumentIcon name="folder" />
+        <ProjectPageIcon name="map-pinned" />
       </div>
-      <div className="mm-project-metadata-summary__identity">
-        <div className="mm-project-metadata-summary__line">
-          <strong>{metadata.name}</strong>
-          <span className="mm-project-metadata-status" data-active={active === true}>
-            {active === true ? "Ativo" : active === false ? "Inativo" : "Status não informado"}
-          </span>
-        </div>
-        <p>{organization ? "Projeto da organização " + organization : "Organização não informada"}</p>
+      <div className="mm-project-metadata-summary__line">
+        <strong>{metadata.name}</strong>
+        <span className="mm-project-metadata-status" data-active={active === true}>
+          {active === true ? "Ativo" : active === false ? "Inativo" : "Status não informado"}
+        </span>
       </div>
     </div>
   );
@@ -105,12 +105,11 @@ function ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {
 
 function ProjectHistory({ metadata, id }: { metadata: ProjectMetadata; id: string }) {
   const fields = [
-    ["Slug", metadata.slug],
-    ["Organização", metadata.organization?.name?.trim() || "Não informada"],
+    ["Organização", metadata.organization?.name?.trim() || "Não informada", "is-wide"],
     ["Criado por", metadata.createdBy?.name?.trim() || "Criador não identificado"],
-    ["Criado em", formatMetadataDate(metadata.createdAt)],
+    ["Criado em", formatMetadataDate(metadata.createdAt), "is-right"],
     ["Última alteração por", metadata.updatedBy?.name?.trim() || "Último editor não identificado"],
-    ["Última alteração em", formatMetadataDate(metadata.updatedAt)],
+    ["Última alteração em", formatMetadataDate(metadata.updatedAt), "is-right"],
   ];
   return (
     <section className="mm-project-metadata-card is-history" aria-labelledby={id}>
@@ -118,17 +117,25 @@ function ProjectHistory({ metadata, id }: { metadata: ProjectMetadata; id: strin
         <h3 id={id}>Identificação e histórico</h3>
         <span className="mm-project-metadata-readonly-badge">Somente leitura</span>
       </div>
-      <p>Campos somente leitura, mantidos pelo sistema.</p>
       <dl className="mm-project-metadata-history" data-metadata-version={metadata.metadataVersion}>
-        {fields.map(([label, value]) => (
-          <div key={label}>
+        {fields.map(([label, value, className]) => (
+          <div key={label} className={className}>
             <dt>{label}</dt>
             <dd>{value}</dd>
           </div>
         ))}
       </dl>
-      <small className="mm-project-metadata-zone">Horário de Brasília</small>
     </section>
+  );
+}
+
+function MetadataEditIcon() {
+  return (
+    <svg className="mm-project-metadata-edit-icon" viewBox="2 2 20 20" fill="none"
+      stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"
+      aria-hidden="true" focusable="false">
+      <path d="m16 4 4 4M4 16l-1 5 5-1L20 8a2.828 2.828 0 0 0-4-4Z" />
+    </svg>
   );
 }
 
@@ -143,7 +150,7 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
   const nameInputRef = useRef<HTMLInputElement>(null);
   const requestControllerRef = useRef<AbortController | null>(null);
   const savingRef = useRef(false);
-  const [status, setStatus] = useState<PanelState>("loading");
+  const [status, setStatus] = useState<PanelState>("opening");
   const [metadata, setMetadata] = useState<ProjectMetadata | null>(null);
   const [conflictProject, setConflictProject] = useState<ProjectMetadata | null>(null);
   const [form, setForm] = useState<FormState>({ name: "", description: "" });
@@ -176,7 +183,8 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
-    setStatus("loading");
+    // Only the first GET hides the panel. Retries and reconciliation keep it mounted.
+    setStatus(current => current === "opening" ? current : "loading");
     setNotice(null);
     try {
       const next = await fetchProjectMetadata(project.slug, { signal: controller.signal });
@@ -337,24 +345,13 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
     }
   }
 
-  return (
-    <dialog
-      ref={dialogRef}
-      className="mm-project-metadata-panel"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={id + "-title"}
-      aria-describedby={id + "-intro"}
-      aria-busy={status === "loading" || status === "saving"}
-      onCancel={event => { event.preventDefault(); requestClose(); }}
-      onKeyDown={handleDialogKeyDown}
-    >
+  const opening = status === "opening";
+  const content = opening ? (
+    <UniversalLoader accessibleLabel="Carregando informações do projeto" />
+  ) : (
+    <>
       <header className="mm-project-metadata-panel__header">
-        <div>
-          <p className="mm-project-metadata-panel__eyebrow">INFORMAÇÕES DO PROJETO</p>
-          <h2 id={id + "-title"}>Editar projeto</h2>
-          <p id={id + "-intro"}>Altere somente as informações editáveis do projeto, como título e descrição.</p>
-        </div>
+        <h2 id={id + "-title"} className="mm-project-metadata-panel__title">{DIALOG_TITLE}</h2>
         <button type="button" className="mm-project-metadata-panel__close"
           aria-label="Fechar edição do projeto" disabled={busy} onClick={requestClose}>
           <DocumentIcon name="close" />
@@ -384,18 +381,19 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
             <ProjectSummary metadata={metadata} />
             <div className="mm-project-metadata-columns">
               <form id={id + "-form"} className="mm-project-metadata-card is-editable"
-                aria-labelledby={id + "-editable"} onSubmit={handleSubmit} noValidate>
-                <h3 id={id + "-editable"}>Informações editáveis</h3>
-                <p>Esses dados aparecem no card do projeto e nas listagens da plataforma.</p>
+                aria-label="Informações editáveis do projeto" onSubmit={handleSubmit} noValidate>
                 <div className="mm-project-metadata-field">
                   <label htmlFor={id + "-name"}>Título</label>
-                  <input
-                    id={id + "-name"} ref={nameInputRef}
-                    name="name" type="text" minLength={3} maxLength={TITLE_LIMIT} required
-                    value={form.name} readOnly={busy || denied || status === "loading"}
-                    aria-invalid={!!nameError} aria-describedby={id + "-name-info"}
-                    onChange={event => editField("name", event.target.value)}
-                  />
+                  <span className="mm-project-metadata-control">
+                    <input
+                      id={id + "-name"} ref={nameInputRef}
+                      name="name" type="text" minLength={3} maxLength={TITLE_LIMIT} required
+                      value={form.name} readOnly={busy || denied || status === "loading"}
+                      aria-invalid={!!nameError} aria-describedby={id + "-name-info"}
+                      onChange={event => editField("name", event.target.value)}
+                    />
+                    <MetadataEditIcon />
+                  </span>
                   <div id={id + "-name-info"}>
                     <span aria-live="polite">{nameError}</span>
                     <small>{form.name.length}/120 caracteres</small>
@@ -403,12 +401,15 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
                 </div>
                 <div className="mm-project-metadata-field">
                   <label htmlFor={id + "-description"}>Descrição</label>
-                  <textarea
-                    id={id + "-description"} name="description" rows={4} maxLength={DESCRIPTION_LIMIT}
-                    value={form.description} readOnly={busy || denied || status === "loading"}
-                    aria-invalid={!!descriptionError} aria-describedby={id + "-description-info"}
-                    onChange={event => editField("description", event.target.value)}
-                  />
+                  <span className="mm-project-metadata-control is-multiline">
+                    <textarea
+                      id={id + "-description"} name="description" rows={4} maxLength={DESCRIPTION_LIMIT}
+                      value={form.description} readOnly={busy || denied || status === "loading"}
+                      aria-invalid={!!descriptionError} aria-describedby={id + "-description-info"}
+                      onChange={event => editField("description", event.target.value)}
+                    />
+                    <MetadataEditIcon />
+                  </span>
                   <div id={id + "-description-info"}>
                     <span aria-live="polite">{descriptionError}</span>
                     <small>{form.description.length}/1.000 caracteres</small>
@@ -440,6 +441,23 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
           {status === "saving" ? "Salvando..." : status === "success" ? "Salvo" : "Salvar alterações"}
         </button>
       </footer>
+    </>
+  );
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={opening ? "mm-project-metadata-loader" : "mm-project-metadata-panel"}
+      role="dialog"
+      aria-modal="true"
+      aria-label={opening ? DIALOG_TITLE : undefined}
+      aria-labelledby={opening ? undefined : id + "-title"}
+      data-project-slug={metadata?.slug}
+      aria-busy={opening || status === "loading" || status === "saving"}
+      onCancel={event => { event.preventDefault(); requestClose(); }}
+      onKeyDown={handleDialogKeyDown}
+    >
+      {content}
     </dialog>
   );
 }

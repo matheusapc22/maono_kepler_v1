@@ -162,6 +162,8 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   return { requests, state };
 }
 const cards = (page: Page) => page.locator(".mm-project-card:not(.mm-project-skeleton)");
+const metadataTitle = "INFORMAÇÕES DO PROJETO";
+const metadataDialog = (page: Page) => page.getByRole("dialog", { name: metadataTitle, exact: true });
 const filters = (page: Page) => page.getByRole("form", { name: "Filtros de projetos" });
 const pagination = (page: Page) => page.getByRole("navigation", { name: "Paginação dos projetos" });
 const listRequests = (requests: RequestRecord[]) => requests.filter(item => ["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(item.path));
@@ -402,7 +404,7 @@ for (const timezoneId of ["UTC", "America/Sao_Paulo", "America/Manaus"]) {
       }] });
       await cards(page).getByRole("button", { name: /Mais ações do projeto/ }).click();
       await page.getByRole("menuitem", { name: /Editar/ }).click();
-      const history = page.getByRole("dialog", { name: "Editar projeto" }).locator("dl");
+      const history = metadataDialog(page).locator("dl");
       await expect(history.locator("div").filter({ hasText: "Criado em" }).locator("dd"))
         .toHaveText(/14.*dez.*2026.*17:29/);
       await expect(history.locator("div").filter({ hasText: "Última alteração em" }).locator("dd"))
@@ -420,13 +422,13 @@ test("existing thumbnail, menu keyboard dismissal and metadata editing flow rema
   await trigger.click(); await expect(page.getByRole("menuitem", { name: /Editar/ })).toBeVisible();
   await page.keyboard.press("Escape"); await expect(page.getByRole("menu")).toHaveCount(0); await expect(trigger).toBeFocused();
   await trigger.click(); await page.getByRole("menuitem", { name: /Editar/ }).click();
-  await expect(page.getByRole("dialog", { name: "Editar projeto" })).toBeVisible();
+  await expect(metadataDialog(page)).toBeVisible();
   await page.getByRole("button", { name: "Fechar edição do projeto" }).click();
   await expectCount(page, 1, 1);
   expect((await telemetry).status()).toBe(200);
 });
 
-test.describe("RF20 • Editar projeto", () => {
+test.describe("RF20 • Informações do projeto", () => {
   test.use({ viewport: { width: 1440, height: 900 }, timezoneId: "UTC" });
 
   const original: Project = {
@@ -443,7 +445,7 @@ test.describe("RF20 • Editar projeto", () => {
       dataset: [original], role: "editor", userName: "Editora atual", ...options,
     });
     const trigger = cards(page).locator("button.mm-project-card__more");
-    const dialog = page.getByRole("dialog", { name: "Editar projeto", exact: true });
+    const dialog = metadataDialog(page);
     const button = (name: string) => dialog.getByRole("button", { name, exact: true });
     const open = async () => {
       await trigger.click();
@@ -453,6 +455,8 @@ test.describe("RF20 • Editar projeto", () => {
     await open();
     return {
       requests, state, trigger, dialog, open,
+      form: dialog.getByRole("form", { name: "Informações editáveis do projeto", exact: true }),
+      pencils: dialog.locator("svg.mm-project-metadata-edit-icon"),
       title: dialog.getByRole("textbox", { name: /^Título\b/ }),
       description: dialog.getByRole("textbox", { name: /^Descrição/ }),
       history: dialog.locator("dl.mm-project-metadata-history"),
@@ -475,38 +479,71 @@ test.describe("RF20 • Editar projeto", () => {
     expect(prompt.message).toMatch(/descartar|não salvas/i);
   }
 
-  test("carrega o GET atual, apresenta histórico de Brasília e contém o foco com fundo inerte", async ({ page }) => {
+  test("Esc fecha o carregamento inicial e devolve o foco antes de receber os dados", async ({ page }) => {
+    const gate = deferred();
+    const f = await edit(page, { beforeMetadata: () => gate.promise });
+    try {
+      await expect.poll(() => f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET"]);
+      await expect(f.dialog.getByRole("status")).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expect(f.dialog).toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Escape");
+      await expect(f.dialog).toBeHidden();
+      await expect(f.trigger).toBeFocused();
+    } finally { gate.resolve(); }
+    expect(f.patches()).toHaveLength(0);
+  });
+
+  test("carrega o GET atual, apresenta histórico de Brasília e contém o foco com fundo inerte", async ({ page }, testInfo) => {
     const gate = deferred();
     const f = await edit(page, { beforeMetadata: () => gate.promise });
     try {
       await expect(f.dialog).toHaveAttribute("aria-modal", "true");
       await expect(f.dialog).toHaveAttribute("aria-busy", "true");
-      await expect(f.dialog).toHaveAccessibleDescription(/Altere somente as informações editáveis do projeto/);
-      await expect(f.dialog.getByText(/Carregando/i).first()).toBeVisible();
-      await expect(f.close).toBeEnabled();
-      await expect(f.save).toBeDisabled();
-      await expect(f.view).toBeDisabled();
-      await expect(f.dialog.getByRole("textbox").filter({ visible: true })).toHaveCount(0);
+      await expect(f.dialog).not.toHaveAttribute("aria-labelledby");
+      const loader = f.dialog.getByRole("status");
+      await expect(loader).toHaveClass(/mm-universal-loader--page/);
+      await expect(loader).toHaveText("Carregando informações do projeto");
+      await expect(loader.locator(".mm-universal-loader__ring")).toBeVisible();
+      await expect(f.dialog.locator(":scope > *")).toHaveCount(1);
+      await expect(f.dialog.locator("header, h2, form, button, input, textarea, footer")).toHaveCount(0);
+      await expect(f.dialog).toHaveCSS("background-image", "none");
+      await expect(f.dialog).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(f.dialog).toHaveCSS("box-shadow", "none");
+      await expect(f.dialog).toHaveCSS("border-top-width", "0px");
+      const box = await loader.boundingBox();
+      const viewport = page.viewportSize()!;
+      expect(Math.abs(box!.x + box!.width / 2 - viewport.width / 2)).toBeLessThan(1);
+      expect(Math.abs(box!.y + box!.height / 2 - viewport.height / 2)).toBeLessThan(1);
+      await page.screenshot({ path: testInfo.outputPath("metadata-opening.png"), animations: "disabled" });
       f.state[0].name = "Levantamento costeiro";
     } finally { gate.resolve(); }
     await expect(f.title).toBeFocused();
     await expect(f.dialog).toHaveAttribute("aria-busy", "false");
+    await expect(f.dialog.locator(".mm-universal-loader")).toHaveCount(0);
+    await expect(f.dialog.getByRole("heading", { level: 2, name: metadataTitle, exact: true })).toBeVisible();
+    await expect(f.dialog).not.toHaveAttribute("aria-describedby");
+    await expect(f.close).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath("metadata-ready.png"), animations: "disabled" });
     await expect(f.title).toHaveValue(f.state[0].name);
     await expect(f.description).toHaveValue(original.description);
     await expect(f.dialog.getByText(f.state[0].name, { exact: true })).toBeVisible();
     await expect(f.dialog.getByText("Ativo", { exact: true })).toBeVisible();
-    await expect(f.dialog).toContainText("Projeto da organização " + organizations[0].name);
-    await expect(f.dialog).toContainText("Horário de Brasília");
+    await expect(f.dialog).not.toContainText(/Editar projeto|Altere somente|Projeto da organização|Horário de Brasília/);
+    await expect(f.dialog).not.toContainText(/Informações editáveis|Esses dados aparecem no card|Campos somente leitura|Slug/);
+    await expect(f.dialog).not.toContainText(original.slug);
+    await expect(f.dialog.getByRole("heading", { level: 3 })).toHaveText("Identificação e histórico");
     await expect(f.dialog).toContainText("Somente leitura");
+    await expect(f.form).toBeVisible();
     await expect(f.dialog.getByRole("textbox")).toHaveCount(2);
     await expect(f.history).toHaveAttribute("data-metadata-version", "7");
-    await expect(f.history.locator("dt")).toHaveCount(6);
-    await expect(f.history.locator("dd")).toHaveCount(6);
     const expected = [
-      ["Slug", original.slug], ["Organização", organizations[0].name],
+      ["Organização", organizations[0].name],
       ["Criado por", original.createdBy.name], ["Criado em", /30.*jun.*2026.*21:30/],
       ["Última alteração por", original.updatedBy!.name], ["Última alteração em", /1.*ago.*2026.*18:45/],
     ] as const;
+    await expect(f.history.locator("dt")).toHaveText(expected.map(([label]) => label));
+    await expect(f.history.locator("dd")).toHaveCount(expected.length);
     for (const [label, value] of expected) {
       const cell = f.history.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
       await expect(cell).toBeVisible();
@@ -535,6 +572,63 @@ test.describe("RF20 • Editar projeto", () => {
     await expect(page).toHaveURL(/\/projects$/);
     expect(f.patches()).toHaveLength(0);
   });
+
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    test(`lápis decorativos e disposição do histórico em ${viewport.width}px`, async ({ page }, testInfo) => {
+      await page.setViewportSize(viewport);
+      const f = await edit(page);
+      await expect(f.title).toBeFocused();
+      await expect(f.description).toHaveCSS("resize", "vertical");
+      await expect(f.pencils).toHaveCount(2);
+      for (const field of [f.title, f.description]) {
+        await expect(field).toBeEditable();
+        const pencil = field.locator("..").locator("svg.mm-project-metadata-edit-icon");
+        await expect(pencil).toBeVisible();
+        await expect(pencil).toHaveAttribute("aria-hidden", "true");
+        await expect(pencil).toHaveAttribute("focusable", "false");
+        await expect(pencil).toHaveCSS("pointer-events", "none");
+        const insidePadding = await pencil.evaluate(svg => {
+          const control = svg.previousElementSibling!;
+          const box = control.getBoundingClientRect();
+          const icon = svg.getBoundingClientRect();
+          return icon.left >= box.right - parseFloat(getComputedStyle(control).paddingRight) &&
+            icon.right <= box.right && icon.top >= box.top && icon.bottom <= box.bottom;
+        });
+        expect(insidePadding).toBe(true);
+      }
+
+      await page.screenshot({ path: testInfo.outputPath(`metadata-${viewport.width}.png`), animations: "disabled" });
+      const body = f.dialog.locator(".mm-project-metadata-panel__body");
+      expect(await body.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      const form = await f.form.boundingBox();
+      const rows = await f.history.locator(":scope > div").evaluateAll(items =>
+        items.map(item => {
+          const { left, right, top, bottom } = item.getBoundingClientRect();
+          return { left, right, top, bottom };
+        }));
+      expect(rows).toHaveLength(5);
+      const [organization, creator, created, editor, updated] = rows;
+      if (viewport.width === 1280) {
+        expect(organization.left).toBeGreaterThan(form!.x + form!.width);
+        expect(organization.bottom).toBeLessThanOrEqual(creator.top);
+        for (const [author, date] of [[creator, created], [editor, updated]]) {
+          expect(author.top).toBe(date.top);
+          expect(author.left).toBe(organization.left);
+          expect(date.right).toBe(organization.right);
+          // Firefox reports the shared grid edge with fractional CSS pixel rounding.
+          expect(author.right).toBeCloseTo(date.left, 2);
+        }
+      } else {
+        expect(organization.top).toBeGreaterThan(form!.y + form!.height);
+        for (let i = 1; i < rows.length; i++) {
+          expect(rows[i].top).toBeGreaterThanOrEqual(rows[i - 1].bottom);
+        }
+        await f.history.scrollIntoViewIfNeeded();
+        await expect(f.history.locator("dd").last()).toBeInViewport();
+        await page.screenshot({ path: testInfo.outputPath("metadata-390-history.png"), animations: "disabled" });
+      }
+    });
+  }
 
   test("normaliza sem criar alteração, anuncia título inválido e conta caracteres até os limites", async ({ page }) => {
     const f = await edit(page);
@@ -577,7 +671,9 @@ test.describe("RF20 • Editar projeto", () => {
       await expect(f.cancel).toBeDisabled();
       await expect(f.view).toBeDisabled();
       await expect(f.title).not.toBeEditable();
-      await f.dialog.locator("form").evaluate(form => (form as HTMLFormElement).requestSubmit());
+      await expect(f.description).not.toBeEditable();
+      await expect(f.pencils.filter({ visible: true })).toHaveCount(0);
+      await f.form.evaluate(form => (form as HTMLFormElement).requestSubmit());
       await page.keyboard.press("Enter");
       await page.keyboard.press("Escape");
       await page.mouse.click(5, 5);
@@ -629,11 +725,19 @@ test.describe("RF20 • Editar projeto", () => {
 
   test("falha de GET permite recarregar e falha de PATCH preserva a edição para nova tentativa", async ({ page }) => {
     const failOnce = new Set(["GET", "PATCH"]);
+    const retry = deferred();
     const f = await edit(page, { beforeMetadata: async method => {
       if (failOnce.delete(method)) return "offline" as const;
+      if (method === "GET") await retry.promise;
     } });
     await expect(f.dialog.getByRole("alert")).toBeVisible();
     await f.dialog.getByRole("button", { name: "Tentar novamente" }).click();
+    try {
+      await expect(f.dialog.getByRole("status")).toHaveText("Carregando informações atualizadas…");
+      await expect(f.close).toBeEnabled();
+      await expect(f.save).toBeDisabled();
+      await expect(f.view).toBeDisabled();
+    } finally { retry.resolve(); }
     await expect(f.title).toBeFocused();
     await f.title.fill("Amostragem costeira");
     await f.description.fill("Norte\nSul");
@@ -705,6 +809,7 @@ test.describe("RF20 • Editar projeto", () => {
     await expect(f.dialog.getByRole("alert")).toContainText(/permissão|acesso/i);
     await expect(f.description).toHaveValue("Texto que não pode ser perdido");
     await expect(f.description).not.toBeEditable();
+    await expect(f.pencils.filter({ visible: true })).toHaveCount(0);
     await expect(f.save).toBeDisabled();
     await expect(f.view).toBeDisabled();
     await confirmDiscard(page, () => f.cancel.click(), true);
@@ -740,9 +845,10 @@ test.describe("RF20 • Editar projeto", () => {
     await expect(f.title).toHaveValue(original.name);
     await expect(f.title).not.toBeEditable();
     await expect(f.description).not.toBeEditable();
+    await expect(f.pencils.filter({ visible: true })).toHaveCount(0);
     await expect(f.view).toBeDisabled();
     await expect(f.save).toBeDisabled();
-    await f.dialog.locator("form").evaluate(form => (form as HTMLFormElement).requestSubmit());
+    await f.form.evaluate(form => (form as HTMLFormElement).requestSubmit());
     await f.close.click();
     await expect(f.trigger).toBeFocused();
     expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET"]);
@@ -1641,10 +1747,10 @@ test('compact card: favorite, keyboard menu and portaled edit never activate nav
   await expect(edit).toBeFocused();
   expect(await edit.evaluate(element => !element.closest('.mm-project-card'))).toBe(true);
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog', { name: 'Editar projeto' })).toBeVisible();
+  await expect(metadataDialog(page)).toBeVisible();
   await page.getByRole('button', { name: 'Fechar edição do projeto' }).click();
   await more.click(); await edit.click();
-  await expect(page.getByRole('dialog', { name: 'Editar projeto' })).toBeVisible();
+  await expect(metadataDialog(page)).toBeVisible();
   expect(requests.filter(request => request.path.endsWith('/map-navigation'))).toHaveLength(0);
   await expect(page).toHaveURL(/\/projects$/);
 });

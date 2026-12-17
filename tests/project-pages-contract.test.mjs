@@ -113,7 +113,9 @@ const sha256 = text => createHash('sha256').update(text).digest('hex');
 // from the original above only by the independently reviewed instant fix.
 const panelPath = 'src/pages/Projects/components/ProjectMetadataPanel.tsx';
 const preModalCommit = 'edd50c749b9cecfb91cee14028e2e2749a29d329';
-const modalSha256 = 'f7153c2152141dc9d9bf62b3b7b15392b41038431cdceafbd296260d6891f7d9';
+const originalModalCommit = '91635aeed8fae8bb8139b577e6d3ac3ca579925a';
+const originalModalSha256 = 'f7153c2152141dc9d9bf62b3b7b15392b41038431cdceafbd296260d6891f7d9';
+const modalSha256 = 'bcc2787a67ed5ad0a306c969797eeb7d67a6043c4c57c85a2af1717738943c41';
 // The later requested Documents cleanup removes only the decorative title icon.
 // Reverse those exact edits before checking the independently pinned original hash.
 function restoreApprovedDocumentTitleDelta(path, source) {
@@ -153,6 +155,8 @@ for (const [path, expected] of Object.entries(preserved)) {
       if (path === panelPath) {
         const previous = execFileSync('git', ['show', `${preModalCommit}:${path}`], { cwd: root, encoding: 'utf8' });
         assert.equal(restoreApprovedThumbnailReliability(path, previous), fromGit, 'the pre-modal time delta remains exact');
+        const originalModal = execFileSync('git', ['show', `${originalModalCommit}:${path}`], { cwd: root, encoding: 'utf8' });
+        assert.equal(sha256(originalModal), originalModalSha256, 'original RF-20 modal is independently verified');
       }
     }
   });

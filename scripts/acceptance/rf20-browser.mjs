@@ -199,23 +199,27 @@ async function openPanel(page, scope, traffic) {
   traffic.opening();
   await card.getByRole('button', { name: /^Mais ações do projeto / }).click();
   await page.getByRole('menuitem', { name: 'Editar informações', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Editar projeto', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'INFORMAÇÕES DO PROJETO', exact: true });
   const title = dialog.getByRole('textbox', { name: /^Título\b/ });
   const description = dialog.getByRole('textbox', { name: /^Descrição/ });
   await description.waitFor();
   const metadata = traffic.metadata;
   const history = dialog.locator('dl.mm-project-metadata-history');
   const field = label => history.locator('div').filter({ has: page.getByText(label, { exact: true }) });
-  // V2 keeps the concurrency token on the history element. Compare it with
-  // the independently checked GET both before admission and after reload.
+  // Check the dialog's internal project identity and the history version
+  // against the verified GET both before admission and after reload.
   check(metadata && await title.inputValue() === metadata.name && await description.inputValue() === metadata.description &&
-    await field('Slug').locator('dd').innerText() === metadata.slug &&
+    await dialog.getAttribute('data-project-slug') === metadata.slug &&
     await history.getAttribute('data-metadata-version') === String(metadata.metadataVersion), 'PANEL');
   return { dialog, title, description, history, field };
 }
 
-async function capture(page, { history, field }, metadata) {
-  await page.evaluate(() => document.fonts.ready.then(() => true));
+async function capture(page, { dialog, history, field }, metadata) {
+  // The panel starts its entrance animation only after the first GET resolves.
+  await dialog.evaluate(async panel => {
+    await document.fonts.ready;
+    await Promise.all(panel.getAnimations().map(animation => animation.finished));
+  });
   await history.scrollIntoViewIfNeeded();
   const created = field('Criado em'), updated = field('Última alteração em');
   const tela = { criadoEm: await created.locator('dd').innerText(), alteradoEm: await updated.locator('dd').innerText() };
@@ -225,11 +229,11 @@ async function capture(page, { history, field }, metadata) {
   // the right. Refuse a changed layout rather than collecting names or slugs.
   const clip = await history.evaluate(dl => {
     const cells = [...dl.children];
-    const labels = ['Slug', 'Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
+    const labels = ['Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
     if (cells.length !== labels.length || cells.some((cell, index) =>
       !cell.matches('div') || cell.children.length !== 2 || !cell.children[0].matches('dt') ||
       cell.children[0].textContent !== labels[index] || !cell.children[1].matches('dd'))) return null;
-    const targets = [cells[3], cells[5]];
+    const targets = [cells[2], cells[4]];
     const [a, b] = targets.map(cell => cell.getBoundingClientRect());
     if (a.left !== b.left || a.right !== b.right || b.top < a.bottom || b.top - a.bottom > 2) return null;
     const x = Math.ceil(a.left), y = Math.ceil(a.top), right = Math.floor(b.right), bottom = Math.floor(b.bottom);

@@ -10,8 +10,8 @@
    Modal: informações do projeto
 ========================================================= */
 
-.mm-project-metadata-panel .mm-project-metadata-panel__eyebrow {
-  color: var(--maono-accent-text);
+.mm-project-metadata-panel .mm-project-metadata-panel__title {
+  color: var(--metadata-focus, var(--maono-accent-text));
 }
 
 .mm-project-metadata-panel .mm-project-metadata-panel__close:hover:not(:disabled) {

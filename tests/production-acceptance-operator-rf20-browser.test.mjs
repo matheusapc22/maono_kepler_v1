@@ -76,27 +76,33 @@ function fixture(change = {}) {
     state = after;
   };
   const text = {
-    Slug: scope.slug, 'Criado em': '14 de dez. de 2026, 17:29',
+    'Criado em': '14 de dez. de 2026, 17:29',
     'Última alteração em': change.display ?? '31 de dez. de 2026, 22:15',
   };
   const locator = label => ({
-    locator: () => locator(label), filter: ({ has }) => locator(has),
+    locator: selector => locator(selector === 'dd' ? label : selector), filter: ({ has }) => locator(has),
     getByRole: (_role, options) => locator(String(options.name)),
     getByLabel: () => locator(''), waitFor: async () => {}, click: async () => click(label),
     inputValue: async () => label.includes('Título') ? before.name : value,
     fill: async next => { if (label.includes('Descrição')) value = next; },
     innerText: async () => text[label],
     getAttribute: async key => {
+      if (key === 'data-project-slug' && label === 'INFORMAÇÕES DO PROJETO') {
+        if (change.noPanelSlug) return null;
+        if (state === after && change.wrongSlugAfterReload) return 'other-project';
+        return change.panelSlug ?? state.slug;
+      }
       if (key !== 'data-metadata-version' || change.noPanelVersion) return null;
       if (state === after && change.stalePanelAfterReload) return String(before.metadataVersion);
       return change.panelVersion ?? String(state.metadataVersion);
     },
     scrollIntoViewIfNeeded: async () => {},
     evaluate: async evaluateHistory => {
+      if (label === 'INFORMAÇÕES DO PROJETO') return; // No fonts or animations in this fixture.
       if (change.history) {
         // Exercise the real shape guard. Any geometry read here would already
         // be too late: no private or mislabeled cell may enter the crop.
-        const labels = ['Slug', 'Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
+        const labels = ['Organização', 'Criado por', 'Criado em', 'Última alteração por', 'Última alteração em'];
         const children = labels.map(textContent => ({
           matches: tag => tag === 'div',
           children: [{ matches: tag => tag === 'dt', textContent }, { matches: tag => tag === 'dd' }],
@@ -190,6 +196,9 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['duplicate list target', { duplicate: true }, 'LIST'],
   ['wrong project', { metadata: { id: 4 } }, 'SNAPSHOT'],
   ['stale version', { metadata: { metadataVersion: 5 } }, 'SNAPSHOT'],
+  ['missing dialog slug', { noPanelSlug: true }, 'PANEL'],
+  ['wrong dialog slug before admission', { panelSlug: 'other-project' }, 'PANEL'],
+  ['wrong dialog slug after reload', { wrongSlugAfterReload: true }, 'PANEL', 1, 1],
   ['missing history version', { noPanelVersion: true }, 'PANEL'],
   ['wrong history version before admission', { panelVersion: '5' }, 'PANEL'],
   ['noncanonical history version', { panelVersion: '06' }, 'PANEL'],
@@ -212,8 +221,8 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['stale list after reload', { stale: true }, 'SNAPSHOT', 1, 1],
   ['display mismatch', { display: '01/01/2027 01:15' }, 'TIME', 1, 1],
   ['unexpected extra history row', { history: cells => cells.push(cells[0]) }, 'CROP', 1, 1],
-  ['timestamp and actor swapped', { history: cells => { [cells[2], cells[3]] = [cells[3], cells[2]]; } }, 'CROP', 1, 1],
-  ['extra content in timestamp cell', { history: cells => cells[5].children.push(cells[0].children[1]) }, 'CROP', 1, 1],
+  ['timestamp and actor swapped', { history: cells => { [cells[1], cells[2]] = [cells[2], cells[1]]; } }, 'CROP', 1, 1],
+  ['extra content in timestamp cell', { history: cells => cells[4].children.push(cells[0].children[1]) }, 'CROP', 1, 1],
   ['unsafe crop', { crop: true }, 'CROP', 1, 1],
   ['PNG dimensions differ from the restricted crop', { wrongSize: true }, 'PNG', 1, 1],
   ['invalid PNG', {}, 'PNG', 1, 1],
