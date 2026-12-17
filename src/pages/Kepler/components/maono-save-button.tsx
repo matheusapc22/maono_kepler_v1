@@ -13,6 +13,7 @@ import { serializeProjectConfig } from "../thumbnail/capture-thumbnail";
 import { mountDesktopPreview } from "../thumbnail/desktop-preview";
 import { getMaonoConfigForSave, subscribePointClusterStore } from "../clustering/point-cluster-store";
 import { enqueueProjectThumbnailJob, prepareProjectThumbnailCapture, type PreparedPreviewCapture } from "../thumbnail/background-thumbnail-job";
+import { BasemapPendingContext } from "../engine-adapter/basemap-trial-context";
 import { isPreviewSessionCurrent } from "../thumbnail/preview-recovery";
 import { ownsPreviewMessage, previewSnapshotWithoutPayload, type PreviewMessageOwner } from "../thumbnail/preview-message-owner";
 import ProjectCreatePanel, { type ProjectCreateInput, type ProjectCreationStage } from "./project-create-panel";
@@ -42,6 +43,7 @@ function getSaveFailureMessage(error: unknown) {
   return "Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.";
 }
 const MaonoSaveButton: React.FC = () => {
+  const switchingBasemap = React.useContext(BasemapPendingContext);
   const { projectSlug } = useParams();
   const navigate = useNavigate();
   const { authenticated, user, activeOrganization } = useSession();
@@ -161,6 +163,7 @@ const MaonoSaveButton: React.FC = () => {
     function handle(event: Event) {
       const request = mapSaveRequestFromEvent(event);
       if (!request) return;
+      if (switchingBasemap) { emitMapSaveResult(request, "error", "Aguarde o carregamento do mapa-base."); return; }
       if (operationInFlightRef.current || pendingSaveRequestRef.current || pendingSnapshotRef.current) { emitMapSaveResult(request, "error", "Já existe um salvamento em andamento."); return; }
       if (!transientIdsRef.current.includes(request.dataId)) { emitMapSaveResult(request, "error", "A prévia temporária não está mais disponível."); return; }
       const result = commandsRef.current.markLayerPersistent(request.dataId, mapSaveSourceAnalysisKind(request.source));
@@ -169,7 +172,7 @@ const MaonoSaveButton: React.FC = () => {
     }
     window.addEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
     return () => window.removeEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
-  }, []);
+  }, [switchingBasemap]);
 
   function finishPendingMapSave(status: MapSaveResultStatus, failureMessage: string | null = null, snapshotMatchesCurrent = false) {
     const request = pendingSaveRequestRef.current; if (!request) return;
@@ -289,7 +292,7 @@ const MaonoSaveButton: React.FC = () => {
   async function handleExistingProjectSave() {
     if (!allowed || !projectSlug) return;
     if (pending) { await runSnapshot(pending); return; }
-    if (operationInFlightRef.current) return;
+    if (switchingBasemap || operationInFlightRef.current) return;
     const route = routeKey;
     let clickedOperationId: string | null = null;
     previewMessageOwnerRef.current = null;
@@ -314,6 +317,7 @@ const MaonoSaveButton: React.FC = () => {
   async function handleCreateProject(input: ProjectCreateInput) {
     if (!allowed || operationInFlightRef.current) return;
     if (pending) { await runSnapshot(pending); return; }
+    if (switchingBasemap) { setCreationError("Aguarde o carregamento do mapa-base."); return; }
     const route = routeKey;
     let clickedOperationId: string | null = null;
     previewMessageOwnerRef.current = null;
@@ -360,8 +364,8 @@ const MaonoSaveButton: React.FC = () => {
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
       {messageType === "error" && !saving && canOpenSupport && <button type="button" data-maono-save-action="support" onClick={openSupport} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir central de chamados</button>}
       {createdSlug && <button type="button" data-maono-save-action="open-created" onClick={() => window.open(`/projects/${encodeURIComponent(createdSlug)}/edit`, "_blank", "noopener,noreferrer")} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir projeto salvo</button>}
-      {!terminalFailure && <button type="button" data-maono-save-action="primary" onClick={() => handlePrimaryAction()} disabled={saving || (!pending && !mapState)} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
-        <span className="inline-flex items-center justify-center gap-2">{saving && <UniversalLoader size="inline" accessibleLabel="Salvando projeto" />}<span data-maono-save-label="true">{saving ? "Salvando…" : saved ? "Salvo" : pending || messageType === "error" ? "Tentar novamente" : projectSlug ? "Salvar mapa" : "Salvar como projeto"}</span></span>
+      {!terminalFailure && <button type="button" data-maono-save-action="primary" onClick={() => handlePrimaryAction()} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
+        <span className="inline-flex items-center justify-center gap-2">{saving && <UniversalLoader size="inline" accessibleLabel="Salvando projeto" />}<span data-maono-save-label="true">{saving ? "Salvando…" : switchingBasemap && !pending ? "Aguarde o mapa-base…" : saved ? "Salvo" : pending || messageType === "error" ? "Tentar novamente" : projectSlug ? "Salvar mapa" : "Salvar como projeto"}</span></span>
       </button>}
     </div>
     <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />

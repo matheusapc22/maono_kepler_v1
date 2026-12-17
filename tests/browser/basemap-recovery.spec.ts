@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { installPanelFixture, openLayers, rail, ready, saveMap, seedConfig } from './fixtures/map-panel-minimal';
+import { installPanelFixture, openLayers, panel, rail, ready, saveMap, seedConfig } from './fixtures/map-panel-minimal';
 
 const group = (page: Page) => page.locator('#maono-basemap-panel [role="radiogroup"]');
 const option = (page: Page, id: string) => group(page).locator(`[data-basemap-id="${id}"]`);
@@ -22,6 +22,35 @@ async function pixel(page: Page) {
 
 test.describe('basemap recovery', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('a pending choice prevents saving the previous background from the layers panel', async ({ page }) => {
+    const seed = seedConfig(1);
+    seed.config.mapStyle.styleType = 'dark-matter';
+    const fixture = await installPanelFixture(page, { seed });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => url.hostname === 'api.mapbox.com' && url.pathname.startsWith('/styles/v1/'), async route => {
+      await held;
+      await route.fulfill({ json: style('#468261') });
+    });
+    await page.goto(fixture.path + '?maonoLayoutDebug=1&maonoEngineDebug=1');
+    await ready(page);
+    await openChooser(page);
+    const button = panel(page).locator('[data-panel-save-proxy="primary"]');
+    try {
+      await option(page, 'satellite').tap();
+      await expect(group(page)).toHaveAttribute('aria-busy', 'true');
+      await openLayers(page);
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveText('Aguarde o mapa-base…');
+      expect(fixture.manifests).toHaveLength(0);
+    } finally { release(); }
+    await expect(button).toBeEnabled();
+    const saved = await saveMap(page, fixture);
+    expect(saved.config.config.config.mapStyle.styleType).toBe('satellite');
+    expect(fixture.saves).toHaveLength(1);
+    expect(fixture.unexpectedWrites).toEqual([]);
+  });
 
   test('failed style keeps the visible and saved map, same option retries after an interruption', async ({ page }, testInfo) => {
     const seed = seedConfig(1);

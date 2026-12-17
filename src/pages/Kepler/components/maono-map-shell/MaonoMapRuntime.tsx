@@ -13,7 +13,7 @@ import { toggleModal, wrapTo } from "@kepler.gl/actions";
 import { useSession } from "../../../../auth/session.ts";
 import PointFromPinWorkflow from "../../change-requests/PointFromPinWorkflow";
 import { useMaonoBasemapController } from "../../engine-adapter/basemap-controller.ts";
-import { BasemapTrialContext } from "../../engine-adapter/basemap-trial-context";
+import { BasemapPendingContext, BasemapTrialContext } from "../../engine-adapter/basemap-trial-context";
 import { useKeplerEngineAdapter } from "../../engine-adapter";
 import "../../engine-adapter/map-flight.css";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
@@ -400,9 +400,11 @@ export default function MaonoMapRuntime({
         </MapPanelHost>
       }
     >
-      <BasemapTrialContext.Provider value={basemapController.trial}>
-        {children}
-      </BasemapTrialContext.Provider>
+      <BasemapPendingContext.Provider value={Boolean(basemapController.pendingId)}>
+        <BasemapTrialContext.Provider value={basemapController.trial}>
+          {children}
+        </BasemapTrialContext.Provider>
+      </BasemapPendingContext.Provider>
       {customMapOverlayEnabled ? (
         <>
           <MapOverlayControls />

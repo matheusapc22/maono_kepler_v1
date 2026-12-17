@@ -8,3 +8,6 @@ export type BasemapTrial = {
 };
 
 export const BasemapTrialContext = createContext<BasemapTrial | null>(null);
+
+// The download and provisional draw must both finish before a new save.
+export const BasemapPendingContext = createContext(false);
