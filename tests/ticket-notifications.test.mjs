@@ -343,7 +343,17 @@ async function epochFixture(t) {
  f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n1_organization_preparation.sql'));
  f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n2_notification_epoch.sql'));
  f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n2_recipient_preferences.sql'));
- // Explicit seed of future activation in the fixture only; no activation entry point.
+ // Synthetic managed activation. Keep the isolated delivery fixture independent
+ // of the management HTTP tests, but include the actual 0042 tables.
+ f.db.sqlite.exec(source('../migrations/0007_create_organization_limit_requests.sql'));
+ f.db.sqlite.exec(source('../migrations/0042_organization_management.sql'));
+ f.db.sqlite.exec(`
+   INSERT INTO organization_management_operations(id,actor_id,idempotency_key,payload_hash,kind,payload_json)
+   VALUES('enroll',1,'fixture','fixture','create','[{"centralCustomer":true,"centralSetup":"activate"}]');
+   INSERT INTO organization_management_operation_items(operation_id,item_index,state,result_json,updated_at)
+   VALUES('enroll',0,'succeeded','{"id":1,"centralPrepared":true,"centralNoticesActivated":true}','2026-02-01T00:00:00.000Z');
+   UPDATE organizations SET management_create_key='enroll:0' WHERE id=1;
+ `);
  f.db.sqlite.prepare('UPDATE organizations SET central_prepared_at=?, central_notice_cutoff_at=? WHERE id=1')
    .run('2026-01-31T00:00:00.000Z',centralCutoff);
  f.db.sqlite.prepare('UPDATE organization_tickets SET created_at=? WHERE id=?')
@@ -574,4 +584,31 @@ test('N2 requires complete authorization guard schema before consuming',async t=
  const before=db.snapshot();
  await assert.rejects(consumeTicketNotifications(env),e=>e.code==='CENTRAL_NOTIFICATION_EPOCH_SCHEMA_REQUIRED');
  assert.deepEqual(db.snapshot(),before);
+});
+
+for(const [label,sql] of [
+ ['prepare-only plan',`UPDATE organization_management_operations SET payload_json='[{"centralCustomer":true,"centralSetup":"prepare"}]'`],
+ ['unknown plan',`UPDATE organization_management_operations SET payload_json='[{"centralCustomer":true}]'`],
+ ['invalid result',`UPDATE organization_management_operation_items SET result_json='{' `],
+ ['wrong target',`UPDATE organization_management_operation_items SET result_json=json_set(result_json,'$.id',2)`],
+ ['partial operation',`UPDATE organization_management_operation_items SET state='partial'`],
+ ['lost creation key',`UPDATE organizations SET management_create_key=NULL WHERE id=1`]
+]){
+ test('N2 requires completed activation at delivery and inbox: '+label,async t=>{
+  const {db,env}=await epochFixture(t);
+  await epochTicket(env,'proof');
+  db.sqlite.exec(sql);
+  assert.equal((await consumeTicketNotifications(env)).claimed,0);
+  assert.equal(db.rows('ticket_notifications').length,0);
+  assert.equal((await inbox(env)).enabled,false);
+ });
+}
+test('N2 activation proof is checked again at the final write',async t=>{
+ const {db,env}=await epochFixture(t);
+ await epochTicket(env,'proof-race');
+ db.beforeNextBatch(s=>s.exec("UPDATE organization_management_operation_items SET result_json=NULL"));
+ const result=await consumeTicketNotifications(env);
+ assert.equal(result.claimed,1);
+ assert.equal(result.delivered,0);
+ assert.equal(db.rows('ticket_notifications').length,0);
 });

@@ -1,5 +1,5 @@
-import { getDb, getTableColumns, tableExists } from './organizations.js';
-import { inspectTicketLegacyBackfill } from './ticket-legacy-backfill.js';
+import { getDb, getTableColumns } from './organizations.js';
+import { inspectTicketLegacyBackfill } from './ticket-legacy-inventory.js';
 
 const controls = new Set([6, 9, 10, 19, 20]);
 export const centralOnboardingEnabled = env =>
@@ -12,7 +12,9 @@ function preparationError(message, code) {
 
 const authorizedCreation = `EXISTS (SELECT 1 FROM organization_management_operations m
   WHERE m.id || ':0' = organizations.management_create_key AND m.kind = 'create'
-  AND (CASE WHEN json_valid(m.payload_json) THEN json_type(m.payload_json, '$[0].centralCustomer') END) = 'true')`;
+  AND (CASE WHEN json_valid(m.payload_json) THEN json_type(m.payload_json, '$[0].centralCustomer') END) = 'true'
+    AND (CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json,'$[0].centralSetup') END)
+      IN ('prepare','activate'))`;
 const organizationReady = `active=1 AND storage_status='READY' AND COALESCE(trim(storage_error),'')=''
   AND NOT EXISTS (SELECT 1 FROM organization_deletions d WHERE d.organization_id=organizations.id)`;
 const noBackfill = `NOT EXISTS (SELECT 1 FROM ticket_command_backfills b WHERE b.organization_id=organizations.id)`;
@@ -36,6 +38,8 @@ export async function prepareCentralCustomer(env, organizationId, creationKey, a
     throw preparationError('A preparação exige fonte legada vazia.','CENTRAL_ONBOARDING_LEGACY_PRESENT');
   }
   if (inventory.marker) throw preparationError('O registro histórico exige revisão.','CENTRAL_ONBOARDING_LEGACY_MARKER_PRESENT');
+  // The server plan and the original actor are checked again at the write.
+  // A mark-only registration must not become prepared after a flag change.
   const originalActor = `EXISTS (SELECT 1 FROM organization_management_operations m JOIN users u ON u.id=m.actor_id
     WHERE m.id || ':0'=organizations.management_create_key AND u.id=? AND u.active=1 AND u.role='super_admin')`;
   const emptyLegacy = inventory.sourceExists
@@ -46,9 +50,9 @@ export async function prepareCentralCustomer(env, organizationId, creationKey, a
     .bind(organizationId,creationKey,actorId).first();
   if (!row) throw preparationError('A organização ou operação original não está pronta.','CENTRAL_ONBOARDING_NOT_READY');
   if (row.central_prepared_at === null) {
-    await db.prepare(`UPDATE organizations SET central_prepared_at=? WHERE id=? AND management_create_key=?
+    await db.prepare(`UPDATE organizations SET central_prepared_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND management_create_key=?
       AND central_prepared_at IS NULL AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation}
-      AND ${originalActor} AND ${emptyLegacy}`).bind(new Date().toISOString(),organizationId,creationKey,actorId).run();
+      AND ${originalActor} AND ${emptyLegacy}`).bind(organizationId,creationKey,actorId).run();
   }
   row = await db.prepare(`SELECT central_prepared_at FROM organizations WHERE id=? AND management_create_key=?
     AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation} AND ${originalActor} AND ${emptyLegacy}

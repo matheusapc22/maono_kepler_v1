@@ -1,59 +1,94 @@
-import { hasCentralRecipientPreferenceSchema } from './central-notice-recipient-preferences.js';
-import { getDb, getTableColumns, tableExists } from './organizations.js';
+import { getDb } from './organizations.js';
+import { centralNoticeGate as gate } from './central-notice-activation.js';
+export {
+  centralNotificationEpochEnabled, centralNotificationDeliveryOpen,
+  activateNewCentralCustomerNotices, hasCentralNotificationEpochSchema,
+} from './central-notice-activation.js';
 
-export const centralNotificationEpochEnabled = env =>
-  env?.MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED === 'true' ||
-  env?.MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED === true;
+// Both the inbox and each D1 write must see the same completed creation.
+// Older writers can set the timestamps even for a prepare-only reservation.
+// A retry after a lost response must not drain the pre-confirmation interval.
+const activatedCustomer = `JOIN organization_management_operations op
+    ON op.id=substr(org.management_create_key,1,instr(org.management_create_key,':')-1)
+    AND org.management_create_key=op.id||':0' AND op.kind='create'
+  JOIN organization_management_operation_items item ON item.operation_id=op.id AND item.item_index=0
+    AND item.state='succeeded'
+    AND CASE WHEN json_valid(op.payload_json) AND json_valid(item.result_json) THEN
+      json_type(op.payload_json,'$[0].centralCustomer')='true'
+      AND json_extract(op.payload_json,'$[0].centralSetup')='activate'
+      AND json_type(item.result_json,'$.id')='integer'
+      AND json_extract(item.result_json,'$.id')=org.id
+      AND json_type(item.result_json,'$.centralPrepared')='true'
+      AND json_type(item.result_json,'$.centralNoticesActivated')='true'
+    ELSE 0 END`;
+const validActivation = `julianday(org.central_notice_cutoff_at)>=julianday(org.central_prepared_at)
+  AND julianday(item.updated_at) IS NOT NULL`;
 
-const gate = "EXISTS (SELECT 1 FROM central_notice_settings WHERE id=1 AND enabled=1)";
+// The immutable opening event is created in the same batch as the ticket.
+// Only a committed enrollment visible in that batch can authorize its origin.
+const live = `org.id NOT IN (6,9,10,19,20) AND org.active=1 AND ${validActivation}
+  AND ${gate} AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger'
+    AND name='central_notice_epoch_on_enqueue' AND tbl_name='ticket_command_outbox')`;
+export const openingWitness = `EXISTS(SELECT 1 FROM organizations org ${activatedCustomer}
+    WHERE org.id=organization_tickets.organization_id AND ${live})`;
 
-export async function centralNotificationDeliveryOpen(env) {
-  return Boolean(await getDb(env).prepare(`SELECT 1 AS yes WHERE ${gate}`).first());
+// The event itself exposes only a version indicator. The enrollment key
+// stays in the private outbox. Never infer proof from a legacy epoch stamp.
+export function confirmedOpening(ticket) {
+  return `EXISTS(SELECT 1 FROM ticket_events e0
+    JOIN ticket_command_outbox q0 ON q0.event_id=e0.id AND q0.command_id=e0.command_id
+      AND q0.ticket_id=e0.ticket_id AND q0.organization_id=e0.organization_id
+    JOIN organizations org0 ON org0.id=e0.organization_id
+    WHERE e0.organization_id=${ticket}.organization_id AND e0.ticket_id=${ticket}.id
+      AND e0.event_type='ticket.created' AND q0.event_type='ticket.created'
+      AND json_type(e0.metadata,'$.centralOpeningV1')='integer'
+      AND json_extract(e0.metadata,'$.centralOpeningV1')=1
+      AND json_extract(q0.payload,'$.centralEnrollment')=org0.management_create_key
+      AND q0.central_notice_epoch IS NOT NULL AND q0.central_notice_global_epoch IS NOT NULL)`;
 }
+
+// A scalar subquery with no match clears BOTH optimistic legacy stamps.
+// This statement is only appended to the original command batch, never on replay.
+export function stampCommand(db,command,organization,opening) {
+  const proof=opening
+    ? `e.event_type='ticket.created' AND json_extract(e.metadata,'$.centralOpeningV1')=1`
+    : `e.event_type<>'ticket.created' AND ${confirmedOpening('t')}`;
+  return db.prepare(`UPDATE ticket_command_outbox AS q
+    SET payload=CASE WHEN q.event_type IN ('ticket.created','ticket.updated') THEN
+      json_set(q.payload,'$.centralRecipients',json((
+        SELECT json_group_object(CAST(m.id AS TEXT),COALESCE(p.resumed_at,''))
+          FROM ticket_notification_candidates c
+          JOIN organization_users m ON m.organization_id=q.organization_id AND m.user_id=c.recipient_id
+          LEFT JOIN central_notice_recipient_preferences p ON p.membership_id=m.id
+          WHERE c.outbox_id=q.id AND COALESCE(p.enabled,1)=1
+      ))) ELSE q.payload END,
+    (central_notice_epoch,central_notice_global_epoch)=(
+      SELECT org.central_notice_epoch,(SELECT generation FROM central_notice_settings WHERE id=1)
+      FROM organizations org ${activatedCustomer}
+      JOIN organization_tickets t ON t.organization_id=org.id AND t.id=q.ticket_id AND t.active=1
+      JOIN ticket_events e ON e.id=q.event_id AND e.command_id=q.command_id
+        AND e.ticket_id=t.id AND e.organization_id=org.id AND e.event_type=q.event_type
+      WHERE org.id=q.organization_id AND ${live} AND ${proof})
+    WHERE q.command_id=? AND q.organization_id=?`).bind(command,organization);
+}
+
 export async function centralNotificationOrganizationCutoff(env, id) {
   if (!Number.isSafeInteger(Number(id)) || Number(id)<1) return null;
-  const row=await getDb(env).prepare(`SELECT central_notice_cutoff_at FROM organizations
-    WHERE id=? AND id NOT IN (6,9,10,19,20)
-    AND julianday(central_notice_cutoff_at)>=julianday(central_prepared_at)`).bind(Number(id)).first();
+  const row=await getDb(env).prepare(`SELECT org.central_notice_cutoff_at
+    FROM organizations org ${activatedCustomer}
+    WHERE org.id=? AND org.id NOT IN (6,9,10,19,20) AND ${validActivation}`).bind(Number(id)).first();
   return row?.central_notice_cutoff_at || null;
-}
-
-export async function activateNewCentralCustomerNotices(env,id,creationKey) {
-  if (!centralNotificationEpochEnabled(env) || env.MAONO_TICKET_NOTIFICATION_AUTO_ACTIVATE_ENABLED!=='true' ||
-    env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON) return false;
-  if (!(await hasCentralNotificationEpochSchema(env))) {
-    throw Object.assign(new Error('Central notification schema required'),{code:'CENTRAL_NOTIFICATION_EPOCH_SCHEMA_REQUIRED',status:503});
-  }
-  if (!(await hasCentralRecipientPreferenceSchema(env))) {
-    throw Object.assign(new Error('Central preference schema required'),{code:'CENTRAL_NOTIFICATION_PREFERENCE_SCHEMA_REQUIRED',status:503});
-  }
-  if (!(await centralNotificationDeliveryOpen(env))) return false;
-  const db=getDb(env);
-  const target=`id=? AND management_create_key=? AND active=1 AND id NOT IN (6,9,10,19,20)
-    AND storage_status='READY' AND julianday(central_prepared_at) IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM organization_deletions d WHERE d.organization_id=organizations.id)
-    AND EXISTS (SELECT 1 FROM organization_management_operations m JOIN users u ON u.id=m.actor_id
-      WHERE m.id||':0'=organizations.management_create_key AND m.kind='create'
-      AND (CASE WHEN json_valid(m.payload_json) THEN json_type(m.payload_json,'$[0].centralCustomer') END)='true'
-      AND u.active=1 AND u.role='super_admin')`;
-  await db.prepare(`UPDATE organizations SET central_notice_cutoff_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-    WHERE ${target} AND central_notice_cutoff_at IS NULL AND ${gate}
-    AND julianday(central_prepared_at)<=julianday('now')`).bind(id,creationKey).run();
-  return Boolean(await db.prepare(`SELECT 1 AS yes FROM organizations WHERE ${target} AND ${gate}
-     AND julianday(central_notice_cutoff_at)>=julianday(central_prepared_at)`).bind(id,creationKey).first());
 }
 
 // Alias is passed only from the fixed SQL call sites below, never from a request.
 export function centralNotificationEpochPredicate(alias) {
-  return `EXISTS (SELECT 1 FROM organizations org JOIN organization_tickets ticket
+  return `EXISTS (SELECT 1 FROM organizations org ${activatedCustomer} JOIN organization_tickets ticket
     ON ticket.organization_id=org.id AND ticket.id=${alias}.ticket_id
     WHERE org.id=${alias}.organization_id AND org.id NOT IN (6,9,10,19,20)
     AND ${gate} AND ${alias}.central_notice_global_epoch=(SELECT generation FROM central_notice_settings WHERE id=1)
     AND org.active=1 AND ticket.active=1
     AND ${alias}.central_notice_epoch=org.central_notice_epoch
-    AND julianday(org.central_notice_cutoff_at)>=julianday(org.central_prepared_at)
-    AND julianday(ticket.created_at)>julianday(org.central_notice_cutoff_at)
-    AND julianday(${alias}.created_at)>julianday(org.central_notice_cutoff_at))`;
+    AND ${validActivation} AND ${confirmedOpening('ticket')})`;
 }
 
 // One lock-free snapshot for the eligibility decision. A permission can also
@@ -77,27 +112,4 @@ export function centralNoticeAuthorizationGuard(db, snapshot, lease, leaseArgs) 
     SELECT (SELECT authorization_revision=? FROM central_notice_settings WHERE id=1)
       AND (? IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now') < ?)
     WHERE ${lease}`).bind(snapshot.revision,snapshot.expiresAt,snapshot.expiresAt,...leaseArgs);
-}
-
-const authorizationSources = ['users','organization_users','role_permissions','user_permissions','user_permission_denials','organization_tickets','ticket_acl_entries','ticket_access_groups','ticket_access_group_members','ticket_access_policies','ticket_access_policy_entries','ticket_ticket_access_policies'];
-const authorizationTriggers = new Map(authorizationSources.flatMap(table =>
-  ['insert','delete','update'].map(verb=>[`central_notice_auth_${table}_${verb}`,table])));
-authorizationTriggers.set('central_notice_auth_guard_cleanup','central_notice_authorization_guard');
-
-export async function hasCentralNotificationEpochSchema(env) {
-  const org = await getTableColumns(env,'organizations');
-  const outbox = await getTableColumns(env,'ticket_command_outbox');
-  const settings = await getTableColumns(env,'central_notice_settings');
-  if (!(await tableExists(env,'central_notice_settings')) || !['central_prepared_at','central_notice_cutoff_at','central_notice_epoch'].every(name => org.has(name)) ||
-    !['central_notice_epoch','central_notice_global_epoch'].every(name=>outbox.has(name)) || !settings.has('generation') || !settings.has('authorization_revision') ||
-    !(await tableExists(env,'central_notice_authorization_guard'))) return false;
-  const triggers = await getDb(env).prepare(`SELECT name FROM sqlite_master WHERE type='trigger'
-    AND ((name='central_notice_epoch_on_activity_change' AND tbl_name='organizations') OR
-    (name='central_notice_epoch_on_enqueue' AND tbl_name='ticket_command_outbox') OR
-    (name='central_notice_epoch_on_gate_change' AND tbl_name='central_notice_settings'))`).all();
-  if (triggers.results?.length !== 3) return false;
-  const authorization=await getDb(env).prepare(`SELECT name,tbl_name FROM sqlite_master
-    WHERE type='trigger' AND name GLOB 'central_notice_auth_*'`).all();
-  const observed=new Map((authorization.results||[]).map(({name,tbl_name})=>[name,tbl_name]));
-  return [...authorizationTriggers].every(([name,table])=>observed.get(name)===table);
 }

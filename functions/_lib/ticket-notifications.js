@@ -1,5 +1,5 @@
 import { centralNoticePreference, centralRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
-import { centralNotificationEpochEnabled, centralNotificationEpochPredicate, hasCentralNotificationEpochSchema, centralNotificationDeliveryOpen, centralNotificationOrganizationCutoff, readCentralNoticeAuthorization, centralNoticeAuthorizationGuard } from './central-notification-epoch.js';
+import { confirmedOpening, centralNotificationEpochEnabled, centralNotificationEpochPredicate, hasCentralNotificationEpochSchema, centralNotificationDeliveryOpen, centralNotificationOrganizationCutoff, readCentralNoticeAuthorization, centralNoticeAuthorizationGuard } from './central-notification-epoch.js';
 import {feedbackDeliveryAllowed,feedbackFence} from './ticket-feedback.js';
 import { getDb, getTableColumns, tableExists } from './organizations.js';
 import { can } from './permissions.js';
@@ -192,12 +192,12 @@ async function inboxFilter(env, organizationId, user, cutoff) {
   const note = (await can(env,actor,'ticket.note.view',scope(organizationId))).allowed;
   const access = await buildTicketAccessPredicate(env,organizationId,actor);
   const epochHistory=centralNotificationEpochEnabled(env)
-    ? ` AND julianday(t.created_at)>julianday(?) AND EXISTS(SELECT 1 FROM ticket_command_outbox origin
+    ? ` AND ${confirmedOpening('t')} AND EXISTS(SELECT 1 FROM ticket_command_outbox origin
       WHERE origin.id=n.outbox_id AND origin.organization_id=n.organization_id AND origin.ticket_id=t.id
-      AND origin.central_notice_epoch IS NOT NULL AND julianday(origin.created_at)>julianday(?))`: '';
+      AND origin.event_id=n.event_id AND origin.central_notice_epoch IS NOT NULL AND origin.central_notice_global_epoch IS NOT NULL)`: '';
   return { sql: `n.organization_id=? AND n.recipient_id=? AND t.active=1
     AND (n.audience='ticket' OR ?=1) AND (${access.sql})${epochHistory}`,
-    values: [organizationId,user.id,note?1:0,...access.values,...(epochHistory?[cutoff,cutoff]:[])] };
+    values: [organizationId,user.id,note?1:0,...access.values] };
 }
 const inboxJoin = `FROM ticket_notifications n JOIN organization_tickets t ON t.id=n.ticket_id AND t.organization_id=n.organization_id`;
 async function recipientStateReady(env) {
@@ -291,17 +291,19 @@ export async function requireNotificationOperator(env, organizationId, user) {
 }
 export async function notificationOperations(env, organizationId, user) {
   const cutoff=await requireNotificationOperator(env,organizationId,user);
-  const db=getDb(env), start=cutoff||notificationStart(env);
+  const epochs=centralNotificationEpochEnabled(env);
+  const eligible=alias=>epochs?centralNotificationEpochPredicate(alias):'1=1';
+  const db=getDb(env), start=epochs?'':cutoff||notificationStart(env);
   const metrics=(await db.prepare(`SELECT o.status,COUNT(*) AS total,MIN(o.created_at) AS oldest,
     SUM(o.notification_attempts) AS attempts FROM ticket_command_outbox o
-    WHERE o.organization_id=? AND o.created_at>=? AND EXISTS
+    WHERE o.organization_id=? AND o.created_at>=? AND ${eligible('o')} AND EXISTS
       (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=o.id)
     GROUP BY o.status`).bind(organizationId,start).all()).results || [];
   const failures=(await db.prepare(`SELECT id,notification_attempts AS attempts,notification_error AS error,created_at
-    FROM ticket_command_outbox WHERE organization_id=? AND created_at>=? AND status='failed'
+    FROM ticket_command_outbox WHERE organization_id=? AND created_at>=? AND ${eligible('ticket_command_outbox')} AND status='failed'
     ORDER BY created_at,id LIMIT 50`).bind(organizationId,start).all()).results || [];
   const deliveries=(await db.prepare(`SELECT c.state,COUNT(*) AS total FROM ticket_notification_candidates c
-    JOIN ticket_command_outbox o ON o.id=c.outbox_id WHERE o.organization_id=? AND o.created_at>=?
+    JOIN ticket_command_outbox o ON o.id=c.outbox_id WHERE o.organization_id=? AND o.created_at>=? AND ${eligible('o')}
     GROUP BY c.state`).bind(organizationId,start).all()).results || [];
   return {metrics,failures,deliveries};
 }
@@ -309,7 +311,7 @@ export async function retryTicketNotification(env, organizationId, user, outboxI
   const cutoff=await requireNotificationOperator(env,organizationId,user);
   if (typeof outboxId!=='string'||!outboxId||outboxId.length>150) throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
   const epochGuard=centralNotificationEpochEnabled(env)?centralNotificationEpochPredicate('ticket_command_outbox'):'1=1';
-  const db=getDb(env), start=cutoff||notificationStart(env), token=crypto.randomUUID(), stamp=new Date().toISOString();
+  const db=getDb(env), start=centralNotificationEpochEnabled(env)?'':cutoff||notificationStart(env), token=crypto.randomUUID(), stamp=new Date().toISOString();
   const result=await db.batch([
     db.prepare(`UPDATE ticket_command_outbox SET status='pending',notification_attempts=0,notification_next_at=NULL,
       notification_token=?,notification_lease_until=NULL,notification_error=NULL

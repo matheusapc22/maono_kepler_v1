@@ -484,3 +484,159 @@ test('N2b new-customer management setup delivers and shows one in-app notice wit
   assert.equal((await consumeTicketNotifications(f.env)).delivered,0);
   assert.equal(await listTicketNotifications(f.env,offRow.result.id,recipient).then(result=>result.enabled),false);
 });
+
+function configureCustomerNotices(f, open = true) {
+  enableCentralPreparation(f);
+  for (const file of ['central_n2_notification_epoch','central_n2_recipient_preferences']) {
+    f.db.exec(readFileSync(new URL('../scripts/migrations/candidates/' + file + '.sql',import.meta.url),'utf8'));
+  }
+  Object.assign(f.env,{MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED:'true', MAONO_TICKET_NOTIFICATION_AUTO_ACTIVATE_ENABLED:'true'});
+  if (open) f.db.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+}
+
+test('N1 reservation rejects client-supplied setup and never upgrades a mark-only request on replay',async t=>{
+  const f=fixture(t);
+  const key=crypto.randomUUID();
+  const item={name:'Customer intent only',ownerEmail:'other@offline.invalid',centralCustomer:true};
+  const create=payload=>f.call('/operations',{kind:'create',items:[payload]},key);
+  assert.equal((await create({...item,centralSetup:'activate'})).status,400);
+  const op=await create(item);
+  configureCustomerNotices(f);
+  assert.equal((await create(item)).id,op.id);
+  const done=(await f.step(op)).items[0];
+  assert.equal(done.state,'succeeded');
+  const row=f.db.prepare('SELECT central_prepared_at,central_notice_cutoff_at FROM organizations WHERE id=?').get(done.result.id);
+  assert.deepEqual(Object.values(row),[null,null]);
+});
+
+test('N2 reservation made while delivery is paused never starts notices on later execution',async t=>{
+  const f=fixture(t);
+  configureCustomerNotices(f,false);
+  const op=await startCentralCustomer(f,'Paused at request');
+  f.db.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+  const done=(await f.step(op)).items[0];
+  assert.equal(done.state,'succeeded');
+  assert.equal(done.result.centralPrepared,true);
+  assert.equal(f.db.prepare('SELECT central_notice_cutoff_at FROM organizations WHERE id=?').get(done.result.id).central_notice_cutoff_at,null);
+});
+
+for (const pause of ['onboarding','activation','global']) {
+  test('N2 interrupted setup cannot report success with a missing cutoff on retry: '+pause,async t=>{
+    let once=true;
+    const f=fixture(t,{beforeSql({sql}){
+      if (once && sql.includes('UPDATE organizations SET central_notice_cutoff_at=')) {
+        once=false;
+        throw new Error('synthetic interruption');
+      }
+    }});
+    configureCustomerNotices(f);
+    const op=await startCentralCustomer(f,'Interrupted '+pause);
+    const first=(await f.step(op)).items[0];
+    assert.equal(first.state,'partial');
+    assert.equal(once,false);
+    const read=()=>f.db.prepare('SELECT central_notice_cutoff_at,central_prepared_at FROM organizations WHERE id=?').get(first.result.id);
+    const original=read().central_prepared_at;
+    const flag=pause==='onboarding'?'MAONO_TICKET_ONBOARDING_ENABLED':'MAONO_TICKET_NOTIFICATION_AUTO_ACTIVATE_ENABLED';
+    if (pause==='global') f.db.exec('UPDATE central_notice_settings SET enabled=0 WHERE id=1');
+    else f.env[flag]='false';
+    const held=(await f.step(op)).items[0];
+    assert.equal(held.state,'partial');
+    assert.equal(held.retryable,true);
+    assert.equal(read().central_notice_cutoff_at,null);
+    if (pause==='global') f.db.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+    else f.env[flag]='true';
+    const completed=(await f.step(op)).items[0];
+    assert.equal(completed.state,'succeeded');
+    assert.equal(completed.result.id,first.result.id);
+    assert.equal(completed.result.centralNoticesActivated,true);
+    assert.equal(read().central_prepared_at,original);
+    assert.ok(read().central_notice_cutoff_at);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM ticket_notifications').get().n,0);
+  });
+}
+
+test('N2 lost cutoff confirmation preserves the first cutoff and a single creation',async t=>{
+  let once=true;
+  const f=fixture(t,{afterSql({sql,value}){
+    if (once && sql.includes('UPDATE organizations SET central_notice_cutoff_at=') && value?.meta?.changes===1) {
+      once=false;
+      throw new Error('synthetic response lost after commit');
+    }
+  }});
+  configureCustomerNotices(f);
+  const op=await startCentralCustomer(f,'Lost response');
+  const first=(await f.step(op)).items[0];
+  assert.equal(first.state,'partial');
+  const read=()=>f.db.prepare('SELECT central_notice_cutoff_at FROM organizations WHERE id=?').get(first.result.id).central_notice_cutoff_at;
+  const cutoff=read();
+  assert.ok(cutoff);
+  assert.doesNotMatch(first.error,/Nenhum aviso foi ativado/);
+  const done=(await f.step(op)).items[0];
+  assert.equal(done.state,'succeeded');
+  assert.equal(done.result.id,first.result.id);
+  assert.equal(read(),cutoff);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM organizations WHERE name='Lost response'").get().n,1);
+});
+
+test('N2 an unknown global setting cannot authorize a new cutoff or allocate a second identity',async t=>{
+  const f=fixture(t);
+  configureCustomerNotices(f);
+  const key=crypto.randomUUID();
+  const create=()=>f.call('/operations',{kind:'create',items:[{name:'Unavailable setting',ownerEmail:'other@offline.invalid',centralCustomer:true}]},key);
+  f.db.exec('DELETE FROM central_notice_settings');
+  assert.equal((await create()).status,503);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM organization_management_operations').get().n,0);
+  f.db.exec('INSERT INTO central_notice_settings(id,enabled) VALUES(1,1)');
+  const op=await create();
+  assert.equal(op.status,200);
+  f.db.exec('DELETE FROM central_notice_settings');
+  assert.equal((await create()).id,op.id);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM organization_creation_identities').get().n,1);
+});
+
+test('N2 an interrupted activation remains pending if the gate closes during the cutoff write',async t=>{
+  let close=true;
+  const f=fixture(t,{beforeSql({sql,db}){
+    if (close && sql.includes('UPDATE organizations SET central_notice_cutoff_at=')) {
+      close=false;
+      db.exec('UPDATE central_notice_settings SET enabled=0 WHERE id=1');
+    }
+  }});
+  configureCustomerNotices(f);
+  const op=await startCentralCustomer(f,'Closing during activation');
+  const partial=(await f.step(op)).items[0];
+  assert.equal(partial.state,'partial');
+  assert.equal(partial.code,'CENTRAL_NOTIFICATION_ACTIVATION_PENDING');
+  assert.equal(f.db.prepare('SELECT central_notice_cutoff_at FROM organizations WHERE id=?').get(partial.result.id).central_notice_cutoff_at,null);
+  f.db.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+  const resumed=(await f.step(op)).items[0];
+  assert.equal(resumed.state,'succeeded');
+  assert.equal(resumed.result.centralNoticesActivated,true);
+  assert.equal(resumed.result.id,partial.result.id);
+});
+
+test('N1 reservation without preparation cannot gain capability from an inconsistent timestamp',async t=>{
+  const f=fixture(t);
+  const op=await startCentralCustomer(f,'No preparation requested');
+  const done=(await f.step(op)).items[0];
+  assert.equal(done.state,'succeeded');
+  enableCentralPreparation(f);
+  f.db.prepare("UPDATE organizations SET central_prepared_at=CURRENT_TIMESTAMP WHERE id=?").run(done.result.id);
+  assert.equal(await getTicketCommandCapability(f.env,done.result.id),false);
+});
+
+test('N1 unknown plan is rejected before organization creation or storage writes',async t=>{
+  const f=fixture(t);
+  configureCustomerNotices(f);
+  const op=await startCentralCustomer(f,'Legacy reservation');
+  f.db.prepare("UPDATE organization_management_operations SET payload_json=json_remove(payload_json,'$[0].centralSetup') WHERE id=?").run(op.id);
+  const calls=f.calls.length;
+  const item=(await f.step(op)).items[0];
+  assert.equal(item.state,'failed');
+  assert.equal(item.code,'CENTRAL_ONBOARDING_PLAN_REQUIRED');
+  assert.equal(item.retryable,false);
+  assert.equal((await f.step(op)).items[0].attempts,1);
+  assert.equal(f.calls.length,calls);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM organizations WHERE management_create_key=?').get(op.id+':0').n,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM organization_creation_identities WHERE operation_id=?').get(op.id).n,1);
+});
