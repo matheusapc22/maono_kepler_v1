@@ -208,12 +208,14 @@ export default function OrganizationPermissionManager({
   const accessOptions = useMemo(
     () =>
       (governance?.allowedPermissions ?? [])
+        .filter((code) => code !== "roadmap.strategy.edit" ||
+          (governance?.mode === "super_admin" && target?.role === "admin"))
         .filter(
           (code) =>
             grantPermissions.has(code) || selectedPermissions.includes(code),
         )
         .map((code) => accessFromCode(code)),
-    [governance, grantPermissions, selectedPermissions],
+    [governance, grantPermissions, selectedPermissions, target],
   );
   const groups = useMemo(
     () => Array.from(new Set(accessOptions.map((item) => item.group))),

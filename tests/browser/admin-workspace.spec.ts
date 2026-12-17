@@ -8,6 +8,8 @@ const sections = [
   ['Projetos e Mapas', 'projects', 'Projetos e Mapas'],
   ['Solicitações', 'requests', 'Solicitações'],
   ['Auditoria', 'audit', 'Auditoria'],
+  ['Roadmaps consolidados', 'roadmapPanel', 'Roadmaps consolidados'],
+  ['Acessos ao painel', 'roadmapAccess', 'Acessos ao painel de Roadmaps'],
   ['Sistema', 'system', 'Sistema'],
 ] as const;
 
@@ -48,14 +50,14 @@ test('Admin overview uses real session, active counts and complete file sums wit
   expect(await page.locator('.admin-workspace-logo-image').evaluate(element => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 });
 
-test('seven Admin sections and three shortcuts preserve destinations, breadcrumb and existing reads', async ({ page }) => {
+test('nine Admin sections and three shortcuts preserve destinations, breadcrumb and existing reads', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const fixture = await setupAdmin(page, { visualCounts: true });
   await ready(page);
   const initialReads = administrativeReads(fixture.requests);
   expect(initialReads).toHaveLength(4);
   const navigation = page.getByRole('navigation', { name: 'Navegação administrativa' });
-  await expect(navigation.getByRole('button')).toHaveCount(7);
+  await expect(navigation.getByRole('button')).toHaveCount(sections.length);
   for (const [label, section, title] of sections) {
     const item = navigation.getByRole('button', { name: label, exact: true });
     await item.click();
@@ -132,7 +134,7 @@ test('Admin desktop rail collapses with accessible labels, keeps navigation and 
   await expect(page.getByRole('heading', { level: 1, name: 'Sistema', exact: true })).toBeVisible();
   await expand.click();
   await expect(page.locator('.admin-rail')).toHaveCSS('width', `${desktopRailWidth}px`);
-  await expect(page.locator('.admin-nav button')).toHaveCount(7);
+  await expect(page.locator('.admin-nav button')).toHaveCount(sections.length);
 });
 
 test('mobile navigation expands in document flow and all Admin sections keep their own overflow', async ({ page }) => {

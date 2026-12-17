@@ -21,7 +21,10 @@ import AdminOrganizationsSection from "./Admin/organizations/AdminOrganizationsS
 import AdminProjects from "./Admin/components/AdminProjects";
 import type { AdminProject } from "./Admin/components/admin-projects-model";
 
-type AdminSection = "overview" | "organizations" | "users" | "projects" | "requests" | "audit" | "system";
+import { GlobalPanel } from "./RoadmapPanel/RoadmapPanel";
+import PanelAccess from "./RoadmapPanel/PanelAccess";
+
+type AdminSection = "roadmapPanel" | "roadmapAccess" | "overview" | "organizations" | "users" | "projects" | "requests" | "audit" | "system";
 
 type AdminOrganization = {
   id: number;
@@ -83,6 +86,8 @@ function roleLabel(role?: string) {
 function sectionTitle(section: AdminSection) {
   return {
     overview: "Painel Admin",
+    roadmapPanel: "Roadmaps consolidados",
+    roadmapAccess: "Acessos ao painel de Roadmaps",
     organizations: "Gestão de Organizações",
     users: "Usuários e Permissões",
     projects: "Projetos e Mapas",
@@ -271,6 +276,8 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
     { section: "projects", label: "Projetos e Mapas", icon: "map" },
     { section: "requests", label: "Solicitações", icon: "request" },
     { section: "audit", label: "Auditoria", icon: "audit" },
+    { section: "roadmapPanel", label: "Roadmaps consolidados", icon: "dashboard" },
+    { section: "roadmapAccess", label: "Acessos ao painel", icon: "users" },
     { section: "system", label: "Sistema", icon: "settings" },
   ];
 
@@ -353,6 +360,8 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
   }
 
   function renderActiveSection() {
+    if (section === "roadmapPanel") return <GlobalPanel actor={String(user?.id)} />;
+    if (section === "roadmapAccess") return <PanelAccess />;
     if (organizationsWorkspace) return <AdminOrganizationsSection />;
     if (section === "organizations") return renderOrganizations();
     if (section === "users") return renderUsers();
