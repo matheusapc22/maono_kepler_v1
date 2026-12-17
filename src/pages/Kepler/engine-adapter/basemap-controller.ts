@@ -252,7 +252,7 @@ export function useMaonoBasemapController(): MaonoBasemapController {
         load: signal => loadBasemapStyle(entry, entry.url && getStyleDownloadUrl(
           entry.url, entry.accessToken || mapStyle.mapboxApiAccessToken, mapStyle.mapboxApiUrl,
         ), signal),
-        stage: (loaded, onError) => {
+        prepareFrame: (loaded, onError) => {
           // Run Kepler's own pure updaters on a private copy. Loading a
           // candidate must not change styleType or dirty a saved project.
           const hydrated = loaded === entry ? mapStyle :

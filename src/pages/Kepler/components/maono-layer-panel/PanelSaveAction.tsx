@@ -96,7 +96,7 @@ function invokeAction(id: SaveActionId) {
   }
 }
 
-function previewProgress(state: string) {
+function previewStatusText(state: string) {
   switch (state) {
     case "CAPTURING": return "Preparando prévia…";
     case "LOCAL_READY":
@@ -174,7 +174,7 @@ export default function PanelSaveAction() {
   if (!allowed) return null;
   const primaryLabel = state.primary?.label;
   const preview = state.saveState === "saved" && !state.message && !state.secondary.length
-    ? previewProgress(state.previewState)
+    ? previewStatusText(state.previewState)
     : "";
 
   return (
@@ -211,7 +211,7 @@ export default function PanelSaveAction() {
         </div>
       ) : null}
 
-      {preview && <p className="maono-layer-panel__preview-progress" role="status">{preview}</p>}
+      {preview && <p className="maono-layer-panel__preview-status" role="status">{preview}</p>}
       {state.primary && <button
         type="button"
         data-panel-save-proxy="primary"

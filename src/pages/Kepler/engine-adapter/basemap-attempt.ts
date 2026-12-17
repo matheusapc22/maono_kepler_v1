@@ -36,10 +36,10 @@ export async function loadBasemapStyle(
 
 type BasemapAttempt = {
   load: (signal: AbortSignal) => Promise<BaseMapStyle>;
-  stage: (entry: BaseMapStyle, fail: () => void) => () => boolean;
+  prepareFrame: (entry: BaseMapStyle, fail: () => void) => () => boolean;
   commit: (entry: BaseMapStyle) => void;
   failed: (failure: {
-    stage: "download" | "render";
+    phase: "download" | "render";
     code: "BASEMAP_TIMEOUT" | "BASEMAP_FAILED";
     httpStatus?: number;
   }) => void;
@@ -48,7 +48,7 @@ type BasemapAttempt = {
 /** One deadline covers both the style document and its first rendered frame.
  * Cancellation also fences late JSON, renderer callbacks and superseded taps. */
 export function startBasemapAttempt(
-  { load, stage, commit, failed }: BasemapAttempt,
+  { load, prepareFrame, commit, failed }: BasemapAttempt,
   timeoutMs = 20_000,
 ) {
   const controller = new AbortController();
@@ -69,7 +69,7 @@ export function startBasemapAttempt(
     cancel();
     // Never forward request URLs, raw provider errors or tile coordinates.
     failed({
-      stage: rendering ? "render" : "download",
+      phase: rendering ? "render" : "download",
       code: timeout ? "BASEMAP_TIMEOUT" : "BASEMAP_FAILED",
       httpStatus: error instanceof BasemapHttpError ? error.status : undefined,
     });
@@ -79,7 +79,7 @@ export function startBasemapAttempt(
     const entry = await load(signal);
     if (signal.aborted) return;
     rendering = true;
-    const rendered = stage(entry, () => fail());
+    const rendered = prepareFrame(entry, () => fail());
     function check() {
       if (signal.aborted) return;
       try {

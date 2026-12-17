@@ -151,14 +151,14 @@ test('one save renders the same independent desktop preview from a phone and a d
         await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'saved');
         await expect(button).toBeEnabled();
         await expect.poll(() => fixture.previews.attempts, { timeout: 30_000 }).toBe(1);
-        await expect(panel(page).locator('.maono-layer-panel__preview-progress')).toHaveText('Enviando prévia…');
+        await expect(panel(page).locator('.maono-layer-panel__preview-status')).toHaveText('Enviando prévia…');
         expect(fixture.previews.uploads).toHaveLength(0);
         await expectStableCanvas(page, before);
       } finally { release(); }
 
       await expect.poll(() => fixture.previews.uploads.length, { timeout: 15_000 }).toBe(1);
       await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-preview-state', 'READY');
-      await expect(panel(page).locator('.maono-layer-panel__preview-progress')).toHaveCount(0);
+      await expect(panel(page).locator('.maono-layer-panel__preview-status')).toHaveCount(0);
       await expect(host).toHaveCount(0);
       const render = await probe.evaluate(finish => finish());
       await probe.dispose();
@@ -251,7 +251,7 @@ for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a fra
     await panel(page).locator('[data-panel-save-proxy="primary"]').click();
     await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'saved');
     await expect.poll(() => fonts.evaluate(gate => gate.waiting())).toBe(true);
-    const progress = panel(page).locator('.maono-layer-panel__preview-progress');
+    const progress = panel(page).locator('.maono-layer-panel__preview-status');
     await expect(progress).toHaveText('Preparando prévia…');
     if (edit) {
       // Kepler can mutate an existing layer instance in place. A pending
@@ -341,7 +341,7 @@ test('losing the preview WebGL context preserves the save and a subsequent save 
   await expect.poll(() => failure.jsonValue()).toEqual({ injected: true, lost: true, editorLosses: 0 });
   await expect(footer).toHaveAttribute('data-save-state', 'saved');
   await expect(footer).toHaveAttribute('data-preview-state', 'WAITING_CAPTURE', { timeout: 16_000 });
-  await expect(footer.locator('.maono-layer-panel__preview-progress')).toHaveText('Prévia indisponível.');
+  await expect(footer.locator('.maono-layer-panel__preview-status')).toHaveText('Prévia indisponível.');
   await expect(host).toHaveCount(0);
   await expect(save).toBeEnabled();
   await expect(page.locator('[data-maono-save-notice="error"]')).toHaveCount(0);
@@ -358,7 +358,7 @@ test('losing the preview WebGL context preserves the save and a subsequent save 
   await expect.poll(() => fixture.previews.uploads.length, { timeout: 25_000 }).toBe(1);
   await expect(footer).toHaveAttribute('data-save-state', 'saved');
   await expect(footer).toHaveAttribute('data-preview-state', 'READY');
-  await expect(footer.locator('.maono-layer-panel__preview-progress')).toHaveCount(0);
+  await expect(footer.locator('.maono-layer-panel__preview-status')).toHaveCount(0);
   await expect(host).toHaveCount(0);
   expect(fixture.saves.map(s => s.expectedConfigRevision)).toEqual([1, 2]);
   expect(fixture.revision).toBe(3);

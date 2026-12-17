@@ -65,12 +65,12 @@ test('failure telemetry contains only the HTTP status and a fixed category', asy
   const detail = await new Promise(resolve => {
     startBasemapAttempt({
       load: signal => loadBasemapStyle(entry, 'https://example.test/?secret=redacted', signal),
-      stage: assert.fail,
+      prepareFrame: assert.fail,
       commit: assert.fail,
       failed: resolve,
     });
   });
-  assert.deepEqual(detail, { stage: 'download', code: 'BASEMAP_FAILED', httpStatus: 503 });
+  assert.deepEqual(detail, { phase: 'download', code: 'BASEMAP_FAILED', httpStatus: 503 });
 });
 
 test('commits once after the renderer confirms a frame, ignores late errors', async t => {
@@ -79,7 +79,7 @@ test('commits once after the renderer confirms a frame, ignores late errors', as
   const events = [];
   const cancel = startBasemapAttempt({
     load: async () => entry,
-    stage: (candidate, fail) => {
+    prepareFrame: (candidate, fail) => {
       assert.equal(candidate, entry);
       reject = fail;
       return () => drawn;
@@ -104,7 +104,7 @@ test('changing the choice or leaving the editor fences deferred responses and st
   let release;
   const tracked = {
     load: () => new Promise(resolve => { release = resolve; }),
-    stage: candidate => { events.push(candidate.id); return () => true; },
+    prepareFrame: candidate => { events.push(candidate.id); return () => true; },
     commit: candidate => events.push('commit-' + candidate.id),
     failed: () => events.push('failed'),
   };
@@ -124,7 +124,7 @@ test('an SDK error before the first draw cancels the trial even if frames arrive
   let reject;
   const cancel = startBasemapAttempt({
     load: async () => entry,
-    stage: (_, fail) => { reject = fail; return () => true; },
+    prepareFrame: (_, fail) => { reject = fail; return () => true; },
     commit: () => events.push('committed'),
     failed: () => events.push('failed'),
   });
@@ -147,9 +147,9 @@ test('the same deadline releases a stalled download or an incomplete render', as
           observed = signal;
           return stalled === 'download' ? new Promise(() => {}) : Promise.resolve(entry);
         },
-        stage: () => () => true,
+        prepareFrame: () => () => true,
         commit: () => events.push('committed'),
-        failed: failure => { events.push(failure.code, failure.stage); resolve(); },
+        failed: failure => { events.push(failure.code, failure.phase); resolve(); },
       }, 15);
     });
     next();
