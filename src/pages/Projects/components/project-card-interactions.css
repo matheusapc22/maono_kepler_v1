@@ -55,6 +55,41 @@
   }
 }
 
+/* Fast scrolling can corrupt the temporary grid. Keep the solid surface
+   with the card in every list, including touchscreens with a mouse. */
+@media (pointer: coarse), (any-pointer: coarse) {
+  .mm-project-card__preview .mm-project-map-placeholder.is-generation {
+    background: var(--mm-surface-3);
+  }
+
+  .mm-project-card__preview .mm-project-map-placeholder.is-generation > svg {
+    display: none;
+  }
+
+  /* Keep the grid hidden even in browsers that cannot match :has(). */
+  @supports selector(:has(*)) {
+    .mm-project-card__media-region:has(> .mm-loading-status.is-prolonged)
+      .mm-project-map-placeholder.is-generation {
+      display: none;
+    }
+  }
+
+  .mm-project-card .mm-project-card__preview[data-preview-presentation="generation-svg"]::after {
+    content: none;
+  }
+
+  /* Leave room for the actions above long project names. The live region
+     keeps the complete announcement, including unbroken names. */
+  .mm-project-card.is-media-pending > .mm-project-card__media-region
+    > .mm-loading-status.is-prolonged {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Touch devices can use a wide layout. Keep thumbnail repaints inside the
    existing crop and avoid sampling adjacent tiles during pinch gestures. */
 @media (pointer: coarse) {
