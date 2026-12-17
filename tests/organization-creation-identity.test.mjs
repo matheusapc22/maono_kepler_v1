@@ -316,17 +316,24 @@ test('N1b retains the original marker when a successful write loses its response
 });
 
 test('N1b blocks a pause that lands after readiness inspection, before the preparation write',async t=>{
-  let pause=true;
+  let paused;
   const f=fixture(t,{beforeSql:({sql,db,args})=>{
-    if(pause&&sql.includes('UPDATE organizations SET central_prepared_at=')){
-      pause=false;db.prepare("UPDATE organizations SET active=0 WHERE id=?").run(args[1]);
+    if(!paused&&sql.includes('UPDATE organizations SET central_prepared_at=')){
+      const [organizationId]=args;
+      paused=db.prepare('UPDATE organizations SET active=0 WHERE id=? AND active=1 RETURNING id').get(organizationId);
     }
   }});
   enableCentralPreparation(f);
   const op=await startCentralCustomer(f,'N1b pause');
   const row=(await f.step(op)).items[0];
   assert.equal(row.state,'partial');
-  assert.equal(f.db.prepare('SELECT central_prepared_at FROM organizations WHERE id=?').get(row.result.id).central_prepared_at,null);
+  assert.equal(row.code,'CENTRAL_ONBOARDING_NOT_READY');
+  const org=f.db.prepare('SELECT id,active,central_prepared_at FROM organizations WHERE management_create_key=?').get(op.id+':0');
+  assert.equal(org.id,row.result.id);
+  assert.equal(paused?.id,org.id);
+  assert.equal(org.active,0);
+  assert.equal(org.central_prepared_at,null);
+  t.diagnostic(`organization=${org.id} paused=${paused.id} active=${org.active} prepared=${org.central_prepared_at}`);
 });
 
 test('N1b leaves unmarked organizations and reserved control IDs alone',async t=>{
@@ -355,22 +362,30 @@ test('N1b leaves no readiness marker when a required ticket trigger is missing',
 });
 
 test('N1b does not alter an incompatible existing marker',async t=>{
-  let fixturesWritten=false;
+  let inserted;
   const f=fixture(t,{beforeSql:({sql,db,args})=>{
-    if(!fixturesWritten&&sql.includes('UPDATE organizations SET central_prepared_at=')){
-      fixturesWritten=true;
-      db.prepare(`INSERT INTO ticket_command_backfills
+    if(!inserted&&sql.includes('UPDATE organizations SET central_prepared_at=')){
+      const [organizationId]=args;
+      inserted=db.prepare(`INSERT INTO ticket_command_backfills
         (organization_id,status,schema_version,source_count,canonical_count,pending_count,skipped_count,last_run_id)
-        VALUES (?,'pending',1,8,5,3,0,'older-attempt')`).run(args[1]);
+        VALUES (?,'pending',1,8,5,3,0,'older-attempt') RETURNING *`).get(organizationId);
     }
   }});
   enableCentralPreparation(f);
   const op=await startCentralCustomer(f,'N1b existing marker');
   const row=(await f.step(op)).items[0];
   assert.equal(row.state,'partial');
-  const marker=f.db.prepare('SELECT * FROM ticket_command_backfills WHERE organization_id=?').get(row.result.id);
+  assert.equal(row.code,'CENTRAL_ONBOARDING_NOT_READY');
+  const org=f.db.prepare('SELECT id,central_prepared_at FROM organizations WHERE management_create_key=?').get(op.id+':0');
+  assert.equal(org.id,row.result.id);
+  assert.equal(org.central_prepared_at,null);
+  assert.equal(inserted?.organization_id,org.id);
+  const marker=f.db.prepare('SELECT * FROM ticket_command_backfills WHERE organization_id=?').get(org.id);
+  assert.deepEqual(marker,inserted);
+  assert.equal(marker.status,'pending');
   assert.equal(marker.last_run_id,'older-attempt');
   assert.equal(marker.pending_count,3);
+  t.diagnostic(`organization=${org.id} marker=${marker.organization_id} run=${marker.last_run_id} pending=${marker.pending_count} prepared=${org.central_prepared_at}`);
 });
 
 test('N1b leaves a nonempty legacy source untouched, even if its ticket is inactive',async t=>{
