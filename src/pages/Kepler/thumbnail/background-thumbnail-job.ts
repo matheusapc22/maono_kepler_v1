@@ -1,5 +1,5 @@
 import { recordPreviewMetric } from "./preview-metrics.ts";
-import { captureProjectThumbnail, type ProjectThumbnailCapture } from "./capture-thumbnail.ts";
+import { captureProjectThumbnail, type ProjectThumbnailCapture, type ProjectThumbnailCaptureOptions } from "./capture-thumbnail.ts";
 import type { DurableSaveSnapshot } from "../durable-save-store.ts";
 import { hashPreviewBlob, PREVIEW_RENDERER_VERSION } from "./preview-contract.ts";
 import { defaultPreviewSpool, PREVIEW_SPOOL_RETENTION_MS, type StagedPreview } from "./preview-spool.ts";
@@ -12,6 +12,7 @@ export type PreparedPreviewCapture = { promise: Promise<StagedPreview | null>; c
 export function prepareProjectThumbnailCapture(input: {
   actorId: string; organizationId: string; saveOperationId: string; editorSessionId: string; editGeneration: number;
   root: HTMLElement | null; isCurrent: () => boolean; mapState: any; savedConfig: any;
+  mountDesktop: NonNullable<ProjectThumbnailCaptureOptions["mountDesktop"]>;
   onState?: PreviewStateCallback;
 }): PreparedPreviewCapture {
   const controller = new AbortController();
@@ -24,7 +25,8 @@ export function prepareProjectThumbnailCapture(input: {
     let capture: ProjectThumbnailCapture;
     try {
       capture = await captureProjectThumbnail(input.mapState, input.savedConfig, { root: input.root,
-        editorSessionId: input.editorSessionId, editGeneration: input.editGeneration, isCurrent: input.isCurrent, signal: controller.signal });
+        editorSessionId: input.editorSessionId, editGeneration: input.editGeneration, mountDesktop: input.mountDesktop,
+        isCurrent: () => canPersist() && input.isCurrent(), signal: controller.signal });
     } catch (error) {
       input.onState?.("WAITING_CAPTURE", { errorCode: (error as any)?.code || "PREVIEW_FRAME_UNAVAILABLE" }); return null;
     }

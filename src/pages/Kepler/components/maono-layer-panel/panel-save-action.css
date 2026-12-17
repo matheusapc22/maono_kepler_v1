@@ -97,6 +97,10 @@
 }
 
 .maono-layer-panel__save-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   flex: 0 0 auto;
   min-height: 40px;
   padding: 9px 14px;
@@ -126,6 +130,26 @@
 .maono-layer-panel__save-secondary-button:disabled {
   cursor: not-allowed;
   opacity: 0.48;
+}
+
+.maono-layer-panel__save-button[aria-busy="true"]:disabled {
+  cursor: wait;
+  opacity: 1;
+}
+
+.maono-layer-panel__save-button .mm-universal-loader {
+  box-sizing: content-box;
+  padding: 3px;
+  margin-block: -3px;
+  border-radius: 50%;
+  background: #101927;
+}
+
+@media (max-width: 820px) {
+  /* Leave space for the three fixed map tools only where they overlap the panel. */
+  body:has(.maono-map-overlay__buttons) .maono-map-runtime .maono-layer-panel__save-footer {
+    padding-right: max(12px, calc(100% - 100vw + 176px));
+  }
 }
 
 /* O controlador durável permanece montado como executor do fluxo seguro de save,

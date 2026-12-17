@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { UniversalLoader } from "../../../../components/loading";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
 import "./panel-save-action.css";
 
@@ -201,6 +202,7 @@ export default function PanelSaveAction() {
         disabled={!state.primary || state.primary.disabled}
         aria-busy={state.primary?.busy ?? false}
       >
+        {state.primary.busy && <UniversalLoader size="inline" accessibleLabel="" aria-hidden="true" />}
         {primaryLabel || "Salvar mapa"}
       </button>}
     </footer>

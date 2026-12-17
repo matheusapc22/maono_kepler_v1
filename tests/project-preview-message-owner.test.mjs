@@ -26,7 +26,7 @@ test('mounted save callback guards every PNG message by exact owner and later ed
   assert.match(callback,/confirmationMatchesEditor/);
   assert.doesNotMatch(callback,/\bsnapshot\b|\bresult\b/,'long-lived callbacks use the payload-free preview snapshot only');
   assert.ok(callback.indexOf('ownsPreviewMessage')<callback.indexOf('setPreviewState'));
-  assert.doesNotMatch(callback,/setMessage\(|setMessageType\(/, 'preview failures never replace durable save confirmation');
+  assert.doesNotMatch(callback,/\b(?:setMessage|setMessageType|setFeedback|report|setSaved)\s*\(/, 'preview failures never replace durable save confirmation');
   assert.equal((source.match(/previewMessageOwnerRef.current = null/g)||[]).length,4,'unmount, retry, update and create revoke UI ownership');
   assert.match(source,/isCurrent: \(\) => isPreviewSessionCurrent\(previewSnapshot.scope.actorId, previewSnapshot.scope.organizationId\)/);
 });

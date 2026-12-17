@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSelector, useStore } from "react-redux";
 import { useNavigate, useParams } from "react-router";
 import { useSession } from "../../../auth/session.ts";
@@ -7,7 +7,10 @@ import { normalizeUserError } from "../../../lib/user-error-catalog";
 import { can } from "../../../access-control/can";
 import { PERMISSION } from "../../../access-control/permissions";
 import { UniversalLoader } from "../../../components/loading";
+import MapSaveNotice from "./map-notice/MapSaveNotice";
+import { savePresentation, type SaveFeedback } from "./map-notice/map-save-feedback";
 import { serializeProjectConfig } from "../thumbnail/capture-thumbnail";
+import { mountDesktopPreview } from "../thumbnail/desktop-preview";
 import { getMaonoConfigForSave, subscribePointClusterStore } from "../clustering/point-cluster-store";
 import { enqueueProjectThumbnailJob, prepareProjectThumbnailCapture, type PreparedPreviewCapture } from "../thumbnail/background-thumbnail-job";
 import { isPreviewSessionCurrent } from "../thumbnail/preview-recovery";
@@ -81,8 +84,11 @@ const MaonoSaveButton: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [previewState, setPreviewState] = useState("");
-  const [message, setMessage] = useState("");
-  const [messageType, setMessageType] = useState<"success" | "warning" | "error">("success");
+  const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
+  const report = useCallback((tone: SaveFeedback["tone"], message: string) => {
+    setFeedback({ route: routeKey, tone, message });
+  }, [routeKey]);
+  const { notice, inline: message, tone: messageType } = savePresentation(feedback, routeKey, Boolean(projectSlug));
   const [createPanelOpen, setCreatePanelOpen] = useState(false);
   const [creationStage, setCreationStage] = useState<ProjectCreationStage>("ready");
   function markCreationFailure() {
@@ -106,12 +112,12 @@ const MaonoSaveButton: React.FC = () => {
     const baseGeneration = editGeneration.current;
     const unsubscribe = reduxStore.subscribe(() => {
       const next = baseGeneration + observer.observe(reduxStore.getState()?.demo?.keplerGl?.map);
-      if (next !== editGeneration.current) { setSaved(false); setPreviewState(""); setMessage(current => current === "Projeto salvo." ? "" : current); }
+      if (next !== editGeneration.current) { setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current); }
       editGeneration.current = next;
     });
     const unsubscribeClustering = subscribePointClusterStore(() => {
       editGeneration.current = baseGeneration + observer.observeExtensionChange();
-      setSaved(false); setPreviewState(""); setMessage(current => current === "Projeto salvo." ? "" : current);
+      setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current);
     });
     return () => { unsubscribe(); unsubscribeClustering(); };
   }, [reduxStore]);
@@ -119,7 +125,7 @@ const MaonoSaveButton: React.FC = () => {
   useEffect(() => {
     const controller = new AbortController();
     const scopeAtStart = routeKey;
-    setPending(null); setMessage(""); setMessageType("success"); setCreatedSlug(null); setSaving(false); setSaved(false); setPreviewState("");
+    setPending(null); setFeedback(null); setCreatedSlug(null); setSaving(false); setSaved(false); setPreviewState("");
     setCreatePanelOpen(false); setCreationError(null); setCreationDraft(null); setCreationStage("ready");
     pendingSaveRequestRef.current = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,10 +140,10 @@ const MaonoSaveButton: React.FC = () => {
         setPending(snapshot ?? null);
         if (snapshot && !["conflict", "failed"].includes(snapshot.localState)) await resumeRef.current(snapshot);
         else if (snapshot) {
-          setMessageType("error"); setMessage(snapshot.localState === "conflict" ? "Não foi possível salvar porque o projeto foi alterado. Procure o suporte." : "Não foi possível salvar. Procure o suporte para continuar.");
+          report("error", snapshot.localState === "conflict" ? "Não foi possível salvar porque o projeto foi alterado. Procure o suporte." : "Não foi possível salvar. Procure o suporte para continuar.");
         }
       } catch (error) {
-        if (current()) { setMessageType("warning"); setMessage(getSaveFailureMessage(error)); }
+        if (current()) report("warning", getSaveFailureMessage(error));
       }
     }
     void recover();
@@ -148,7 +154,7 @@ const MaonoSaveButton: React.FC = () => {
       controller.abort(); controllerRef.current?.abort(); clearTimeout(retryTimer);
       window.removeEventListener("online", recover); channel?.close();
     };
-  }, [routeKey, accountKey, actorId, organizationId, projectSlug, projectId, allowed]);
+  }, [routeKey, accountKey, actorId, organizationId, projectSlug, projectId, allowed, report]);
 
   useEffect(() => {
     function handle(event: Event) {
@@ -183,12 +189,12 @@ const MaonoSaveButton: React.FC = () => {
     const root = roots.length === 1 ? roots[0] : null;
     previewCaptures.current.set(saveOperationId, prepareProjectThumbnailCapture({
       actorId, organizationId, saveOperationId, root, editorSessionId: editorSessionId.current, editGeneration: clicked.generation,
-      mapState: clicked.mapState, savedConfig: clicked.config,
+      mapState: clicked.mapState, savedConfig: clicked.config, mountDesktop: mountDesktopPreview,
       isCurrent: () => contextRef.current === route && editGeneration.current === clicked.generation,
     }));
   }
   function phaseChanged() {
-    setMessageType("warning"); setMessage(""); setSaved(false);
+    setFeedback(null); setSaved(false);
   }
   async function accepted(result: ProjectUpdateFlowResult, recovery: boolean, route: string) {
     if (contextRef.current !== route) return;
@@ -202,12 +208,12 @@ const MaonoSaveButton: React.FC = () => {
     setPending(null);
     emitSaveTelemetry(recovery ? "map_save_recovery_succeeded" : "map_save_succeeded", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId, correlationId: result.diagnostics.correlationId, expectedRevision: snapshot.expectedConfigRevision, candidateRevision: revision, snapshotMatchesCurrent: matches, payloadBytes: snapshot.manifest.payloadBytes, serializeDurationMs: snapshot.serialized.serializeDurationMs, httpStatus: result.response.status, serverTiming: result.diagnostics.serverTiming, durationMs: clientSaveTotalDurationMs(snapshot.attempt) });
     setSaved(matches);
-    setMessageType(matches ? "success" : "warning");
-    setMessage(matches ? "Projeto salvo." : "O salvamento foi concluído. Há alterações ainda não salvas.");
+    if (matches) report("success", "Projeto salvo.");
+    else report("warning", "O salvamento foi concluído. Há alterações ainda não salvas.");
     if (result.data?.localCleanupWarning) emitSaveTelemetry("map_save_local_cleanup_pending", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId });
     finishPendingMapSave("success", null, matches);
     if (typeof BroadcastChannel !== "undefined") { const channel = new BroadcastChannel(`maono-save:${accountKey}`); channel.postMessage({ operationId: snapshot.manifest.operationId }); channel.close(); }
-    // The frame was frozen at the click. JSON confirmation never waits for PNG encoding/upload.
+    // The render inputs were captured at the click. JSON confirmation never waits for the PNG.
     const capture = previewCaptures.current.get(snapshot.manifest.operationId);
     previewCaptures.current.delete(snapshot.manifest.operationId);
     if (!ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
@@ -230,7 +236,7 @@ const MaonoSaveButton: React.FC = () => {
     const route = routeKey;
     previewMessageOwnerRef.current = null;
     const controller = new AbortController(); controllerRef.current = controller;
-    operationInFlightRef.current = true; setSaving(true); setSaved(false); setPreviewState(""); setCreationError(null); setPending(snapshot);
+    operationInFlightRef.current = true; setFeedback(null); setSaving(true); setSaved(false); setPreviewState(""); setCreationError(null); setPending(snapshot);
     const current = () => contextRef.current === route;
     if (recovery) emitSaveTelemetry("map_save_recovery_requested", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId, expectedRevision: snapshot.expectedConfigRevision });
     const onStall = () => { if (current()) { emitSaveTelemetry("map_save_stalled", { saveId: snapshot.attempt.saveId, operation: snapshot.attempt.operation, payloadBytes: snapshot.manifest.payloadBytes }); } };
@@ -252,9 +258,9 @@ const MaonoSaveButton: React.FC = () => {
       const stored = await defaultDurableSaveStore.get(snapshot.key).catch(() => null);
       if (!current()) return;
       if (stored && ["conflict", "failed", "expired"].includes(stored.localState)) releasePreparedPreview(snapshot.manifest.operationId);
-      setPending(stored ?? snapshot); setMessageType("error");
+      setPending(stored ?? snapshot);
       const failure = stored && ["failed", "expired"].includes(stored.localState) ? "Não foi possível salvar. Procure o suporte para continuar." : getSaveFailureMessage(error);
-      setMessage(failure); setCreationError(failure);
+      report("error", failure); setCreationError(failure);
       if (snapshot.attempt.operation === "create") markCreationFailure();
       emitSaveTelemetry(isSaveRequestAbort(error) ? "map_save_cancelled" : conflict ? "map_save_conflict" : "map_save_failed", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId, expectedRevision: snapshot.expectedConfigRevision, retryable: !conflict,
         code: error instanceof DurableSaveError ? error.data?.error?.code ?? error.data?.operation?.errorCode : "INFRASTRUCTURE_NETWORK_FAILURE",
@@ -279,7 +285,7 @@ const MaonoSaveButton: React.FC = () => {
     let clickedOperationId: string | null = null;
     previewMessageOwnerRef.current = null;
     let snapshotPersisted = false;
-    operationInFlightRef.current = true; setSaving(true); setSaved(false); setPreviewState(""); setMessage("");
+    operationInFlightRef.current = true; setSaving(true); setSaved(false); setPreviewState(""); setFeedback(null);
     try {
       const clicked = captureClickedConfig();
       const attempt = beginClientSaveAttempt("update");
@@ -293,7 +299,7 @@ const MaonoSaveButton: React.FC = () => {
       operationInFlightRef.current = false; await runSnapshot(snapshot, false);
     } catch (error) {
       if (clickedOperationId && !snapshotPersisted) releasePreparedPreview(clickedOperationId);
-      if (contextRef.current === route) { setMessageType("error"); setMessage(getSaveFailureMessage(error)); finishPendingMapSave("error", getSaveFailureMessage(error)); }
+      if (contextRef.current === route) { report("error", getSaveFailureMessage(error)); finishPendingMapSave("error", getSaveFailureMessage(error)); }
     } finally { operationInFlightRef.current = false; if (contextRef.current === route) setSaving(false); }
   }
   async function handleCreateProject(input: ProjectCreateInput) {
@@ -302,7 +308,7 @@ const MaonoSaveButton: React.FC = () => {
     const route = routeKey;
     let clickedOperationId: string | null = null;
     previewMessageOwnerRef.current = null;
-    operationInFlightRef.current = true; setSaving(true); setCreationDraft(input); setCreationError(null); setSaved(false); setPreviewState(""); setMessage(""); setCreationStage("creating_record");
+    operationInFlightRef.current = true; setSaving(true); setCreationDraft(input); setCreationError(null); setSaved(false); setPreviewState(""); setFeedback(null); setCreationStage("creating_record");
     try {
       const clicked = captureClickedConfig();
       const attempt = beginClientSaveAttempt("create");
@@ -326,20 +332,21 @@ const MaonoSaveButton: React.FC = () => {
       setPending(retained ?? null);
       if (clickedOperationId && retained?.manifest.operationId !== clickedOperationId) releasePreparedPreview(clickedOperationId);
       const failure = retained && ["conflict", "failed", "expired"].includes(retained.localState) ? "Não foi possível salvar. Procure o suporte para continuar." : getSaveFailureMessage(error);
-      markCreationFailure(); setCreationError(failure); setMessageType("error"); setMessage(failure);
+      markCreationFailure(); setCreationError(failure); report("error", failure);
       emitSaveTelemetry("map_save_failed", { operation: "create", retryable: true });
     } finally { operationInFlightRef.current = false; controllerRef.current = null; if (contextRef.current === route) { setSaving(false); } }
   }
   function handlePrimaryAction(request: MapSaveRequestDetail | null = null) {
     if (pending) { void runSnapshot(pending); return; }
-    if (!request && transientIdsRef.current.length > 0) { setMessageType("error"); setMessage("Confirme ou descarte a prévia de análise antes de salvar o mapa."); return; }
+    if (!request && transientIdsRef.current.length > 0) { report("error", "Confirme ou descarte a prévia de análise antes de salvar o mapa."); return; }
     if (projectSlug) { void handleExistingProjectSave(); return; }
-    if (createdSlug) { setMessageType("warning"); setMessage("O projeto foi criado. Há alterações ainda não salvas."); return; }
+    if (createdSlug) { report("warning", "O projeto foi criado. Há alterações ainda não salvas."); return; }
     setCreatePanelOpen(true);
   }
   primaryActionRef.current = handlePrimaryAction;
   if (!allowed) { return null; }
   return <>
+    {notice && !saving && <MapSaveNotice notice={notice} />}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
       {messageType === "error" && !saving && canOpenSupport && <button type="button" data-maono-save-action="support" onClick={openSupport} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir central de chamados</button>}

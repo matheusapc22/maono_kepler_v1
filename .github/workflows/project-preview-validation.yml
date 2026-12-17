@@ -25,6 +25,7 @@ on:
       - 'tests/browser/project-thumbnail-capture.spec.ts'
       - 'tests/browser/point-cluster-capture.spec.ts'
       - 'tests/browser/project-save-preview-integration.spec.ts'
+      - 'tests/browser/desktop-thumbnail-render.spec.ts'
       - 'tests/browser/fixtures/map-panel-minimal.ts'
       - 'tests/browser/fixtures/map-panel-preview.ts'
       - 'tests/browser/fixtures/local-http-route.ts'

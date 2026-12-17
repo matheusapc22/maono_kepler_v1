@@ -1050,13 +1050,17 @@ for (const conflictStatus of [202, 409]) test(`${conflictStatus} conflict preser
   const save = panel(page).locator('.maono-layer-panel__save-button');
   await save.click();
   await expect.poll(() => fixture.saves.length).toBe(1);
-  await expect(panel(page).locator('.maono-layer-panel__save-message[role=alert]')).toBeVisible();
+  const alert = page.locator('body > [data-maono-save-notice="error"][role=alert]');
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('o projeto foi alterado');
+  await expect(alert).not.toContainText(/tentativa|7 dias|revisão|Referência:/);
+  await expect(panel(page).getByRole('alert')).toHaveCount(0);
   await expect(save).toHaveCount(0);
   await expect(rows(page).first().locator('.maono-layer-row__open strong')).toHaveText('Edição preservada');
   await expect(panel(page)).not.toContainText(/tentativa|7 dias|revisão|Referência:/);
   await expect(panel(page).getByRole('button', { name: 'Abrir central de chamados' })).toBeVisible();
   if (conflictStatus === 202) {
-    const message = await panel(page).locator('.maono-layer-panel__save-message').boundingBox();
+    const message = await alert.boundingBox();
     const footer = await panel(page).locator('.maono-layer-panel__save-footer').boundingBox();
     expect(message!.height).toBeGreaterThan(30);
     expect(footer!.height).toBeLessThanOrEqual(241);
@@ -1095,11 +1099,13 @@ test('delayed receipt preserves the received operation and newer edits without r
   await expect(save).toBeDisabled();
   await renameFirstLayer(page, 'Edição posterior mantida');
   await expect(save).toHaveText('Salvando…');
+  await expect(save.locator('.mm-universal-loader--inline')).toBeVisible();
   await expect(panel(page)).not.toContainText(/tentativa|7 dias|revisão|Parar de esperar/);
   release();
   await expect.poll(() => fixture.revision).toBe(2);
   await expect(save).toBeEnabled();
   await expect(panel(page).locator('.maono-layer-panel__save-message')).toContainText('Há alterações ainda não salvas');
+  await expect(page.locator('[data-maono-save-notice]')).toHaveCount(0);
   expect(fixture.manifests).toHaveLength(1);
   expect(fixture.saves).toHaveLength(1);
   expect(savedVisState(fixture.saves[0]).layers[0].config.label).toBe('Snapshot do clique');

@@ -8,7 +8,7 @@ CaptureMapContainerFactory.deps = MapContainerFactory.deps;
 // eslint-disable-next-line react-refresh/only-export-components
 function CaptureMapContainerFactory(...deps: Parameters<typeof MapContainerFactory>) {
   const MapContainer = MapContainerFactory(...deps);
-  function CaptureMapContainer(props: React.ComponentProps<typeof MapContainer>) {
+  function CaptureMapContainer({ desktopPreview, ...props }: React.ComponentProps<typeof MapContainer> & { desktopPreview?: boolean }) {
     // A same-zoom Redux update can be memoized away. Subscribe at the actual
     // MapContainer boundary so external policy changes construct new layers.
     // This requests work only; provenance still comes from produced layers.
@@ -48,7 +48,7 @@ function CaptureMapContainerFactory(...deps: Parameters<typeof MapContainerFacto
         acknowledgeMaonoDeckRender(deckProps);
       },
     };
-    return <MapContainer {...props} deckRenderCallbacks={deckRenderCallbacks} getMapboxRef={bottomRef} onDeckInitialized={deckInitialized}
+    return <MapContainer {...props} deckRenderCallbacks={deckRenderCallbacks} getMapboxRef={bottomRef} onDeckInitialized={desktopPreview ? undefined : deckInitialized}
       bottomMapContainerProps={{ ...props.bottomMapContainerProps, ...(bottom ? { mapStyle: bottom.style } : {}) }}
       topMapContainerProps={{ ...props.topMapContainerProps, ...(top ? { mapStyle: top.style } : {}), ref: topRef }} />;
   }
@@ -58,4 +58,13 @@ function CaptureMapContainerFactory(...deps: Parameters<typeof MapContainerFacto
 
 export function replaceCaptureMapContainer() {
   return [MapContainerFactory, CaptureMapContainerFactory];
+}
+
+// Only the map surfaces belong in an export. Do not mount editor controls,
+// popovers or the interactive drawing UI in the independent React tree.
+export function createPreviewMapContainer() {
+  const noUi = () => null;
+  // SDK parameters include static fields for the interactive controls, which
+  // the map container never reads when rendering its JSX placeholders.
+  return CaptureMapContainerFactory(...[noUi, noUi, noUi] as unknown as Parameters<typeof MapContainerFactory>);
 }
