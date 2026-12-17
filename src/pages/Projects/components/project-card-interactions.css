@@ -54,3 +54,34 @@
     --project-action-target: 44px;
   }
 }
+
+/* Touch devices can use a wide layout. Keep thumbnail repaints inside the
+   existing crop and avoid sampling adjacent tiles during pinch gestures. */
+@media (pointer: coarse) {
+  .mm-project-pages .mm-project-card__preview {
+    contain: paint;
+  }
+
+  .mm-project-pages .mm-project-card__preview :is(
+    .mm-project-card__more,
+    .mm-project-card__favorite,
+    .mm-project-card__preview-notice,
+    .mm-project-map-placeholder__status
+  ) {
+    backdrop-filter: none;
+  }
+
+  /* Keep the gold state legible over bright imagery without relying on blur. */
+  .mm-project-pages .mm-project-card__actions {
+    --maono-accent-surface-strong: color-mix(in srgb, var(--maono-accent) 20%, var(--mm-surface));
+  }
+
+  .mm-project-pages .mm-project-card__preview .mm-skeleton::after {
+    content: none;
+  }
+
+  :root .mm-project-pages .mm-project-card[role="link"]:hover,
+  .mm-project-pages .mm-project-card__actions button:hover:not(:disabled) {
+    transform: none;
+  }
+}

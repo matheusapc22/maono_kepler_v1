@@ -1905,6 +1905,54 @@ test('organization popover: keyboard search/list focus and dismissal remain inde
   await page.keyboard.press('Shift+Tab'); await expect(panel).toHaveCount(0);
 });
 
+for (const viewport of [{ width: 980, height: 1878 }, { width: 390, height: 844 }]) {
+  test(`touch preview: keep the pending image contained and controls usable at ${viewport.width}px`, async ({ browser, browserName, baseURL }, testInfo) => {
+    const page = await browser.newPage({ baseURL, viewport, hasTouch: true, isMobile: browserName === 'chromium' });
+    const list = deferred(), image = deferred();
+    try {
+      await setup(page, {
+        dataset: [{ ...projects[0], thumbnailStatus: 'READY', thumbnailUrl: '/api/fixture-preview', configRevision: 1, thumbnailRevision: 1 }],
+        beforeList: () => list.promise,
+      });
+      await page.route(url => url.pathname.endsWith('/thumbnail') || url.pathname === '/api/fixture-preview', async route => {
+        await image.promise;
+        await route.fallback();
+      });
+      list.resolve();
+      const preview = cards(page).locator('.mm-project-card__preview');
+      await expect(preview).toHaveAttribute('aria-busy', 'true');
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview).toHaveCSS('contain', 'paint');
+      const more = preview.locator('.mm-project-card__more');
+      if (await page.evaluate(() => CSS.supports('backdrop-filter', 'blur(1px)'))) {
+        for (const button of [more, preview.locator('.mm-project-card__favorite')]) {
+          await expect(button).toHaveCSS('backdrop-filter', 'none');
+        }
+      }
+      const before = await preview.boundingBox();
+      // Exercise page magnification independently of text size and viewport width.
+      if (browserName === 'chromium') {
+        const cdp = await page.context().newCDPSession(page);
+        for (const pageScaleFactor of [1.5, 2, 1]) {
+          await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor });
+          await expect.poll(() => page.evaluate(() => visualViewport?.scale)).toBeCloseTo(pageScaleFactor);
+          if (pageScaleFactor === 2) await page.screenshot({ path: testInfo.outputPath('pending-preview-200.png') });
+        }
+      }
+      image.resolve();
+      await expect(preview.locator('img')).toHaveClass('is-loaded');
+      await expect(preview).toHaveAttribute('aria-busy', 'false');
+      expect(await preview.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+      await more.tap();
+      await expect(page.getByRole('menuitem', { name: 'Editar informações' })).toBeInViewport();
+    } finally {
+      list.resolve();
+      image.resolve();
+      await page.close();
+    }
+  });
+}
+
 test('compact card: smaller preview controls retain keyboard and accessible touch targets', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { requests } = await setup(page, { dataset: [projects[0]] }); await expectCount(page, 1, 1);

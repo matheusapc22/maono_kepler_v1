@@ -1,10 +1,14 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import { mapStyleChange, wrapTo } from "@kepler.gl/actions";
-import { getApplicationConfig } from "@kepler.gl/utils";
+import { loadMapStyles, mapStyleChange, wrapTo } from "@kepler.gl/actions";
+import { mapStyleUpdaters, type MapStyle } from "@kepler.gl/reducers";
+import { getApplicationConfig, getStyleDownloadUrl } from "@kepler.gl/utils";
 
 import { emitMapPanelTelemetry } from "../map-panel/map-panel-telemetry";
 import { useMapPanel } from "../map-panel/MapPanelContext.ts";
+import { captureStyleExpectation, maonoCaptureStyleRuntimes } from "../thumbnail/capture-render-generation";
+import { loadBasemapStyle, startBasemapAttempt } from "./basemap-attempt";
+import type { BasemapTrial } from "./basemap-trial-context";
 import {
   KEPLER_MAP_ID,
   readValue,
@@ -24,6 +28,9 @@ export type MaonoBasemapController = {
   available: boolean;
   loading: boolean;
   currentStyleId: string | null;
+  pendingId: string | null;
+  failedId: string | null;
+  trial: BasemapTrial | null;
   styles: MaonoBasemapStyleOption[];
   selectStyle: (styleId: string) => KeplerCommandResult;
 };
@@ -149,12 +156,46 @@ function normalizeStyles(mapState: unknown): MaonoBasemapStyleOption[] {
     });
 }
 
+function watchBasemapFrame(style: MapStyle, views: number) {
+  const expected = captureStyleExpectation(style);
+  return () => {
+    const roots = document.querySelectorAll<HTMLElement>(".maono-kepler-viewport");
+    if (roots.length !== 1) return false;
+    const entries = maonoCaptureStyleRuntimes(roots[0]);
+    if (entries.length !== views * (expected.top ? 2 : 1)) return false;
+    for (let index = 0; index < views; index++) {
+      for (const role of ["bottom", "top"] as const) {
+        if (!expected[role]) continue;
+        // The renderer records a token only after the style and its tiles
+        // have been drawn. Another viewport or the export cannot satisfy it.
+        const entry = entries.find(item => item.index === index && item.role === role);
+        if (entry?.rendered?.token !== expected[role]) return false;
+      }
+    }
+    return true;
+  };
+}
+
 export function useMaonoBasemapController(): MaonoBasemapController {
   const dispatch = useDispatch();
   const mapState = useSelector(selectKeplerMapState);
   const { context } = useMapPanel();
   const styles = useMemo(() => normalizeStyles(mapState), [mapState]);
-  const mapStyle = readValue(mapState, "mapStyle");
+  const mapStyle: MapStyle | undefined = readValue(mapState, "mapStyle");
+  const viewCount = readValue(readValue(mapState, "mapState"), "isSplit") ? 2 : 1;
+  const active = useRef<{ id: string; cancel: () => void } | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [failedId, setFailedId] = useState<string | null>(null);
+  const [trial, setTrial] = useState<BasemapTrial | null>(null);
+  useLayoutEffect(() => {
+    setTrial(null);
+    setPendingId(null);
+    setFailedId(null);
+    return () => {
+      active.current?.cancel();
+      active.current = null;
+    };
+  }, [context, mapStyle, viewCount]);
   const currentStyleId =
     String(readValue(mapStyle, "styleType") ?? "").trim() || null;
   const available = context?.capabilities.viewMap === true;
@@ -185,7 +226,8 @@ export function useMaonoBasemapController(): MaonoBasemapController {
       }
 
       const selected = styles.find((style) => style.id === normalized);
-      if (!selected) {
+      const entry = mapStyle?.mapStyles[normalized];
+      if (!selected || !mapStyle || !entry) {
         return {
           ok: false,
           code: "COMMAND_INVALID",
@@ -194,45 +236,74 @@ export function useMaonoBasemapController(): MaonoBasemapController {
         };
       }
 
-      if (currentStyleId === normalized) {
-        return {
-          ok: true,
-          changed: false,
-        };
+      if (active.current?.id === normalized) return { ok: true, changed: false };
+      active.current?.cancel();
+      active.current = null;
+      setTrial(null);
+      setFailedId(null);
+      if (currentStyleId === normalized && entry.style) {
+        setPendingId(null);
+        return { ok: true, changed: false };
       }
 
-      try {
-        dispatch(wrapTo(KEPLER_MAP_ID, mapStyleChange(normalized)));
-        emitMapPanelTelemetry("basemap_style_changed", {
-          mode: context.mode,
-          projectId: context.project?.id ?? null,
-          organizationId: context.organization?.id ?? null,
-          styleId: normalized,
-          persistence: context.capabilities.saveMap ? "project" : "session",
-          source: "maono-basemap-controller-v1",
-        });
-
-        return {
-          ok: true,
-          changed: true,
-        };
-      } catch {
-        return {
-          ok: false,
-          code: "COMMAND_FAILED",
-          reason: "Não foi possível alterar o mapa-base agora.",
-          command: "setBasemapStyle",
-          capability: "viewMap",
-        };
-      }
+      setPendingId(normalized);
+      const change = mapStyleChange(normalized);
+      const cancel = startBasemapAttempt({
+        load: signal => loadBasemapStyle(entry, entry.url && getStyleDownloadUrl(
+          entry.url, entry.accessToken || mapStyle.mapboxApiAccessToken, mapStyle.mapboxApiUrl,
+        ), signal),
+        prepareFrame: (loaded, onError) => {
+          // Run Kepler's own pure updaters on a private copy. Loading a
+          // candidate must not change styleType or dirty a saved project.
+          const hydrated = loaded === entry ? mapStyle :
+            mapStyleUpdaters.loadMapStylesUpdater(mapStyle, loadMapStyles({ [normalized]: loaded }));
+          const candidate = mapStyleUpdaters.mapStyleChangeUpdater(hydrated, change);
+          const rendered = watchBasemapFrame(candidate, viewCount);
+          setTrial({ mapStyle: candidate, onError });
+          return rendered;
+        },
+        commit: loaded => {
+          if (loaded !== entry) {
+            dispatch(wrapTo(KEPLER_MAP_ID, loadMapStyles({ [normalized]: loaded })));
+          }
+          dispatch(wrapTo(KEPLER_MAP_ID, change));
+          active.current = null;
+          setTrial(null);
+          setPendingId(null);
+          emitMapPanelTelemetry("basemap_style_changed", {
+            mode: context.mode,
+            projectId: context.project?.id ?? null,
+            organizationId: context.organization?.id ?? null,
+            styleId: normalized,
+            persistence: context.capabilities.saveMap ? "project" : "session",
+            source: "maono-basemap-controller-v2",
+          });
+        },
+        failed: failure => {
+          active.current = null;
+          setTrial(null);
+          setPendingId(null);
+          setFailedId(normalized);
+          emitMapPanelTelemetry("basemap_style_failed", {
+            ...failure,
+            retryable: true,
+            source: "maono-basemap-controller-v2",
+          });
+        },
+      });
+      active.current = { id: normalized, cancel };
+      return { ok: true, changed: true };
     },
-    [context, currentStyleId, dispatch, styles],
+    [context, currentStyleId, dispatch, mapStyle, styles, viewCount],
   );
 
   return {
     available,
     loading,
     currentStyleId,
+    pendingId,
+    failedId,
+    trial,
     styles,
     selectStyle,
   };

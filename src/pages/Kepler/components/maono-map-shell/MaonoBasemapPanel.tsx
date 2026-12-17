@@ -64,6 +64,12 @@ export default function MaonoBasemapPanel({
   mode,
 }: MaonoBasemapPanelProps) {
   const [error, setError] = useState<string | null>(null);
+  const pending = controller.styles.find(style => style.id === controller.pendingId);
+  const failed = controller.styles.find(style => style.id === controller.failedId);
+  function choose(id: string) {
+    const result = controller.selectStyle(id);
+    setError(result.ok ? null : result.reason);
+  }
 
   useEffect(() => {
     setError(null);
@@ -80,9 +86,13 @@ export default function MaonoBasemapPanel({
           <span>Visual do mapa</span>
           <h2>Mapa base</h2>
         </div>
-        <p>
-          Troque o fundo cartográfico sem alterar suas camadas, filtros ou
-          análises.
+        <p role="status">
+          {pending ? `Carregando ${pending.label}…` : (
+            <>
+              <span className="maono-basemap-panel__intro">Troque o fundo cartográfico sem alterar suas camadas, filtros ou análises.</span>
+              <span className="maono-basemap-panel__touch">Para ampliar o mapa, feche o painel e use dois dedos sobre o mapa.</span>
+            </>
+          )}
         </p>
       </header>
 
@@ -90,7 +100,7 @@ export default function MaonoBasemapPanel({
         className="maono-basemap-panel__styles"
         role="radiogroup"
         aria-label="Estilos disponíveis de mapa base"
-        aria-busy={controller.loading}
+        aria-busy={controller.loading || Boolean(pending)}
       >
         {controller.loading ? (
           <div className="maono-basemap-panel__state" role="status">
@@ -108,20 +118,16 @@ export default function MaonoBasemapPanel({
                 .filter(Boolean)
                 .join(" ")}
               role="radio"
+              data-basemap-id={style.id}
+              aria-busy={pending === style}
               aria-checked={style.selected}
-              onClick={() => {
-                setError(null);
-                const result = controller.selectStyle(style.id);
-                if (!result.ok) {
-                  setError(result.reason);
-                }
-              }}
+              onClick={() => choose(style.id)}
             >
               <BasemapPreview style={style} />
               <span className="maono-basemap-panel__option-copy">
                 <strong>{style.label}</strong>
                 <small>
-                  {style.source === "default"
+                  {pending === style ? "Carregando…" : style.source === "default"
                     ? "Mapa base padrão"
                     : "Mapa base personalizado"}
                 </small>
@@ -130,7 +136,7 @@ export default function MaonoBasemapPanel({
                 className="maono-basemap-panel__selection"
                 aria-hidden="true"
               >
-                {style.selected ? "✓" : ""}
+                {pending === style ? "…" : style.selected ? "✓" : ""}
               </span>
             </button>
           ))
@@ -141,16 +147,19 @@ export default function MaonoBasemapPanel({
         )}
       </div>
 
-      {error ? (
+      {error || failed ? (
         <div className="maono-basemap-panel__error" role="alert">
-          {error}
+          {error ?? `Não foi possível carregar ${failed?.label}.`}
+          {failed && (
+            <button type="button" onClick={() => choose(failed.id)}>Tentar novamente</button>
+          )}
         </div>
-      ) : null}
-
-      <footer className="maono-basemap-panel__footer">
-        <span aria-hidden="true">i</span>
-        <p>{persistenceMessage(mode)}</p>
-      </footer>
+      ) : (
+        <footer className="maono-basemap-panel__footer">
+          <span aria-hidden="true">i</span>
+          <p>{persistenceMessage(mode)}</p>
+        </footer>
+      )}
     </aside>
   );
 }

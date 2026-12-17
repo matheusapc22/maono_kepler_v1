@@ -1,5 +1,6 @@
 import { subscribePointClusterStore, getPointClusterSnapshot } from "../clustering/point-cluster-store.ts";
-import React, { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { BasemapTrialContext } from "../engine-adapter/basemap-trial-context";
 import { MapContainerFactory } from "@kepler.gl/components";
 import { acknowledgeMaonoDeckRender, recordMaonoDeckRenderInputs, registerMaonoCaptureStyleRuntime, registerMaonoCaptureDeckRuntime, taggedCaptureMapStyle } from "../thumbnail/capture-render-generation";
 
@@ -8,7 +9,12 @@ CaptureMapContainerFactory.deps = MapContainerFactory.deps;
 // eslint-disable-next-line react-refresh/only-export-components
 function CaptureMapContainerFactory(...deps: Parameters<typeof MapContainerFactory>) {
   const MapContainer = MapContainerFactory(...deps);
-  function CaptureMapContainer({ desktopPreview, ...props }: React.ComponentProps<typeof MapContainer> & { desktopPreview?: boolean }) {
+  function CaptureMapContainer({ desktopPreview, ...originalProps }: React.ComponentProps<typeof MapContainer> & { desktopPreview?: boolean }) {
+    // Let the live renderer test a candidate without changing the style saved by Redux.
+    const candidate = useContext(BasemapTrialContext);
+    const trial = !desktopPreview && !originalProps.isExport ? candidate : null;
+    const props = trial ? { ...originalProps, mapStyle: trial.mapStyle } : originalProps;
+    const errors = trial ? { onError: trial.onError } : {};
     // A same-zoom Redux update can be memoized away. Subscribe at the actual
     // MapContainer boundary so external policy changes construct new layers.
     // This requests work only; provenance still comes from produced layers.
@@ -49,8 +55,8 @@ function CaptureMapContainerFactory(...deps: Parameters<typeof MapContainerFacto
       },
     };
     return <MapContainer {...props} deckRenderCallbacks={deckRenderCallbacks} getMapboxRef={bottomRef} onDeckInitialized={desktopPreview ? undefined : deckInitialized}
-      bottomMapContainerProps={{ ...props.bottomMapContainerProps, ...(bottom ? { mapStyle: bottom.style } : {}) }}
-      topMapContainerProps={{ ...props.topMapContainerProps, ...(top ? { mapStyle: top.style } : {}), ref: topRef }} />;
+      bottomMapContainerProps={{ ...props.bottomMapContainerProps, ...errors, ...(bottom ? { mapStyle: bottom.style } : {}) }}
+      topMapContainerProps={{ ...props.topMapContainerProps, ...errors, ...(top ? { mapStyle: top.style } : {}), ref: topRef }} />;
   }
   CaptureMapContainer.displayName = "MaonoCaptureRenderGeneration";
   return CaptureMapContainer;
