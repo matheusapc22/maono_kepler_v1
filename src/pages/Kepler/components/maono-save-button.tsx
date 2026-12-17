@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSelector, useStore } from "react-redux";
 import { useNavigate, useParams } from "react-router";
 import { useSession } from "../../../auth/session.ts";
@@ -60,7 +60,7 @@ const MaonoSaveButton: React.FC = () => {
   const expectedRevisionRef = useRef<{ route: string; revision: number } | null>(null);
   if (context?.capabilities?.saveMap && expectedRevisionRef.current?.route !== routeKey) expectedRevisionRef.current = { route: routeKey, revision: Number(context?.version ?? context?.project?.configRevision ?? 0) };
   const operationInFlightRef = useRef(false);
-  const previewCaptures = useRef(new Map<string, PreparedPreviewCapture>());
+  const previewCaptures = useRef(new Map<string, PreparedPreviewCapture & { handoff: { confirmed: boolean } }>());
   const previewMessageOwnerRef = useRef<PreviewMessageOwner | null>(null);
   function releasePreparedPreview(operationId: string) {
     previewCaptures.current.get(operationId)?.cancel();
@@ -106,8 +106,9 @@ const MaonoSaveButton: React.FC = () => {
     window.open(`/projects?cc_org=${encodeURIComponent(organizationId)}`, "_blank", "noopener,noreferrer");
   }
 
-  // Observe edits synchronously, before React rendering. Only a Save click serializes/persists a snapshot.
-  useEffect(() => {
+  // Stop observing before MapUrlLoader's passive unmount cleanup removes
+  // datasets and resets clustering. Those actions are not user edits.
+  useLayoutEffect(() => {
     const observer = createSaveEditGeneration(reduxStore.getState()?.demo?.keplerGl?.map);
     const baseGeneration = editGeneration.current;
     const unsubscribe = reduxStore.subscribe(() => {
@@ -187,11 +188,18 @@ const MaonoSaveButton: React.FC = () => {
     if (!ASYNC_THUMBNAIL_ENABLED) return;
     const roots = document.querySelectorAll<HTMLElement>(".maono-kepler-viewport");
     const root = roots.length === 1 ? roots[0] : null;
-    previewCaptures.current.set(saveOperationId, prepareProjectThumbnailCapture({
-      actorId, organizationId, saveOperationId, root, editorSessionId: editorSessionId.current, editGeneration: clicked.generation,
+    const generation = clicked.generation;
+    const handoff = { confirmed: false };
+    const capture = prepareProjectThumbnailCapture({
+      actorId, organizationId, saveOperationId, root, editorSessionId: editorSessionId.current, editGeneration: generation,
       mapState: clicked.mapState, savedConfig: clicked.config, mountDesktop: mountDesktopPreview,
-      isCurrent: () => contextRef.current === route && editGeneration.current === clicked.generation,
-    }));
+      // Kepler mutates layer instances in place. Handoff releases ONLY the
+      // editor mount check. Editing before freeze must invalidate the frame
+      // even when the editor is subsequently unmounted.
+      isCurrent: () => editGeneration.current === generation &&
+        (handoff.confirmed || (Boolean(root?.isConnected) && contextRef.current === route)),
+    });
+    previewCaptures.current.set(saveOperationId, { ...capture, handoff });
   }
   function phaseChanged() {
     setFeedback(null); setSaved(false);
@@ -218,6 +226,7 @@ const MaonoSaveButton: React.FC = () => {
     previewCaptures.current.delete(snapshot.manifest.operationId);
     if (!ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
     if (ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
+      if (capture && matches && revision > 0) capture.handoff.confirmed = true;
       const previewSnapshot = previewSnapshotWithoutPayload(snapshot);
       void enqueueProjectThumbnailJob({ snapshot: previewSnapshot, data: { receipt: result.data?.operation?.receipt ?? result.data?.receipt }, capture,
         isCurrent: () => isPreviewSessionCurrent(previewSnapshot.scope.actorId, previewSnapshot.scope.organizationId),

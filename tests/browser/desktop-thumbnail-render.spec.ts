@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { canvasGeometry, expectStableCanvas, openLayers, openMap, panel, ready, seedConfig } from './fixtures/map-panel-minimal';
+import { canvasGeometry, expectStableCanvas, openLayers, openMap, panel, rail, ready, rows, seedConfig } from './fixtures/map-panel-minimal';
 import { mapPixelDifference } from './fixtures/map-pixel-difference';
 
 // Real compiled editor, renderer, PNG encoder and upload. Only the transport
@@ -151,12 +151,14 @@ test('one save renders the same independent desktop preview from a phone and a d
         await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'saved');
         await expect(button).toBeEnabled();
         await expect.poll(() => fixture.previews.attempts, { timeout: 30_000 }).toBe(1);
+        await expect(panel(page).locator('.maono-layer-panel__preview-progress')).toHaveText('Enviando prévia…');
         expect(fixture.previews.uploads).toHaveLength(0);
         await expectStableCanvas(page, before);
       } finally { release(); }
 
       await expect.poll(() => fixture.previews.uploads.length, { timeout: 15_000 }).toBe(1);
       await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-preview-state', 'READY');
+      await expect(panel(page).locator('.maono-layer-panel__preview-progress')).toHaveCount(0);
       await expect(host).toHaveCount(0);
       const render = await probe.evaluate(finish => finish());
       await probe.dispose();
@@ -201,6 +203,102 @@ test('one save renders the same independent desktop preview from a phone and a d
   }
 });
 
+for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a frame mutated by a later unsaved edit' : 'finishes its independent frame'} after returning to the project list`, async ({ page, browserName }, info) => {
+  test.skip(browserName !== 'chromium', 'Mobile layout and controlled font readiness in Chromium.');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const seed = seedConfig(1);
+  seed.datasets[0].data.allData = landmarks;
+  seed.config.visState.layers[0].config.visConfig.radius = 26;
+  const fixture = await openMap(page, { seed });
+  await openLayers(page);
+  const host = page.locator('[data-maono-desktop-preview]');
+
+  // Hold the frame before its first pixel copy. A delayed upload alone would
+  // only exercise the path where the PNG was already frozen before navigation.
+  const fonts = await page.evaluateHandle(() => {
+    const set = document.fonts;
+    const ready = set.ready;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const held = () => Boolean(document.querySelector('[data-maono-desktop-preview]'));
+    let waiting = false;
+    let encodes = 0;
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (...args: Parameters<typeof encode>) {
+      if (held() && this.width === 960 && this.height === 540) encodes++;
+      return encode.apply(this, args);
+    };
+    Object.defineProperty(set, 'status', { configurable: true, get: () => held() ? 'loading' : 'loaded' });
+    Object.defineProperty(set, 'ready', { configurable: true, get() {
+      if (!held()) return ready;
+      waiting = true;
+      return gate.then(() => ready);
+    } });
+    return {
+      waiting: () => waiting,
+      release() {
+        Reflect.deleteProperty(set, 'status');
+        Reflect.deleteProperty(set, 'ready');
+        release();
+      },
+      finish() {
+        HTMLCanvasElement.prototype.toBlob = encode;
+        return encodes;
+      },
+    };
+  });
+  try {
+    await panel(page).locator('[data-panel-save-proxy="primary"]').click();
+    await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'saved');
+    await expect.poll(() => fonts.evaluate(gate => gate.waiting())).toBe(true);
+    const progress = panel(page).locator('.maono-layer-panel__preview-progress');
+    await expect(progress).toHaveText('Preparando prévia…');
+    if (edit) {
+      // Kepler can mutate an existing layer instance in place. A pending
+      // render that may now hide all saved markers must fail closed.
+      await rows(page).first().getByRole('button', { name: /^Ocultar / }).click();
+      await expect(rows(page).first().getByRole('button', { name: /^Mostrar / })).toBeVisible();
+      await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'idle');
+      await expect(progress).toHaveCount(0);
+      page.once('dialog', dialog => dialog.type() === 'confirm' && dialog.message().includes('sair sem salvar')
+        ? dialog.accept() : dialog.dismiss());
+    }
+    await rail(page).getByRole('link', { name: 'Voltar ao início' }).click();
+    await page.waitForURL('**/projects');
+    await expect(page.locator('#root .maono-kepler-viewport')).toHaveCount(0);
+    await expect(host).toHaveCount(1);
+    expect(fixture.previews.attempts).toBe(0);
+  } finally {
+    await fonts.evaluate(gate => gate.release());
+  }
+  await expect(host).toHaveCount(0);
+  const encodes = await fonts.evaluate(gate => gate.finish());
+  await fonts.dispose();
+  expect(fixture.saves).toHaveLength(1);
+  expect(fixture.operationState(fixture.saves[0].operationId)).toBe('PUBLISHED');
+  if (edit) {
+    // Check the encoding boundary as well as transport, so a PNG still
+    // being staged in IndexedDB cannot give this test a false success.
+    expect(encodes).toBe(0);
+    expect(fixture.previews.manifests).toHaveLength(0);
+    expect(fixture.previews.attempts).toBe(0);
+    expect(fixture.previews.uploads).toHaveLength(0);
+    expect(fixture.unexpectedWrites).toEqual([]);
+    expect(fixture.errors).toEqual([]);
+    return;
+  }
+  expect(encodes).toBe(1);
+  await expect.poll(() => fixture.previews.uploads.length, { timeout: 20_000 }).toBe(1);
+  expect(fixture.previews.attempts).toBe(1);
+  const { bytes, manifest } = fixture.previews.uploads[0];
+  expect(manifest).toMatchObject({ saveOperationId: fixture.saves[0].operationId,
+    configChecksum: fixture.manifests[0].contentHash, revision: 2, captureMethod: 'canvas-composite' });
+  await inspectPng(page, bytes);
+  await info.attach('after-navigation.png', { body: bytes, contentType: 'image/png' });
+  expect(fixture.unexpectedWrites).toEqual([]);
+  expect(fixture.errors).toEqual([]);
+});
+
 test('losing the preview WebGL context preserves the save and a subsequent save renders a valid PNG', async ({ page, browserName }, info) => {
   test.skip(browserName !== 'chromium', 'Controlled WebGL loss in the Chromium renderer.');
   const seed = seedConfig(1);
@@ -243,6 +341,7 @@ test('losing the preview WebGL context preserves the save and a subsequent save 
   await expect.poll(() => failure.jsonValue()).toEqual({ injected: true, lost: true, editorLosses: 0 });
   await expect(footer).toHaveAttribute('data-save-state', 'saved');
   await expect(footer).toHaveAttribute('data-preview-state', 'WAITING_CAPTURE', { timeout: 16_000 });
+  await expect(footer.locator('.maono-layer-panel__preview-progress')).toHaveText('Prévia indisponível.');
   await expect(host).toHaveCount(0);
   await expect(save).toBeEnabled();
   await expect(page.locator('[data-maono-save-notice="error"]')).toHaveCount(0);
@@ -259,6 +358,7 @@ test('losing the preview WebGL context preserves the save and a subsequent save 
   await expect.poll(() => fixture.previews.uploads.length, { timeout: 25_000 }).toBe(1);
   await expect(footer).toHaveAttribute('data-save-state', 'saved');
   await expect(footer).toHaveAttribute('data-preview-state', 'READY');
+  await expect(footer.locator('.maono-layer-panel__preview-progress')).toHaveCount(0);
   await expect(host).toHaveCount(0);
   expect(fixture.saves.map(s => s.expectedConfigRevision)).toEqual([1, 2]);
   expect(fixture.revision).toBe(3);

@@ -21,9 +21,10 @@ export type ProjectThumbnailCaptureOptions = {
   /** The exact mounted map viewport, never document/body or another editor. */
   root: HTMLElement;
   editorSessionId: string;
+  saveOperationId?: string;
   editGeneration: number;
-  /** Must compare the saved generation, account/org/project and mounted route.
-   * Checked before/after freeze. Later edits cannot modify already-frozen pixels. */
+  /** Enforce session and generation ownership. A confirmed, independent desktop
+   * render can outlive its editor. The captured surface must stay connected. */
   isCurrent: () => boolean;
   signal?: AbortSignal;
   /** Upper bound for renderer/tiles/fonts/visibility readiness. Default 8s. */
@@ -35,6 +36,7 @@ export type ProjectThumbnailCaptureOptions = {
 
 type ActiveCapture = {
   root: HTMLElement;
+  saveOperationId?: string;
   generation: number;
   controller: AbortController;
   isCurrent: () => boolean;
@@ -52,11 +54,11 @@ async function performCapture(mapState: any, savedConfig: any, options: ProjectT
   const snapshot = prepareThumbnailSnapshot(mapState, savedConfig);
   if (!options.mountDesktop) return captureSurface(mapState, snapshot, options, signal, started);
   assertDesktopCaptureState(mapState, snapshot.savedConfig.config);
-  const current = () => options.root.isConnected && options.isCurrent();
-  const desktop = await options.mountDesktop(mapState, signal, current);
+  if (!options.root.isConnected) throw captureAbortError();
+  const desktop = await options.mountDesktop(mapState, signal, options.isCurrent);
   try {
     return await captureSurface(desktop.state, snapshot, {
-      ...options, root: desktop.root, isCurrent: () => current() && !desktop.failed(),
+      ...options, root: desktop.root, isCurrent: () => options.isCurrent() && !desktop.failed(),
     }, signal, started);
   } finally {
     desktop.release();
@@ -133,13 +135,17 @@ export function captureProjectThumbnail(mapState: any, savedConfig: any, options
   if (["BODY", "HTML"].includes(options.root.tagName)) return Promise.reject(new Error("CAPTURE_EDITOR_ROOT_REQUIRED"));
   if (!options.isCurrent()) return Promise.reject(captureAbortError());
   const existing = activeCaptures.get(options.editorSessionId);
-  if (existing?.generation === options.editGeneration && existing.root === options.root && existing.isCurrent() && !existing.controller.signal.aborted) return existing.result;
+  // A confirmed render may outlive the route. A recycled editor root with
+  // the same generation must never borrow another operation's frame.
+  if (existing?.generation === options.editGeneration && existing.saveOperationId === options.saveOperationId &&
+      existing.root === options.root && existing.isCurrent() && !existing.controller.signal.aborted) return existing.result;
   existing?.controller.abort();
   const controller = new AbortController();
   const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
   if (options.signal?.aborted) controller.abort();
-  const active = { root: options.root, generation: options.editGeneration, controller, isCurrent: options.isCurrent } as ActiveCapture;
+  const active = { root: options.root, saveOperationId: options.saveOperationId,
+    generation: options.editGeneration, controller, isCurrent: options.isCurrent } as ActiveCapture;
   active.result = performCapture(mapState, savedConfig, options, controller.signal).finally(() => {
     options.signal?.removeEventListener("abort", abort);
     if (activeCaptures.get(options.editorSessionId) === active) activeCaptures.delete(options.editorSessionId);

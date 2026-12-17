@@ -22,7 +22,7 @@
   gap: 3px;
 }
 
-.maono-basemap-panel__header span {
+.maono-basemap-panel__header > div > span {
   color: var(--maono-map-gold);
   font-size: 9px;
   font-weight: 900;
@@ -44,6 +44,15 @@
   color: var(--maono-map-muted);
   font-size: 11px;
   line-height: 1.55;
+}
+
+.maono-basemap-panel__touch {
+  display: none;
+}
+
+@media (max-width: 1020px) and (any-pointer: coarse) {
+  .maono-basemap-panel__touch { display: inline; }
+  .maono-basemap-panel__intro { display: none; }
 }
 
 .maono-basemap-panel__styles {
@@ -243,6 +252,11 @@
   background: var(--maono-map-gold);
 }
 
+.maono-basemap-panel__option[aria-busy="true"] .maono-basemap-panel__selection,
+.maono-basemap-panel__option[aria-busy="true"] small {
+  color: var(--maono-map-gold-bright);
+}
+
 .maono-basemap-panel__state {
   padding: 18px 14px;
   border: 1px dashed rgba(117, 129, 150, 0.26);
@@ -255,14 +269,29 @@
 }
 
 .maono-basemap-panel__error {
-  margin: 0 18px 12px;
+  margin: auto 18px 12px;
   padding: 10px 12px;
   border: 1px solid rgba(251, 113, 133, 0.28);
   border-radius: 10px;
   color: #fecdd3;
   background: rgba(127, 29, 29, 0.18);
-  font-size: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
   line-height: 1.45;
+}
+
+.maono-basemap-panel__error button {
+  display: block;
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--maono-map-gold-bright);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
 }
 
 .maono-basemap-panel__footer {
@@ -293,6 +322,29 @@
 
   .maono-basemap-panel__styles {
     padding: 14px;
+  }
+}
+
+/* The floating map tools share the bottom row on narrow phones. */
+@media (max-width: 560px) {
+  body:has(.maono-map-overlay__buttons) .maono-basemap-panel {
+    box-sizing: border-box;
+    padding-bottom: 64px;
+  }
+}
+
+@media (max-height: 460px) {
+  .maono-basemap-panel {
+    overflow-y: auto;
+  }
+
+  .maono-basemap-panel__styles {
+    min-height: 104px;
+  }
+
+  .maono-basemap-panel__header {
+    padding-block: 8px;
+    gap: 4px;
   }
 }
 

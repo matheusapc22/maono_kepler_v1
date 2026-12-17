@@ -92,6 +92,15 @@
   }
 }
 
+/* Keep the modal scrim and its hit target. Sampling a live WebGL surface
+ * through a full-screen blur on each touch/zoom frame is unnecessary. */
+@media (max-width: 1020px) and (pointer: coarse) {
+  .maono-map-panel-host[data-active-panel="basemap"] .maono-map-panel-host__backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
 @media (max-width: 820px) {
   .maono-map-runtime--panel-open .maono-map-topbar,
   .maono-map-runtime--panel-collapsed .maono-map-topbar {

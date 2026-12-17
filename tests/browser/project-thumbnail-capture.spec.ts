@@ -83,6 +83,21 @@ test('in-flight duplicate shares work; newer generation cancels older and releas
   expect(result).toEqual({ identical: true, first: 'AbortError', quality: 'faithful', listeners: 0 });
 });
 
+test('only the same save can share a frame on a reused editor root and generation', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const f = (window as any).captureFixture, env = f.setup();
+    const capture = (saveOperationId: string) =>
+      f.captureProjectThumbnail(env.runtimeState, env.savedConfig, { ...env.options, saveOperationId });
+    const first = capture('original');
+    const duplicate = capture('original');
+    const aborted = first.catch((error: Error) => error.name);
+    const next = capture('replacement');
+    return { shared: first === duplicate, replaced: first !== next, aborted: await aborted,
+      quality: (await next).quality, listeners: env.listeners() };
+  });
+  expect(result).toEqual({ shared: true, replaced: true, aborted: 'AbortError', quality: 'faithful', listeners: 0 });
+});
+
 test('degraded overlay honors filters and rejects unsupported layer approximations', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const f = (window as any).captureFixture, env = f.setup();

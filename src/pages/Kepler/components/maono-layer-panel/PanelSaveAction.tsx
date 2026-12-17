@@ -96,6 +96,20 @@ function invokeAction(id: SaveActionId) {
   }
 }
 
+function previewProgress(state: string) {
+  switch (state) {
+    case "CAPTURING": return "Preparando prévia…";
+    case "LOCAL_READY":
+    case "UPLOADING": return "Enviando prévia…";
+    case "PENDING": return "Processando prévia…";
+    case "RETRY_WAIT": return "Reenvio da prévia pendente.";
+    case "PAUSED": return "Envio da prévia pausado.";
+    case "WAITING_CAPTURE":
+    case "FAILED": return "Prévia indisponível.";
+    default: return "";
+  }
+}
+
 export default function PanelSaveAction() {
   const { context } = useMapPanel();
   const [state, setState] = useState<SaveBridgeState>(INITIAL_STATE);
@@ -159,6 +173,9 @@ export default function PanelSaveAction() {
 
   if (!allowed) return null;
   const primaryLabel = state.primary?.label;
+  const preview = state.saveState === "saved" && !state.message && !state.secondary.length
+    ? previewProgress(state.previewState)
+    : "";
 
   return (
     <footer className="maono-layer-panel__save-footer" data-panel-save-action="true" data-save-state={state.saveState} data-preview-state={state.previewState}>
@@ -194,6 +211,7 @@ export default function PanelSaveAction() {
         </div>
       ) : null}
 
+      {preview && <p className="maono-layer-panel__preview-progress" role="status">{preview}</p>}
       {state.primary && <button
         type="button"
         data-panel-save-proxy="primary"

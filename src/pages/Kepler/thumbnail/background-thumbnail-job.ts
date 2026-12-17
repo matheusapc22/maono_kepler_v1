@@ -24,7 +24,7 @@ export function prepareProjectThumbnailCapture(input: {
     const captureStarted = performance.now();
     let capture: ProjectThumbnailCapture;
     try {
-      capture = await captureProjectThumbnail(input.mapState, input.savedConfig, { root: input.root,
+      capture = await captureProjectThumbnail(input.mapState, input.savedConfig, { root: input.root, saveOperationId: input.saveOperationId,
         editorSessionId: input.editorSessionId, editGeneration: input.editGeneration, mountDesktop: input.mountDesktop,
         isCurrent: () => canPersist() && input.isCurrent(), signal: controller.signal });
     } catch (error) {
@@ -63,6 +63,7 @@ export async function enqueueProjectThumbnailJob(input: {
   const current = () => sessionFence.isCurrent() && (!input.capture || input.capture.isCurrent()) && (!input.isCurrent || input.isCurrent());
   try { await sessionFence.purgeEpoch; } catch { return "CANCELLED" as const; }
   if (!current()) return "CANCELLED" as const;
+  if (input.capture) input.onState?.("CAPTURING");
   const staged = input.capture ? await input.capture.promise : await defaultPreviewSpool.staged(input.snapshot.scope.actorId, input.snapshot.scope.organizationId, input.snapshot.manifest.operationId).catch(() => null);
   if (!current()) return "CANCELLED" as const;
   if (!staged) { input.onState?.("WAITING_CAPTURE", { errorCode: "PREVIEW_CAPTURE_REQUIRED" }); return "WAITING_CAPTURE" as const; }

@@ -79,6 +79,7 @@ type LayoutSnapshot = {
     width: number;
     height: number;
     devicePixelRatio: number;
+    pageScale: number;
   };
   runtime: {
     mode: string | null;
@@ -302,6 +303,7 @@ function captureLayout(reason: string, runtimeEvents: RuntimeEvent[]): LayoutSna
       width: window.innerWidth,
       height: window.innerHeight,
       devicePixelRatio: window.devicePixelRatio,
+      pageScale: window.visualViewport?.scale ?? 1,
     },
     runtime: {
       mode: runtime?.getAttribute("data-map-mode") ?? null,
@@ -405,19 +407,27 @@ export function installMaonoMapLayoutDebug() {
     }
   };
 
-  const handleWebglLost = (event: Event) => {
-    runtimeEvents.push({phase: "webgl-context-lost", capturedAt: new Date().toISOString(), detail: {prevented: event.defaultPrevented}});
-    publish("webgl-context-lost");
-  };
-
-  const handleWebglRestored = () => {
-    runtimeEvents.push({phase: "webgl-context-restored", capturedAt: new Date().toISOString(), detail: {}});
-    publish("webgl-context-restored");
+  const handleWebglContext = (event: Event) => {
+    const canvas = event.target;
+    if (!(canvas instanceof HTMLCanvasElement)) return;
+    const preview = Boolean(canvas.closest("[data-maono-desktop-preview]"));
+    if (!preview && !runtime.contains(canvas)) return;
+    const phase = event.type === "webglcontextlost" ? "webgl-context-lost" : "webgl-context-restored";
+    runtimeEvents.push({
+      phase,
+      capturedAt: new Date().toISOString(),
+      detail: {
+        surface: preview ? "preview" : "editor",
+        pageScale: window.visualViewport?.scale ?? 1,
+        prevented: event.defaultPrevented,
+      },
+    });
+    publish(phase);
   };
 
   window.addEventListener("maono:map-runtime", handleRuntimeEvent);
-  document.addEventListener("webglcontextlost", handleWebglLost, true);
-  document.addEventListener("webglcontextrestored", handleWebglRestored, true);
+  document.addEventListener("webglcontextlost", handleWebglContext, true);
+  document.addEventListener("webglcontextrestored", handleWebglContext, true);
 
   const observer = new MutationObserver((mutations) => {
     if (!mutations.some((mutation) => mutation.type === "attributes" && mutation.attributeName === "data-panel-open")) return;
@@ -443,8 +453,8 @@ export function installMaonoMapLayoutDebug() {
   return () => {
     observer.disconnect();
     window.removeEventListener("maono:map-runtime", handleRuntimeEvent);
-    document.removeEventListener("webglcontextlost", handleWebglLost, true);
-    document.removeEventListener("webglcontextrestored", handleWebglRestored, true);
+    document.removeEventListener("webglcontextlost", handleWebglContext, true);
+    document.removeEventListener("webglcontextrestored", handleWebglContext, true);
     window.cancelAnimationFrame(frameOne);
     window.cancelAnimationFrame(frameTwo);
     delete (window as Window & {__MAONO_MAP_LAYOUT_DEBUG__?: typeof debugApi}).__MAONO_MAP_LAYOUT_DEBUG__;

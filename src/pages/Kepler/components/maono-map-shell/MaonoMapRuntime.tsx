@@ -13,6 +13,7 @@ import { toggleModal, wrapTo } from "@kepler.gl/actions";
 import { useSession } from "../../../../auth/session.ts";
 import PointFromPinWorkflow from "../../change-requests/PointFromPinWorkflow";
 import { useMaonoBasemapController } from "../../engine-adapter/basemap-controller.ts";
+import { BasemapTrialContext } from "../../engine-adapter/basemap-trial-context";
 import { useKeplerEngineAdapter } from "../../engine-adapter";
 import "../../engine-adapter/map-flight.css";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
@@ -203,8 +204,8 @@ export default function MaonoMapRuntime({
     }
 
     function handleTelemetry(event: Event) {
-      const telemetry = event as CustomEvent<{ event?: string }>;
-      if (telemetry.detail?.event === "map_save_succeeded") {
+      const telemetry = event as CustomEvent<{ event?: string; snapshotMatchesCurrent?: boolean }>;
+      if (telemetry.detail?.event === "map_save_succeeded" && telemetry.detail.snapshotMatchesCurrent === true) {
         markClean();
       }
     }
@@ -399,7 +400,9 @@ export default function MaonoMapRuntime({
         </MapPanelHost>
       }
     >
-      {children}
+      <BasemapTrialContext.Provider value={basemapController.trial}>
+        {children}
+      </BasemapTrialContext.Provider>
       {customMapOverlayEnabled ? (
         <>
           <MapOverlayControls />
