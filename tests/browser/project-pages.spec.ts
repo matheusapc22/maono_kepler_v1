@@ -1905,6 +1905,148 @@ test('organization popover: keyboard search/list focus and dismissal remain inde
   await page.keyboard.press('Shift+Tab'); await expect(panel).toHaveCount(0);
 });
 
+async function setupGeneratingProject(page: Page) {
+  const list = deferred();
+  const generation = { thumbnailStatus: 'PENDING', jobState: 'PROCESSING', configRevision: 1 };
+  const project = { ...projects[1], ...generation, favorite: true };
+  await setup(page, { dataset: [project], recentIds: [project.id], beforeList: () => list.promise });
+  await page.route('**/thumbnail/status', route => route.fulfill({ json: { ok: true, ...generation } }));
+  list.resolve();
+}
+
+test('desktop generation: preserve the illustrated grid for a fine pointer', async ({ page }) => {
+  await setupGeneratingProject(page);
+  const preview = cards(page).locator('.mm-project-card__preview');
+  await expect(preview.locator('.mm-project-map-placeholder > svg')).toBeVisible();
+  await expect(preview.locator('.mm-project-map-placeholder__status')).toBeVisible();
+});
+
+for (const width of [390, 980]) {
+  test(`touch generation: static surface across lists, searches and reload at ${width}px`, async ({ browser, browserName, baseURL }, testInfo) => {
+    const page = await browser.newPage({
+      baseURL, viewport: { width, height: 844 }, hasTouch: true, isMobile: browserName === 'chromium',
+    });
+    try {
+      await setupGeneratingProject(page);
+      const preview = cards(page).locator('.mm-project-card__preview');
+      const checkSurface = async () => {
+        await expect(preview).toHaveAttribute('data-preview-presentation', 'generation-svg');
+        const grid = preview.locator('.mm-project-map-placeholder > svg');
+        await expect(grid).toHaveCSS('display', 'none');
+        expect(await grid.evaluate(el => el.getClientRects().length)).toBe(0);
+        expect(await preview.evaluate(el => getComputedStyle(el, '::after').content)).toBe('none');
+        await expect(preview.locator('.mm-project-card__favorite')).toBeVisible();
+        await expect(preview.locator('.mm-project-card__more')).toBeVisible();
+      };
+      for (const section of ['Todos os Projetos', 'Recentes', 'Favoritos']) {
+        await openSection(page, section);
+        await checkSurface();
+        if (section === 'Todos os Projetos') {
+          await filters(page).getByLabel('Buscar', { exact: true }).fill('ausente');
+          await apply(page);
+          await expectCount(page, 0, 0);
+          await page.getByRole('button', { name: 'Limpar filtros', exact: true }).click();
+        } else {
+          const search = page.getByRole('textbox', { name: 'Buscar projetos', exact: true });
+          await search.fill('ausente');
+          await expectCount(page, 0, 0);
+          await search.fill('');
+        }
+        await checkSurface();
+        await preview.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: testInfo.outputPath(`${width}-${section}.png`) });
+      }
+      await openSection(page, 'Todos os Projetos');
+      await checkSurface();
+      await page.reload();
+      await checkSurface();
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+test('touch generation: keep a static surface during scrolling until the image decodes', async ({ browser, browserName, baseURL }, testInfo) => {
+  const page = await browser.newPage({
+    baseURL, viewport: { width: 360, height: 690 }, hasTouch: true, isMobile: browserName === 'chromium',
+  });
+  const list = deferred(), ready = deferred(), image = deferred();
+  const pending = {
+    ...projects[1], name: 'A'.repeat(120), thumbnailStatus: 'PENDING', jobState: 'PROCESSING', configRevision: 1,
+  };
+  try {
+    await setup(page, { dataset: [projects[0], pending, projects[2]], beforeList: () => list.promise });
+    await page.route('**/thumbnail/status', async route => {
+      await ready.promise;
+      await route.fallback();
+    });
+    await page.route(url => url.pathname.endsWith('/thumbnail'), async route => {
+      await image.promise;
+      await route.fallback();
+    });
+    list.resolve();
+    const region = cards(page).filter({ hasText: pending.name }).locator('.mm-project-card__media-region');
+    const preview = region.locator('.mm-project-card__preview');
+    const status = region.locator(':scope > .mm-loading-status.is-prolonged');
+    await expect(preview).toHaveAttribute('data-preview-presentation', 'generation-svg');
+    await preview.scrollIntoViewIfNeeded();
+    const grid = preview.locator('.mm-project-map-placeholder > svg');
+    const badge = preview.locator('.mm-project-map-placeholder__status');
+    await expect(grid).toHaveCSS('display', 'none');
+    await expect(badge).toBeVisible();
+    await expect(region).toHaveCSS('transform', 'none');
+    await expect(preview.locator('.mm-project-card__favorite svg')).toBeVisible();
+    await expect(preview.locator('.mm-project-card__more svg')).toBeVisible();
+    const before = await region.boundingBox();
+    await expect(status).toContainText('continua em preparação', { timeout: 15_000 });
+    await expect(status).toBeVisible();
+    await expect(badge).toBeHidden();
+    await expect(preview).toHaveAttribute('aria-busy', 'true');
+    const more = preview.locator('.mm-project-card__more');
+    await page.setViewportSize({ width: 320, height: 690 });
+    const actions = await more.boundingBox();
+    expect((await status.boundingBox())!.y).toBeGreaterThan(actions!.y + actions!.height);
+    expect(await status.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await status.ariaSnapshot()).toContain(`A prévia do projeto ${pending.name} continua em preparação.`);
+    await page.setViewportSize({ width: 360, height: 690 });
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await region.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await expect(grid).toHaveCSS('display', 'none');
+      await expect(status).toBeInViewport();
+    }
+    if (browserName === 'chromium') {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
+      await expect.poll(() => page.evaluate(() => visualViewport?.scale)).toBeCloseTo(2);
+      await page.screenshot({ path: testInfo.outputPath('generation-200.png') });
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
+    }
+    await more.tap();
+    await expect(page.getByRole('menuitem', { name: 'Editar informações' })).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    ready.resolve();
+    await expect(preview.locator('img')).toHaveClass('is-loading');
+    await expect(grid).toHaveCSS('display', 'none');
+    image.resolve();
+    await expect(preview.locator('img')).toHaveClass('is-loaded');
+    await expect(preview.locator('img')).toBeVisible();
+    await expect(grid).toHaveCount(0);
+    await expect(preview).toHaveAttribute('aria-busy', 'false');
+    await expect(status).toHaveCount(0);
+    await expect(region).toHaveCSS('contain', 'none');
+    await expect(region).toHaveCSS('isolation', 'auto');
+    await expect(region).toHaveCSS('transform', 'none');
+    expect(await region.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+  } finally {
+    list.resolve();
+    ready.resolve();
+    image.resolve();
+    await page.close();
+  }
+});
+
 for (const viewport of [{ width: 980, height: 1878 }, { width: 390, height: 844 }]) {
   test(`touch preview: keep the pending image contained and controls usable at ${viewport.width}px`, async ({ browser, browserName, baseURL }, testInfo) => {
     const page = await browser.newPage({ baseURL, viewport, hasTouch: true, isMobile: browserName === 'chromium' });
@@ -1923,6 +2065,7 @@ for (const viewport of [{ width: 980, height: 1878 }, { width: 390, height: 844 
       await expect(preview).toHaveAttribute('aria-busy', 'true');
       await preview.scrollIntoViewIfNeeded();
       await expect(preview).toHaveCSS('contain', 'paint');
+      await expect(cards(page).locator('.mm-project-card__media-region')).toHaveCSS('transform', 'none');
       const more = preview.locator('.mm-project-card__more');
       if (await page.evaluate(() => CSS.supports('backdrop-filter', 'blur(1px)'))) {
         for (const button of [more, preview.locator('.mm-project-card__favorite')]) {
