@@ -1,10 +1,15 @@
+import { centralNotificationEpochEnabled, openingWitness, stampCommand } from './central-notification-epoch.js';
+import { getTicketCommandCapability, isTicketCommandsEnabled } from "./ticket-command-readiness.js";
 import { ticketWipGuard } from "./ticket-flow.js";
-import { getDb, getTableColumns, tableExists } from "./organizations.js";
+import { getDb, tableExists } from "./organizations.js";
 import {
   assertTicketTriageWriteReady, isTicketTriageEnabled, normalizeTicketTriage,
-  hasTicketTriagePayload, TICKET_TRIAGE_COLUMNS,
+  hasTicketTriagePayload,
 } from "./ticket-triage.js";
 import { getTicketOrThrow, validateTicketCreatePayload, validateTicketPatchPayload } from "./ticket-center.js";
+
+export { getTicketCommandCapability, isTicketCommandsEnabled };
+export { hasTicketCommandSchema } from "./ticket-command-readiness.js";
 
 export const TICKET_COMMAND_TRANSITIONS = Object.freeze({
   new: ["open", "closed"], open: ["in_progress", "closed"],
@@ -13,17 +18,6 @@ export const TICKET_COMMAND_TRANSITIONS = Object.freeze({
 export const TICKET_CLOSURE_OUTCOMES = Object.freeze([
   "resolved", "answered", "fulfilled", "rejected", "duplicate", "withdrawn", "no_action",
 ]);
-const COMMAND_COLUMNS = ["version", "last_command_id", "current_cycle_number", "current_cycle_json", "active_wait_json", "closure_json", "next_action", "tombstoned_at"];
-const COMMAND_TABLE_COLUMNS = {
-  ticket_commands: ["id", "organization_id", "actor_user_id", "operation", "idempotency_key", "request_hash", "result_json", "response_status", "created_at"],
-  ticket_cycles: ["organization_id", "ticket_id", "cycle_number", "origin", "opened_at", "opened_by", "closed_at", "closure_json"],
-  ticket_wait_intervals: ["id", "organization_id", "ticket_id", "cycle_number", "reason", "responsible_id", "started_at", "ended_at", "expected_at", "next_action", "end_reason", "ended_by"],
-  ticket_command_backfills: ["organization_id", "status", "schema_version", "source_count", "canonical_count", "pending_count", "skipped_count", "last_legacy_id", "completed_at", "updated_at", "last_run_id"],
-  ticket_command_outbox: ["id", "command_id", "organization_id", "ticket_id", "event_id", "event_type", "payload", "status", "created_at"],
-  audit_logs: ["user_id", "project_id", "action", "details", "created_at"],
-};
-const REQUIRED_TRIGGERS = ["ticket_core_version_legacy_update", "ticket_version_monotonic", "ticket_lifecycle_requires_command", "ticket_events_no_update", "ticket_events_no_delete", "ticket_event_correction_scope", "ticket_audit_no_update", "ticket_audit_no_delete"];
-const REQUIRED_INDEXES = ["idx_ticket_id_org", "idx_ticket_events_command", "idx_ticket_wait_open", "idx_ticket_command_outbox_pending"];
 const STATE_FIELDS = Object.freeze({
   id: "id", organizationId: "organization_id", code: "code", subject: "subject", description: "description",
   status: "status", priority: "priority", category: "category", assignedToId: "assigned_to",
@@ -65,45 +59,6 @@ async function hash(value) {
   const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-export function isTicketCommandsEnabled(env) {
-  return String(env?.MAONO_TICKET_COMMANDS_ENABLED || "").trim().toLowerCase() === "true";
-}
-
-export async function getTicketCommandCapability(env, organizationId) {
-  if (!isTicketCommandsEnabled(env) || !isTicketTriageEnabled(env)) return false;
-  try {
-    const columns = await getTableColumns(env, "organization_tickets");
-    if (![...TICKET_TRIAGE_COLUMNS, ...COMMAND_COLUMNS].every((column) => columns.has(column))) return false;
-    const eventColumns = await getTableColumns(env, "ticket_events");
-    if (!["command_id", "entity_version", "corrects_event_id"].every((column) => eventColumns.has(column))) return false;
-    for (const [table, expected] of Object.entries(COMMAND_TABLE_COLUMNS)) {
-      if (!(await tableExists(env, table))) return false;
-      const actual = await getTableColumns(env, table);
-      if (!expected.every((column) => actual.has(column))) return false;
-    }
-    const schemaObjects = await getDb(env).prepare("SELECT type, name FROM sqlite_master WHERE type IN ('trigger','index')").all();
-    const present = new Set((schemaObjects?.results || []).map((row) => `${row.type}:${row.name}`));
-    if (!REQUIRED_TRIGGERS.every((name) => present.has(`trigger:${name}`)) ||
-        !REQUIRED_INDEXES.every((name) => present.has(`index:${name}`))) return false;
-    const marker = await getDb(env).prepare(`SELECT * FROM ticket_command_backfills
-      WHERE organization_id = ? AND status = 'ready' AND schema_version = 1
-        AND pending_count = 0 AND skipped_count = 0 AND completed_at IS NOT NULL`).bind(organizationId).first();
-    if (!marker) return false;
-    if (await tableExists(env, "tickets")) {
-      const legacy = await getTableColumns(env, "tickets");
-      if (!legacy.has("id") || !legacy.has("organization_id")) return false;
-      const pending = await getDb(env).prepare(`SELECT 1 AS pending FROM tickets legacy
-        WHERE legacy.organization_id = ? ${legacy.has("active") ? "AND (legacy.active = 1 OR legacy.active IS NULL)" : ""}
-        AND NOT EXISTS (SELECT 1 FROM organization_tickets t WHERE t.organization_id = ? AND t.legacy_ticket_id = legacy.id)
-        LIMIT 1`).bind(organizationId, organizationId).first();
-      if (pending) return false;
-    }
-    return true;
-  } catch (error) {
-    if (error?.code === "TABLE_NOT_FOUND") return false;
-    throw error;
-  }
 }
 export async function assertTicketCommandReady(env, organizationId) {
   if (!isTicketCommandsEnabled(env)) throw commandError("Este fluxo de atendimento ainda não está habilitado. Recarregue a Central.", 503, "TICKET_COMMANDS_DISABLED");
@@ -291,6 +246,7 @@ async function mutate(env, organizationId, ticketId, user, payload, request, bui
     metadata: { before: canonicalTicketState(current), after: canonicalTicketState(after), ...change.metadata, ...wipGuard.metadata },
     correctsEventId: change.correctsEventId,
   }));
+  if (centralNotificationEpochEnabled(env)) statements.push(stampCommand(db,commandId,organizationId,false));
   await db.batch(statements);
   const persisted = await loadCommand(env, commandId);
   if (!persisted) {
@@ -353,16 +309,19 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
       SELECT organization_id,id,1,'created',?,? FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(timestamp, user.id, organizationId, commandId),
     db.prepare(`UPDATE ticket_commands SET result_json = (SELECT ${resultSql()} FROM organization_tickets t WHERE t.organization_id = ? AND t.last_command_id = ?) WHERE id = ?`).bind(organizationId, commandId, commandId),
     db.prepare(`INSERT INTO ticket_events(organization_id,ticket_id,event_type,actor_user_id,metadata,created_at,command_id,entity_version)
-      SELECT organization_id,id,'ticket.created',?,json_object('after',${stateSql("organization_tickets")}),?,?,version
+      SELECT organization_id,id,'ticket.created',?,json_object('after',${stateSql("organization_tickets")}
+        ${centralNotificationEpochEnabled(env) ? `, 'centralOpeningV1',${openingWitness}` : ''}),?,?,version
       FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(user.id, timestamp, commandId, organizationId, commandId),
     db.prepare(`INSERT INTO audit_logs(user_id,project_id,action,details,created_at)
       SELECT ?,NULL,'ticket.created',json_object('organizationId',organization_id,'resourceType','ticket','resourceId',id,'commandId',?,'result','success'),?
       FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(user.id, commandId, timestamp, organizationId, commandId),
     db.prepare(`INSERT INTO ticket_command_outbox(id,command_id,organization_id,ticket_id,event_id,event_type,payload,status,created_at)
-      SELECT ?,?,t.organization_id,t.id,e.id,e.event_type,json_object('eventId',e.id,'ticketId',t.id,'version',t.version),'pending',?
+      SELECT ?,?,t.organization_id,t.id,e.id,e.event_type,json_object('eventId',e.id,'ticketId',t.id,'version',t.version
+        ${centralNotificationEpochEnabled(env) ? `,'centralEnrollment',(SELECT management_create_key FROM organizations WHERE id=t.organization_id)` : ''}),'pending',?
       FROM organization_tickets t JOIN ticket_events e ON e.command_id = ? AND e.ticket_id = t.id
       WHERE t.organization_id = ? AND t.last_command_id = ?`).bind(uuid(), commandId, timestamp, commandId, organizationId, commandId),
   ];
+  if (centralNotificationEpochEnabled(env)) statements.push(stampCommand(db,commandId,organizationId,true));
   try { await db.batch(statements); }
   catch (error) {
     const winner = await existing();

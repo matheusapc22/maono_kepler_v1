@@ -19,3 +19,6 @@
 .maono-notice-actions{display:flex;gap:8px;flex-wrap:wrap}
 .maono-notice-content>button{margin:6px 6px 0 0}
 @media(max-width:480px){.maono-notice-board{left:8px!important;max-height:calc(100dvh - 80px)}.maono-notice-trigger{width:32px;height:32px}}
+
+.maono-notice-preference{display:flex;align-items:center;gap:8px;margin:10px 0;min-height:28px}
+.maono-notice-preference input{accent-color:var(--maono-accent,#c5a059);margin:0}

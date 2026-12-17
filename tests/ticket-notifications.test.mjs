@@ -336,3 +336,279 @@ test('0041 upgrades existing recipient rows without changing delivery history; r
  assert.throws(()=>db.sqlite.exec(sql),/duplicate column/i);assert.deepEqual(db.rows('ticket_notifications'),upgraded);
  assert.equal(db.sqlite.prepare('PRAGMA quick_check').get().quick_check,'ok');assert.deepEqual(db.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+const centralCutoff='2026-02-01T00:00:00.000Z';
+async function epochFixture(t) {
+ const f=await fixture(t,{recipientState:true});
+ f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n1_organization_preparation.sql'));
+ f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n2_notification_epoch.sql'));
+ f.db.sqlite.exec(source('../scripts/migrations/candidates/central_n2_recipient_preferences.sql'));
+ // Synthetic managed activation. Keep the isolated delivery fixture independent
+ // of the management HTTP tests, but include the actual 0042 tables.
+ f.db.sqlite.exec(source('../migrations/0007_create_organization_limit_requests.sql'));
+ f.db.sqlite.exec(source('../migrations/0042_organization_management.sql'));
+ f.db.sqlite.exec(`
+   INSERT INTO organization_management_operations(id,actor_id,idempotency_key,payload_hash,kind,payload_json)
+   VALUES('enroll',1,'fixture','fixture','create','[{"centralCustomer":true,"centralSetup":"activate"}]');
+   INSERT INTO organization_management_operation_items(operation_id,item_index,state,result_json,updated_at)
+   VALUES('enroll',0,'succeeded','{"id":1,"centralPrepared":true,"centralNoticesActivated":true}','2026-02-01T00:00:00.000Z');
+   UPDATE organizations SET management_create_key='enroll:0' WHERE id=1;
+ `);
+ f.db.sqlite.prepare('UPDATE organizations SET central_prepared_at=?, central_notice_cutoff_at=? WHERE id=1')
+   .run('2026-01-31T00:00:00.000Z',centralCutoff);
+ f.db.sqlite.prepare('UPDATE organization_tickets SET created_at=? WHERE id=?')
+   .run('2026-01-20T00:00:00.000Z',f.ticket.id);
+ f.db.sqlite.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+ f.env.MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED='true';
+ delete f.env.MAONO_TICKET_NOTIFICATION_ORGANIZATION_IDS;
+ delete f.env.MAONO_TICKET_NOTIFICATION_START_AT;
+ return f;
+}
+async function epochTicket(env,key) {
+ return (await executeTicketCreate(env,1,COMMAND_ACTORS.owner,payload,request(key))).ticket;
+}
+for(const reactivateBeforeCommit of [false,true]) {
+ test(`N2a pause fence denies final writes with reactivateBeforeCommit=${reactivateBeforeCommit}`,async t=>{
+  const {db,ticket:old,env}=await epochFixture(t);
+  const open=await epochTicket(env,'n2-race');
+  let seen;
+  db.beforeNextBatch(sqlite=>{
+   seen=sqlite.prepare('SELECT status,notification_token FROM ticket_command_outbox WHERE ticket_id=?').get(open.id);
+   assert.equal(seen.status,'processing');
+   assert.ok(seen.notification_token);
+   sqlite.exec('UPDATE organizations SET active=0 WHERE id=1');
+   if(reactivateBeforeCommit)sqlite.exec('UPDATE organizations SET active=1 WHERE id=1');
+  });
+  const attempt=await consumeTicketNotifications(env);
+  assert.equal(attempt.claimed,1);
+  assert.equal(attempt.delivered,0);
+  assert.equal(attempt.epochBlocked,1);
+  const denied=db.rows('ticket_command_outbox').find(row=>row.ticket_id===open.id);
+  assert.equal(denied.status,'failed');
+  assert.equal(denied.notification_error,'CENTRAL_EPOCH_INELIGIBLE');
+  assert.equal(denied.notification_completed_at,null);
+  assert.equal(db.rows('ticket_notifications').length,0);
+  db.sqlite.exec('UPDATE organizations SET active=1 WHERE id=1');
+  assert.equal((await consumeTicketNotifications(env)).claimed,0);
+  const fresh=await epochTicket(env,'n2-fresh');
+  assert.equal((await consumeTicketNotifications(env)).delivered,1);
+  assert.deepEqual(db.rows('ticket_notifications').map(row=>row.ticket_id),[fresh.id]);
+  assert.equal(db.rows('ticket_command_outbox').find(row=>row.ticket_id===old.id).status,'pending');
+  assert.equal((await consumeTicketNotifications(env)).delivered,0);
+ });
+}
+
+test('N2a excludes new activity on a pre-cutoff ticket and keeps prior delivery history',async t=>{
+ const {db,ticket:old,env}=await epochFixture(t);
+ const fresh=await epochTicket(env,'n2-history');
+ assert.equal((await consumeTicketNotifications(env)).delivered,1);
+ const history=db.rows('ticket_notifications');
+ assert.equal(history[0].ticket_id,fresh.id);
+ db.sqlite.exec('UPDATE organizations SET active=0 WHERE id=1');
+ db.sqlite.exec('UPDATE organizations SET active=1 WHERE id=1');
+ const ctx=await resolveTicketConversationContext(env,1,old.id,COMMAND_ACTORS.owner);
+ await createTicketMessage(env,ctx,{body:'Resposta em chamado anterior à ativação',kind:'response'},request('n2-old-msg'));
+ const newerEvent=db.rows('ticket_command_outbox').filter(row=>row.ticket_id===old.id).at(-1);
+ assert.equal(newerEvent.central_notice_epoch,null);
+ assert.equal((await consumeTicketNotifications(env)).claimed,0);
+ assert.deepEqual(db.rows('ticket_notifications'),history);
+});
+
+test('N2a stamps no event during pause, and expired reserved work does not replay',async t=>{
+ const {db,env}=await epochFixture(t);
+ const fresh=await epochTicket(env,'n2-before-pause');
+ const before=db.rows('ticket_command_outbox').find(row=>row.ticket_id===fresh.id);
+ db.sqlite.prepare("UPDATE ticket_command_outbox SET status='processing',notification_token='offline',notification_lease_until='2026-01-01T00:00:00.000Z' WHERE id=?").run(before.id);
+ db.sqlite.exec('UPDATE organizations SET active=0 WHERE id=1');
+ const ctx=await resolveTicketConversationContext(env,1,fresh.id,COMMAND_ACTORS.owner);
+ await createTicketMessage(env,ctx,{body:'Nota de teste durante pausa',kind:'response'},request('n2-paused-msg'));
+ const event=db.rows('ticket_command_outbox').find(row=>row.ticket_id===fresh.id&&row.id!==before.id);
+ assert.ok(event);
+ assert.equal(event.central_notice_epoch,null);
+ db.sqlite.exec('UPDATE organizations SET active=1 WHERE id=1');
+ assert.equal((await consumeTicketNotifications(env)).claimed,0);
+ assert.equal(db.rows('ticket_notifications').length,0);
+});
+
+test('N2a rejects missing schema and combined product/protected-pilot modes without writes',async t=>{
+ const {db,env}=await epochFixture(t);
+ env.MAONO_TICKET_NOTIFICATION_ORGANIZATION_IDS='1';
+ env.MAONO_TICKET_NOTIFICATION_START_AT='2026-01-01T00:00:00.000Z';
+ env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON=JSON.stringify({runId:'11111111-1111-4111-8111-111111111111',organizationId:1,managerId:1,
+  startAt:env.MAONO_TICKET_NOTIFICATION_START_AT,endAt:'2026-01-01T03:30:00.000Z',maxEvents:2,maxAttempts:1,batchSize:1});
+ const before=db.snapshot();await assert.rejects(()=>consumeTicketNotifications(env),e=>e.code==='CENTRAL_NOTIFICATION_MODES_CONFLICT');
+ assert.deepEqual(db.snapshot(),before);
+ delete env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON;
+ db.sqlite.exec('DROP TRIGGER central_notice_epoch_on_activity_change');
+ await assert.rejects(()=>consumeTicketNotifications(env),e=>e.code==='CENTRAL_NOTIFICATION_EPOCH_SCHEMA_REQUIRED');
+ assert.deepEqual(db.snapshot(),before);
+});
+
+test('N2b product inbox discovers eligibility without configured IDs and keeps only product history',async t=>{
+ const {db,env,ticket:old}=await epochFixture(t);
+ assert.equal(env.MAONO_TICKET_NOTIFICATION_ORGANIZATION_IDS,undefined);
+ assert.equal(env.MAONO_TICKET_NOTIFICATION_START_AT,undefined);
+ const eligible=await epochTicket(env,'n2b-inbox');
+ const foreign=(await executeTicketCreate(env,2,COMMAND_ACTORS.otherOwner,{...payload,assignedTo:null},request('n2b-foreign'))).ticket;
+ assert.equal((await consumeTicketNotifications(env)).delivered,1);
+ const product=await inbox(env);
+ assert.equal(product.enabled,true);
+ assert.equal(product.unread,1);
+ assert.deepEqual(product.items.map(row=>row.ticketId),[eligible.id]);
+ assert.equal((await listTicketNotifications(env,2,COMMAND_ACTORS.otherOwner)).enabled,false);
+ for(const id of [old.id,foreign.id]) {
+  assert.ok(db.rows('ticket_command_outbox').filter(row=>row.ticket_id===id)
+    .every(row=>row.notification_attempts===0));
+ }
+});
+
+test('N2b global stop prevents a claimed write and reopening does not drain held events',async t=>{
+ const {db,env}=await epochFixture(t);
+ const old=await epochTicket(env,'global-held');
+ db.beforeNextBatch(sqlite=>{
+   assert.equal(sqlite.prepare("SELECT status FROM ticket_command_outbox WHERE ticket_id=?").get(old.id).status,'processing');
+   sqlite.exec('UPDATE central_notice_settings SET enabled=0 WHERE id=1');
+ });
+ const stopped=await consumeTicketNotifications(env);
+ assert.equal(stopped.delivered,0);
+ assert.equal(stopped.epochBlocked,1);
+ assert.equal(db.rows('ticket_notifications').length,0);
+ const during=await epochTicket(env,'while-gate-closed');
+ assert.equal(db.rows('ticket_command_outbox').find(row=>row.ticket_id===during.id).central_notice_epoch,null);
+ assert.deepEqual(await consumeTicketNotifications(env),{enabled:false,claimed:0});
+ db.sqlite.exec('UPDATE central_notice_settings SET enabled=1 WHERE id=1');
+ const admin={...COMMAND_ACTORS.owner,role:'super_admin'};
+ const denied=db.rows('ticket_command_outbox').find(row=>row.ticket_id===old.id);
+ await assert.rejects(()=>retryTicketNotification(env,1,admin,denied.id),e=>e.code==='TICKET_NOTIFICATION_NOT_FOUND');
+ assert.equal((await consumeTicketNotifications(env)).claimed,0);
+ const fresh=await epochTicket(env,'after-global-reopen');
+ assert.equal((await consumeTicketNotifications(env)).delivered,1);
+ assert.deepEqual((await inbox(env)).items.map(row=>row.ticketId),[fresh.id]);
+});
+
+function changePreferenceHttp(env,db,userId=2,organizationId=1){
+ const cookie=db.sessionCookie(userId,1);
+ const url=`https://cc07.test/api/organizations/${organizationId}/ticket-notifications`;
+ return async body=>{
+  const response=await onRequest({env,params:{id:String(organizationId)},request:new Request(url,{method:'PATCH',
+   headers:{cookie,Origin:'https://cc07.test','Content-Type':'application/json'},body:JSON.stringify(body)})});
+  return {status:response.status,body:await response.json()};
+ };
+}
+
+test('N2 preference is self-service in the authenticated organization and leaves inbox history intact',async t=>{
+ const {db,env}=await epochFixture(t);
+ const set=changePreferenceHttp(env,db);
+ const already=await epochTicket(env,'pref-kept');
+ assert.equal((await consumeTicketNotifications(env)).delivered,1);
+ const history=db.rows('ticket_notifications');
+ assert.deepEqual((await inbox(env)).preference,{receivesNotices:true});
+ assert.equal((await set({receivesNotices:false,userId:1})).status,400);
+ assert.equal((await changePreferenceHttp(env,db,2,2)({receivesNotices:false})).status,403);
+ assert.deepEqual(await set({receivesNotices:false}),{status:200,body:{ok:true,preference:{receivesNotices:false}}});
+ assert.deepEqual((await inbox(env)).preference,{receivesNotices:false});
+ const queued=await epochTicket(env,'pref-no-delivery');
+ const report=await consumeTicketNotifications(env);
+ assert.equal(report.delivered,0);assert.equal(report.suppressed,1);
+ assert.deepEqual(db.rows('ticket_notifications'),history);
+ assert.deepEqual((await inbox(env)).items.map(row=>row.ticketId),[already.id]);
+ assert.equal(db.rows('ticket_notification_candidates').find(item=>
+   item.outbox_id===db.rows('ticket_command_outbox').find(row=>row.ticket_id===queued.id).id).state,'suppressed');
+ assert.deepEqual((await inbox(env,COMMAND_ACTORS.owner)).preference,{receivesNotices:true});
+ db.sqlite.exec('DELETE FROM organization_users WHERE organization_id=1 AND user_id=2');
+ assert.equal(db.rows('central_notice_recipient_preferences').length,0);
+ assert.deepEqual(db.rows('ticket_notifications'),history);
+ await assert.rejects(()=>inbox(env),e=>e.code==='TICKET_NOTIFICATION_FORBIDDEN');
+});
+
+for (const reenable of [false,true]) test(`N2 preference commit race blocks reserved notice (reenable=${reenable})`,async t=>{
+ const {db,env}=await epochFixture(t);
+ const set=changePreferenceHttp(env,db);
+ await epochTicket(env,'pref-race-queued');
+ db.beforeNextBatch(async sqlite=>{
+  assert.ok(sqlite.prepare("SELECT id FROM ticket_command_outbox WHERE status='processing'").get());
+  assert.equal((await set({receivesNotices:false})).status,200);
+  if(reenable) assert.equal((await set({receivesNotices:true})).status,200);
+ });
+ const report=await consumeTicketNotifications(env);
+ assert.equal(report.delivered,0);assert.equal(report.suppressed,1);
+ assert.equal(db.rows('ticket_notifications').length,0);
+ if(!reenable) assert.equal((await set({receivesNotices:true})).status,200);
+ const preference=db.rows('central_notice_recipient_preferences')[0];
+ assert.ok(preference.resumed_at);
+ assert.equal((await set({receivesNotices:true})).status,200);
+ assert.deepEqual(db.rows('central_notice_recipient_preferences')[0],preference);
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const next=await epochTicket(env,'pref-race-new');
+ assert.equal((await consumeTicketNotifications(env)).delivered,1);
+ assert.deepEqual((await inbox(env)).items.map(row=>row.ticketId),[next.id]);
+});
+
+test('N2 authorization changes make the batch retry with fresh permissions and no partial delivery',async t=>{
+ const {db,env}=await epochFixture(t);
+ const ticket=await epochTicket(env,'auth-revalidation');
+ db.beforeNextBatch(sqlite=>{
+  sqlite.prepare("INSERT INTO user_permission_denials(user_id,organization_id,permission) VALUES(2,1,'ticket.view')").run();
+ });
+ const report=await consumeTicketNotifications(env);
+ assert.equal(report.delivered,0);assert.equal(report.retried,1);
+ assert.equal(db.rows('ticket_notifications').length,0);
+ assert.equal(db.sqlite.prepare('SELECT status FROM ticket_command_outbox WHERE ticket_id=?').get(ticket.id).status,'pending');
+ assert.deepEqual(db.sqlite.prepare('SELECT * FROM central_notice_authorization_guard').all(),[]);
+ const later=()=>Date.now()+60000;
+ const reevaluated=await consumeTicketNotifications(env,{now:later});
+ assert.equal(reevaluated.delivered,0);assert.equal(reevaluated.suppressed,1);
+ assert.equal(db.rows('ticket_notifications').length,0);
+ assert.equal(db.sqlite.prepare('SELECT status FROM ticket_command_outbox WHERE ticket_id=?').get(ticket.id).status,'delivered');
+});
+
+test('N2 expiring permission is rechecked at the actual database write',async t=>{
+ const {db,env}=await epochFixture(t);
+ db.sqlite.exec("UPDATE users SET role='viewer' WHERE id=2; UPDATE organization_users SET access_level='viewer' WHERE user_id=2");
+ const deadline=Date.now()+1300;
+ db.sqlite.prepare("INSERT INTO user_permissions(user_id,permission,organization_id,expires_at) VALUES(2,'ticket.view',1,?)")
+   .run(new Date(deadline).toISOString());
+ await epochTicket(env,'auth-expiration');
+ db.beforeNextBatch(async()=>new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now())+50)));
+ const report=await consumeTicketNotifications(env);
+ assert.equal(report.delivered,0);assert.equal(report.retried,1);
+ assert.equal(db.rows('ticket_notifications').length,0);
+ const rechecked=await consumeTicketNotifications(env,{now:()=>Date.now()+60000});
+ assert.equal(rechecked.delivered,0);assert.equal(rechecked.suppressed,1);
+});
+
+test('N2 requires complete authorization guard schema before consuming',async t=>{
+ const {db,env}=await epochFixture(t);
+ await epochTicket(env,'auth-guard-schema');
+ db.sqlite.exec('DROP TRIGGER central_notice_auth_ticket_access_group_members_delete');
+ const before=db.snapshot();
+ await assert.rejects(consumeTicketNotifications(env),e=>e.code==='CENTRAL_NOTIFICATION_EPOCH_SCHEMA_REQUIRED');
+ assert.deepEqual(db.snapshot(),before);
+});
+
+for(const [label,sql] of [
+ ['prepare-only plan',`UPDATE organization_management_operations SET payload_json='[{"centralCustomer":true,"centralSetup":"prepare"}]'`],
+ ['unknown plan',`UPDATE organization_management_operations SET payload_json='[{"centralCustomer":true}]'`],
+ ['invalid result',`UPDATE organization_management_operation_items SET result_json='{' `],
+ ['wrong target',`UPDATE organization_management_operation_items SET result_json=json_set(result_json,'$.id',2)`],
+ ['partial operation',`UPDATE organization_management_operation_items SET state='partial'`],
+ ['lost creation key',`UPDATE organizations SET management_create_key=NULL WHERE id=1`]
+]){
+ test('N2 requires completed activation at delivery and inbox: '+label,async t=>{
+  const {db,env}=await epochFixture(t);
+  await epochTicket(env,'proof');
+  db.sqlite.exec(sql);
+  assert.equal((await consumeTicketNotifications(env)).claimed,0);
+  assert.equal(db.rows('ticket_notifications').length,0);
+  assert.equal((await inbox(env)).enabled,false);
+ });
+}
+test('N2 activation proof is checked again at the final write',async t=>{
+ const {db,env}=await epochFixture(t);
+ await epochTicket(env,'proof-race');
+ db.beforeNextBatch(s=>s.exec("UPDATE organization_management_operation_items SET result_json=NULL"));
+ const result=await consumeTicketNotifications(env);
+ assert.equal(result.claimed,1);
+ assert.equal(result.delivered,0);
+ assert.equal(db.rows('ticket_notifications').length,0);
+});

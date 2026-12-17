@@ -1,69 +1,12 @@
 import { normalizeLegacyTicketRow } from "./ticket-center.js";
 import { getDb, getTableColumns, tableExists } from "./organizations.js";
+import {
+  backfillError, positiveId, legacySourceContract, legacyCountQuery, inspectTicketLegacyBackfill,
+} from "./ticket-legacy-inventory.js";
+
+export { inspectTicketLegacyBackfill };
 
 const MAX_PAGE_SIZE = 100;
-
-function backfillError(message, code = "TICKET_BACKFILL_INVALID", status = 400) {
-  return Object.assign(new Error(message), { code, status });
-}
-
-function positiveId(value, label) {
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw backfillError(`${label} deve ser um inteiro positivo.`);
-  }
-  return parsed;
-}
-
-async function sourceContract(env) {
-  if (!(await tableExists(env, "tickets"))) return { exists: false, activeSql: "" };
-  const columns = await getTableColumns(env, "tickets");
-  if (!columns.has("id") || !columns.has("organization_id")) {
-    throw backfillError("Tabela legada sem id/organization_id; reconciliação bloqueada.", "TICKET_BACKFILL_SOURCE_INCOMPATIBLE", 503);
-  }
-  return {
-    exists: true,
-    activeSql: columns.has("active") ? "AND (legacy.active = 1 OR legacy.active IS NULL)" : "",
-  };
-}
-
-function countQuery(source) {
-  if (!source.exists) {
-    return `SELECT 0 AS source_count, 0 AS canonical_count, 0 AS pending_count,
-      0 AS excluded_source_count,
-      (SELECT COUNT(*) FROM organization_tickets WHERE organization_id = ?1) AS canonical_total`;
-  }
-  return `WITH eligible AS (
-    SELECT legacy.id FROM tickets legacy WHERE legacy.organization_id = ?1 ${source.activeSql}
-  ), counts AS (
-    SELECT COUNT(*) AS source_count,
-      COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM organization_tickets canonical
-        WHERE canonical.organization_id = ?1 AND canonical.legacy_ticket_id = eligible.id
-      ) THEN 1 ELSE 0 END), 0) AS canonical_count FROM eligible
-  ) SELECT source_count, canonical_count, source_count - canonical_count AS pending_count,
-    (SELECT COUNT(*) FROM tickets WHERE organization_id = ?1) - source_count AS excluded_source_count,
-    (SELECT COUNT(*) FROM organization_tickets WHERE organization_id = ?1) AS canonical_total FROM counts`;
-}
-
-function publicCounts(row) {
-  return {
-    sourceCount: Number(row.source_count), canonicalCount: Number(row.canonical_count),
-    pendingCount: Number(row.pending_count), excludedSourceCount: Number(row.excluded_source_count),
-    canonicalTotal: Number(row.canonical_total),
-  };
-}
-
-/** Read-only inventory. CanonicalCount counts eligible legacy identities, not all tickets. */
-export async function inspectTicketLegacyBackfill(env, organizationId) {
-  const orgId = positiveId(organizationId, "organizationId");
-  const source = await sourceContract(env);
-  const row = await getDb(env).prepare(countQuery(source)).bind(orgId).first();
-  const marker = await tableExists(env, "ticket_command_backfills")
-    ? await getDb(env).prepare("SELECT * FROM ticket_command_backfills WHERE organization_id = ?").bind(orgId).first()
-    : null;
-  return { organizationId: orgId, sourceExists: source.exists, ...publicCounts(row), marker };
-}
 
 async function assertBackfillSchema(env) {
   const tables = {
@@ -114,7 +57,7 @@ async function digest(value) {
 // A new source row racing after this statement is caught by the read-only cutover guard.
 async function writeMarker(env, source, { organizationId, runId, lastLegacyId, failed = false, running = false, skippedCount = 0 }) {
   const now = new Date().toISOString();
-  await getDb(env).prepare(`WITH counts AS (${countQuery(source)})
+  await getDb(env).prepare(`WITH counts AS (${legacyCountQuery(source)})
     INSERT INTO ticket_command_backfills (
       organization_id, status, schema_version, source_count, canonical_count, pending_count,
       skipped_count, last_legacy_id, completed_at, updated_at, last_run_id
@@ -186,7 +129,7 @@ export async function runTicketLegacyBackfillPage(env, options) {
   }
   const runId = String(options?.runId || crypto.randomUUID());
   if (runId.length > 100) throw backfillError("runId excede 100 caracteres.");
-  const source = await sourceContract(env);
+  const source = await legacySourceContract(env);
   await assertBackfillSchema(env);
   const db = getDb(env);
   const users = await db.prepare("SELECT id FROM users WHERE id IN (?, ?)").bind(operatorUserId, fallbackUserId).all();
@@ -283,7 +226,7 @@ export async function reconcileEmptyTicketLegacyBackfill(env, options) {
     const suppliedRunId = String(options?.runId || crypto.randomUUID());
     if (suppliedRunId.length > 100 || !suppliedRunId.trim()) throw backfillError("runId deve conter entre 1 e 100 caracteres.");
     runId = suppliedRunId;
-    source = await sourceContract(env);
+    source = await legacySourceContract(env);
     await assertBackfillSchema(env);
     const db = getDb(env);
     await assertEmptyReconciliationActors(db, organizationId, operatorUserId);
@@ -292,7 +235,7 @@ export async function reconcileEmptyTicketLegacyBackfill(env, options) {
     // A fully imported nonempty source is still outside this operation's scope.
     if (inspection.sourceCount !== 0) throw backfillError("A reconciliação sem importação exige zero chamados legados elegíveis.", "TICKET_BACKFILL_EMPTY_SOURCE_REQUIRED", 409);
     const timestamp = new Date().toISOString();
-    const statement = db.prepare(`WITH empty_counts AS (${countQuery(source)})
+    const statement = db.prepare(`WITH empty_counts AS (${legacyCountQuery(source)})
       INSERT INTO ticket_command_backfills (
         organization_id,status,schema_version,source_count,canonical_count,pending_count,
         skipped_count,last_legacy_id,completed_at,updated_at,last_run_id
