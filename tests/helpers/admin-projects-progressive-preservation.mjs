@@ -508,6 +508,23 @@ const initialStageChanges = {
 };
 
 export function restoreAdminProjectsProgressiveLoading(path, source) {
+  if (path === 'src/pages/Projects.tsx') {
+    // Only the reviewed read-only E2 entry may precede the existing organization gate.
+    const entry = `            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
+              <PausedRoadmapLink key={JSON.stringify([user?.id, activeOrganizationId, directRoadmap.org, directRoadmap.plan])}
+                onExit={() => setSidebarSection("all")} /> :
+            ticketLinkRestoring`;
+    assert.equal(source.split(entry).length - 1, 1, 'exact E2 paused entry');
+    source = source.replace(entry, '            {ticketLinkRestoring');
+    for (const line of [
+      'import { useRoadmapLinkSection } from "./Projects/components/roadmap-board-navigation";\n',
+      'import PausedRoadmapLink from "./Projects/components/PausedRoadmapLink";\n',
+      '  const directRoadmap = useRoadmapLinkSection(setSidebarSection, sidebarSection, organizationTransitionPending);\n',
+    ]) {
+      assert.equal(source.split(line).length - 1, 1, 'exact E2 deep link integration');
+      source = source.replace(line, '');
+    }
+  }
   // Admin now has a complete pinned predecessor including the original staged
   // loading. Keep all older component baselines unchanged and protect the full
   // Admin controller with the strict presentation-only inverse.
