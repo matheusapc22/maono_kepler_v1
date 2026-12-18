@@ -1,6 +1,7 @@
 import { check, object, integer, text, createInput, changeInput, queryInput, requestHash, ManagementError } from './organization-management-contract.js';
 import { assertOrganizationNameAvailable, canonicalOrganizationName, organizationIdentity } from './organization-identity.js';
 import { deletionEnabled } from './organization-permanent-deletion.js';
+import { internalOrganizationFileIds } from './project-internal-files.js';
 import { resolveProjectQuotaPolicy } from './organization-limit-service.js';
 import { operationAuditEnabled, requireOperationAuditReady, auditRequestContext, auditFrameStatement, operationAuditIdentity, operationOrganization, organizationAction, managementOutcome } from './operation-audit.js';
 
@@ -92,7 +93,11 @@ export async function people(env, id) {
 }
 export async function documents(env, id, url) {
   await organizationRow(env, id); const p = new URL(url).searchParams, page = integer(p.get('page') || 1, 'Página');
-  const rows = await all(env, `SELECT id,name,file_type fileType,size_bytes sizeBytes,folder_id folderId,is_project isProject,created_at createdAt FROM organization_files WHERE organization_id=? AND active=1 AND status='ACTIVE' AND deleted_at IS NULL AND purged_at IS NULL ORDER BY name COLLATE NOCASE,id LIMIT 21 OFFSET ?`, integer(id), (page - 1) * 20);
+  const internalIds = await internalOrganizationFileIds(db(env), integer(id));
+  const rows = await all(env, `SELECT id,name,file_type fileType,size_bytes sizeBytes,folder_id folderId,is_project isProject,created_at createdAt
+    FROM organization_files WHERE organization_id=? AND active=1 AND status='ACTIVE' AND deleted_at IS NULL AND purged_at IS NULL
+    AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY name COLLATE NOCASE,id LIMIT 21 OFFSET ?`,
+    integer(id), JSON.stringify(internalIds), (page - 1) * 20);
   return { files: rows.slice(0,20), page, hasMore: rows.length > 20, readOnly: true };
 }
 export async function activity(env, id, url) {

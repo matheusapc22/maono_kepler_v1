@@ -1,7 +1,9 @@
 import { getDropboxClient } from "./dropbox-client.js";
 import { joinDropboxPath } from "./dropbox.js";
+import { isLocalStorageMode } from "./local-storage.js";
 import {
   assertMapConfigStorageRef,
+  isSegmentedMapConfigRef,
   resolveMapConfigStorageFileName,
 } from "./map-config-storage-ref.js";
 
@@ -25,7 +27,7 @@ function normalizedHash(value) {
   return String(value || "").trim().toLowerCase();
 }
 
-function assertLedger(project, ledger, revision) {
+function assertLedger(project, ledger, revision, provider = "dropbox") {
   const projectId = positiveInteger(project?.id);
   const expectedRevision = positiveInteger(revision);
   if (!projectId || !expectedRevision) {
@@ -43,9 +45,9 @@ function assertLedger(project, ledger, revision) {
       { baseRevision: expectedRevision },
     );
   }
-  if (String(ledger.storage_provider || "").trim().toLowerCase() !== "dropbox") {
+  if (String(ledger.storage_provider || "").trim().toLowerCase() !== provider) {
     throw deliveryError(
-      "O storage da revisão não suporta entrega direta.",
+      "O armazenamento da revisão não corresponde ao provedor de entrega.",
       409,
       "PROJECT_CONFIG_DIRECT_PROVIDER_UNSUPPORTED",
     );
@@ -54,10 +56,34 @@ function assertLedger(project, ledger, revision) {
   return { projectId, revision: expectedRevision };
 }
 
+// Never issue a provider link to a manifest. The workspace receives only the
+// logical descriptor. Its authenticated byte request rechecks this same ledger.
+export function assembledReviewDescriptor(env, { project, ledger, revision, correlationId }) {
+  const identity = assertLedger(project, ledger, revision, isLocalStorageMode(env) ? "local-d1" : "dropbox");
+  if (!isSegmentedMapConfigRef(ledger.storage_ref) ||
+      assertMapConfigStorageRef(ledger.storage_ref, project.id, revision, project.organization_id).operationId !== ledger.save_operation_id ||
+      Number(ledger.project_id) !== identity.projectId || Number(ledger.revision) !== identity.revision ||
+      !positiveInteger(ledger.size_bytes) || !ledger.published_at ||
+      ledger.checksum_algorithm !== "dropbox-content-hash" || !/^[0-9a-f]{64}$/.test(ledger.checksum)) {
+    throw deliveryError("A revisão-base não está disponível.", 409, "CHANGE_REQUEST_BASE_REVISION_UNAVAILABLE");
+  }
+  return {
+    transport: "assembled",
+    ...identity,
+    sizeBytes: Number(ledger.size_bytes),
+    schemaName: String(ledger.schema_name || "legacy-kepler"),
+    schemaVersion: Number(ledger.schema_version || 1),
+    correlationId: correlationId || null,
+  };
+}
+
 export async function createProjectConfigRevisionDirectDescriptor(
   env,
   { project, ledger, revision, correlationId = null },
 ) {
+  if (isSegmentedMapConfigRef(ledger?.storage_ref)) {
+    return assembledReviewDescriptor(env, { project, ledger, revision, correlationId });
+  }
   const identity = assertLedger(project, ledger, revision);
   const rootPath = String(project?.dropbox_root_path || "").trim();
   if (!rootPath) {

@@ -4,6 +4,8 @@ REQ-CC-39/40 · CT59/60 · versão documental1 · 29/09/2026.
 
 Públicos: usuários, atendimento, administradores, engenharia e operação. Esta versão descreve o produto sobre `f17882fe846b05d97e5b81c7d2547e30574715b4`. O SHA final da PR/merge é a versão de entrega; cada ensaio deve apontar para esse SHA. Funcionalidade documentada pode continuar desabilitada no ambiente. Consultar capacidades reais, nunca inferir ativação pelo manual.
 
+A [API interna v1.1](api-interna.md) atualiza o inventário da leitura da revisão-base para os modos `direct` e `assembled`. O contrato de revisão permanece na versão 2. A versão documental anterior dos manuais e o histórico dos ensaios continuam disponíveis.
+
 ## Entradas por público
 
 - [Usuário](manual-usuario.md): abrir, acompanhar, conversar, anexar, recuperar falhas e responder pesquisa.

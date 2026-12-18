@@ -1,5 +1,9 @@
 # Durable project saving
 
+The optional [content storage writer](project-content-storage.md) uses the same
+operation and receipt protocol. The single-object write path described below
+remains the default. Readers support both persisted layouts independently.
+
 ## Contract and guarantees
 
 The only publication writer is `project-save-operations.js`. Explicit user save

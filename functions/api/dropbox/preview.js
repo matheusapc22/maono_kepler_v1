@@ -1,6 +1,7 @@
 import { errorResponse, methodNotAllowed } from "../../_lib/http.js";
 import { requireSession } from "../../_lib/auth.js";
 import { downloadDropboxTextFile } from "../../_lib/dropbox.js";
+import { isProjectInternalFile } from "../../_lib/project-internal-files.js";
 
 function normalizeText(value) {
   return String(value || "").trim();
@@ -32,6 +33,9 @@ export async function onRequest(context) {
       return errorResponse("Informe o nome do arquivo JSON.", 400, "DROPBOX_FILE_REQUIRED");
     }
 
+    if (isProjectInternalFile(fileName)) {
+      return errorResponse("Arquivo não encontrado.", 404, "DROPBOX_PATH_NOT_FOUND");
+    }
     const text = await downloadDropboxTextFile(env, rootPath, fileName);
 
     return new Response(text, {

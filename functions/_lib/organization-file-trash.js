@@ -1,4 +1,5 @@
 import { getDb } from "./organizations.js";
+import { isInternalOrganizationFile } from "./project-internal-files.js";
 import { requireDocumentFoldersSchema } from "./organization-file-folders.js";
 
 export const ORGANIZATION_FILE_TRASH_RETENTION_DAYS = 10;
@@ -23,7 +24,7 @@ export function purgeAfterFromDeletedAt(deletedAt) {
 
 export async function findTrashedOrganizationFile(env, organizationId, fileId) {
   await requireDocumentFoldersSchema(env);
-  return (await getDb(env)
+  const file = await getDb(env)
     .prepare(`
       SELECT *
       FROM organization_files
@@ -36,7 +37,8 @@ export async function findTrashedOrganizationFile(env, organizationId, fileId) {
       LIMIT 1
     `)
     .bind(fileId, organizationId)
-    .first()) || null;
+    .first();
+  return file && !isInternalOrganizationFile(file) ? file : null;
 }
 
 export async function trashOrganizationFile(
@@ -58,7 +60,7 @@ export async function trashOrganizationFile(
     .bind(fileId, organizationId)
     .first();
 
-  if (!existing) {
+  if (!existing || isInternalOrganizationFile(existing)) {
     throw trashError("Arquivo não encontrado.", 404, "ORGANIZATION_FILE_NOT_FOUND", "document.trash.lookup");
   }
 

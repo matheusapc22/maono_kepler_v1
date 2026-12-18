@@ -364,7 +364,12 @@ const MaonoSaveButton: React.FC = () => {
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
       {messageType === "error" && !saving && canOpenSupport && <button type="button" data-maono-save-action="support" onClick={openSupport} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir central de chamados</button>}
       {createdSlug && <button type="button" data-maono-save-action="open-created" onClick={() => window.open(`/projects/${encodeURIComponent(createdSlug)}/edit`, "_blank", "noopener,noreferrer")} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir projeto salvo</button>}
-      {!terminalFailure && <button type="button" data-maono-save-action="primary" onClick={() => handlePrimaryAction()} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
+      {!terminalFailure && <button type="button" data-maono-save-action="primary" onClick={event => {
+        // WebKit can leave focus on the body after a pointer click. Give the
+        // creation dialog a real return target even if this becomes Retry.
+        if (!projectSlug && !pending && !createdSlug) event.currentTarget.focus({ preventScroll: true });
+        handlePrimaryAction();
+      }} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
         <span className="inline-flex items-center justify-center gap-2">{saving && <UniversalLoader size="inline" accessibleLabel="Salvando projeto" />}<span data-maono-save-label="true">{saving ? "Salvando…" : switchingBasemap && !pending ? "Aguarde o mapa-base…" : saved ? "Salvo" : pending || messageType === "error" ? "Tentar novamente" : projectSlug ? "Salvar mapa" : "Salvar como projeto"}</span></span>
       </button>}
     </div>

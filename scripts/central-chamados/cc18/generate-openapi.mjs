@@ -20,7 +20,56 @@ const schemas={
 const parameter=(name,loc,description,required=false,schema=str())=>({name,in:loc,description,required,schema});
 const hdr=(name,description,required=true)=>parameter(name,'header',description,required);
 const ref=name=>({$ref:'#/components/schemas/'+name});
-const spec={openapi:'3.0.3',info:{title:'Maõno — Central de Chamados / API interna',version:'cc18-v1',description:'Inventário das rotas de chamados e CR na baseline f17882fe846b05d97e5b81c7d2547e30574715b4. Sessão, vínculo organizacional, capacidades e ACL/audiência são reavaliados pelo servidor. Flags/schema/rollout independentes. Schemas abertos apontam a fonte de domínio; não são permissão para campos arbitrários.'},servers:[{url:'/',description:'Mesmo origin autenticado; não há URL produtiva embutida.'}],security:[{Session:[]}],paths:{},components:{securitySchemes:{Session:{type:'apiKey',in:'cookie',name:'maono_session',description:'Sessão gerenciada pela aplicação; nunca copiar cookie para exemplos/artifacts.'}},schemas}};
+const spec={openapi:'3.0.3',info:{title:'Maõno — Central de Chamados / API interna',version:'cc18-v1.1',description:'Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.1 descreve a entrega direta ou segmentada da revisão-base no contrato de revisão 2. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição.'},servers:[{url:'/',description:'Mesmo origin autenticado; não há URL produtiva embutida.'}],security:[{Session:[]}],paths:{},components:{securitySchemes:{Session:{type:'apiKey',in:'cookie',name:'maono_session',description:'Sessão gerenciada pela aplicação; nunca copiar cookie para exemplos/artifacts.'}},schemas}};
+const reviewPath='/api/projects/{slug}/change-requests/{id}/review';
+const positive={type:'integer',minimum:1};
+const deliveryFields={projectId:positive,revision:positive,sizeBytes:positive};
+const reviewSchemas={
+ ReviewWorkspace:{
+  ...obj({ok:{type:'boolean',enum:[true]},review:{
+   ...obj({contractVersion:{type:'integer',enum:[2]},base:{
+    ...obj({revision:positive,sizeBytes:positive,delivery:{oneOf:[
+     {...obj({...deliveryFields,transport:{type:'string',enum:['direct']},downloadUrl:{type:'string',format:'uri'}}),
+      required:[...Object.keys(deliveryFields),'transport','downloadUrl'],description:'URL HTTPS temporária do JSON completo. O cliente omite credenciais.'},
+     {...obj({...deliveryFields,transport:{type:'string',enum:['assembled']}}),
+      required:[...Object.keys(deliveryFields),'transport'],not:{required:['downloadUrl']},description:'Revisão segmentada. Buscar o JSON na mesma rota com delivery=assembled.'},
+    ]}}),required:['revision','sizeBytes','delivery'],
+   }}),required:['contractVersion','base'],
+  }}),required:['ok','review'],
+ },
+ ReviewBaseConfig:{
+  ...obj({version:{oneOf:[str(),{type:'number'}]},config:{type:'object'},datasets:{type:'array',items:{}}}),
+  required:['version','config','datasets'],description:'JSON integral da revisão-base. Descartar o fluxo se a leitura for interrompida ou o tamanho divergir.',
+ },
+};
+Object.assign(schemas,reviewSchemas);
+
+function documentReview(op,method){
+ const success=op.responses['200'];
+ success.headers={'Cache-Control':{schema:{type:'string',enum:['private, no-store, max-age=0']}}};
+ success.content['application/json'].schema=ref('ReviewWorkspace');
+ if(method!=='GET')return;
+ op.description='Requer sessão, acesso ao projeto e edição do mapa. Sem parâmetros, devolve o contexto da revisão. A segunda leitura revalida o vínculo da solicitação à organização e ao projeto e recupera a revisão-base histórica.';
+ op.parameters=[
+  parameter('delivery','query','Usar apenas se review.base.delivery.transport for assembled.',false,{type:'string',enum:['assembled']}),
+  parameter('X-Maono-Expected-Project-Id','header','Obrigatório com delivery=assembled. Copiar review.base.delivery.projectId.',false,positive),
+  parameter('X-Maono-Expected-Config-Revision','header','Obrigatório com delivery=assembled. Copiar review.base.delivery.revision.',false,positive),
+ ];
+ success.description='Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem, em fluxo com verificação de cada parte.';
+ success.content['application/json'].schema={oneOf:[ref('ReviewWorkspace'),ref('ReviewBaseConfig')]};
+ for(const [name,schema] of Object.entries({
+  'X-Maono-Config-Transport':{type:'string',enum:['assembled']},
+  'X-Maono-Stream-Integrity-Mode':{type:'string',enum:['verified-parts']},
+  'X-Maono-Project-Id':positive,'X-Maono-Config-Revision':positive,'X-Maono-Config-Size':positive,
+  'X-Maono-Config-Schema':str(),'X-Maono-Config-Schema-Version':positive,
+  'Cross-Origin-Resource-Policy':{type:'string',enum:['same-origin']},
+ }))success.headers[name]={description:name==='X-Maono-Config-Size'?'Tamanho do JSON reconstruído em bytes.':'Na resposta com delivery=assembled.',schema};
+ for(const [code,description] of Object.entries({
+  401:'Sessão ausente ou expirada.',403:'Acesso de revisão negado.',404:'Projeto ou solicitação indisponível neste contexto.',
+  409:'Identificadores ausentes ou divergentes no modo assembled (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.',
+  502:'Falha do provedor antes da resposta.',504:'Tempo excedido para iniciar o fluxo.',
+ }))op.responses[code]={description,content:{'application/json':{schema:ref('Error')}}};
+}
 for(const r of routes){
  const item={'x-source-file':r.file,'x-source-sha256':r.sourceHash,parameters:[...r.path.matchAll(/\{([^}]+)\}/g)].map(m=>parameter(m[1],'path','Identificador validado no recurso/contexto; não concede acesso.',true))};
  if (r.path.endsWith('/tickets/{ticketId}/attachments')) {
@@ -64,9 +113,20 @@ for(const r of routes){
   }
   if(r.path.endsWith('/tickets/metrics')&&method==='GET')op.parameters.push(...['from','to','asOf'].map(n=>parameter(n,'query','Instante ISO; from<to<=asOf, máximo366 dias.',true,{type:'string',format:'date-time'})));
   if(r.handler){const shared=await fs.readFile(ROOT+'/'+r.handler,'utf8');if(method==='GET')for(const [,q]of shared.matchAll(/q\.get\(["']([^"']+)["']\)/g))if(!op.parameters.some(x=>x.name===q))op.parameters.push(parameter(q,'query','Parâmetro do domínio; aplicabilidade depende do recurso.'));}
+  if(r.path===reviewPath)documentReview(op,method);
   item[key]=op;
  }
  spec.paths[r.path]=item;
 }
-await fs.writeFile(ROOT+'/docs/central-chamados/cc-18/openapi.json',JSON.stringify(spec,null,2)+'\n');
+const target=ROOT+'/docs/central-chamados/cc-18/openapi.json';
+// Other domains include manually reviewed schemas outside this generator.
+// Restrict this update to the review contract and its source fingerprint.
+let output=spec;
+if(process.argv.includes('--review-only')){
+ output=JSON.parse(await fs.readFile(target,'utf8'));
+ output.info=spec.info;
+ output.paths[reviewPath]=spec.paths[reviewPath];
+ Object.assign(output.components.schemas,reviewSchemas);
+}
+await fs.writeFile(target,JSON.stringify(output,null,2)+'\n');
 console.log(routes.length+' routes; '+routes.reduce((n,r)=>n+r.methods.length,0)+' operations');

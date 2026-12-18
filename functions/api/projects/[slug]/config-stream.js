@@ -25,8 +25,10 @@ import {
 } from "../../../_lib/project-lifecycle.js";
 import {
   assertMapConfigStorageRef,
+  isSegmentedMapConfigRef,
   resolveMapConfigStorageFileName,
 } from "../../../_lib/map-config-storage-ref.js";
+import { openSegmentedMapConfig } from "../../../_lib/map-config-parts.js";
 
 const STREAM_START_TIMEOUT_MS = 20_000;
 const STREAM_INACTIVITY_TIMEOUT_MS = 20_000;
@@ -181,9 +183,11 @@ function resolvePublishedFile(project) {
 
   const revision = Number(project.config_revision);
   assertMapConfigStorageRef(project.config_storage_ref, project.id, revision, organizationId(project));
+  const assembled = isSegmentedMapConfigRef(project.config_storage_ref);
 
   return {
-    fileName: resolveMapConfigStorageFileName({ project, revision, storageRef: project.config_storage_ref }),
+    assembled,
+    fileName: assembled ? null : resolveMapConfigStorageFileName({ project, revision, storageRef: project.config_storage_ref }),
     revision,
     sizeBytes: Number(project.config_size_bytes || 0),
     providerHash: project.config_storage_provider_hash || null,
@@ -596,6 +600,60 @@ async function preparePublishedUpstream(env, project, published) {
   });
 }
 
+// Also used by the review route after it has reauthorized a pinned base revision.
+// Only logical map bytes and allowlisted response headers cross this boundary.
+export async function assembledConfigResponse(env, {
+  project, storageRef, checksum, sizeBytes, revision, schemaName, schemaVersion, correlationId,
+}) {
+  assertMapConfigStorageRef(storageRef, project.id, revision, organizationId(project));
+  if (!isSegmentedMapConfigRef(storageRef) || !positiveInteger(sizeBytes) || !positiveInteger(revision) ||
+      !positiveInteger(organizationId(project)) || !/^[0-9a-f]{64}$/.test(checksum)) {
+    throw streamError("A revisão do mapa é inválida.", 409, "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH");
+  }
+  let upstream;
+  try {
+    upstream = await withStreamStartDeadline(() =>
+      openSegmentedMapConfig(env, { project, revision, storageRef, checksum, sizeBytes }),
+    );
+  } catch (error) {
+    if (error?.code === "PROJECT_CONFIG_STREAM_START_TIMEOUT") throw error;
+    const mismatch = Number(error?.status) === 409;
+    throw streamError(
+      "Não foi possível recuperar a revisão do mapa.",
+      mismatch ? 409 : 502,
+      mismatch ? "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH" : "PROJECT_CONFIG_STREAM_UPSTREAM_READ_FAILED",
+    );
+  }
+  // Streaming runtimes can omit Content-Length. The manifest size is bound to
+  // D1 and enforced again at EOF by the watchdog, independently of that header.
+  const length = upstream.headers.get("Content-Length");
+  if (!upstream.ok || (length !== null && Number(length) !== sizeBytes)) {
+    await upstream.body?.cancel().catch(() => undefined);
+    throw streamError("O tamanho do mapa diverge da revisão.", 409, "PROJECT_CONFIG_SIZE_MISMATCH");
+  }
+  const body = withStreamInactivityWatchdog(upstream.body, STREAM_INACTIVITY_TIMEOUT_MS, {
+    expectedSizeBytes: sizeBytes, projectId: project.id, revision, correlationId,
+    onTelemetry: defaultStreamTelemetryLogger,
+  });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "private, no-store, max-age=0",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "X-Correlation-Id": correlationId,
+      "X-Maono-Config-Transport": "assembled",
+      "X-Maono-Stream-Integrity-Mode": "verified-parts",
+      "X-Maono-Project-Id": String(project.id),
+      "X-Maono-Config-Revision": String(revision),
+      "X-Maono-Config-Size": String(sizeBytes),
+      "X-Maono-Config-Schema": schemaName,
+      "X-Maono-Config-Schema-Version": String(schemaVersion),
+    },
+  });
+}
+
 export async function onRequest(context) {
   const { request, env, params } = context;
   const correlationId = getOrCreateCorrelationId(request);
@@ -661,6 +719,30 @@ export async function onRequest(context) {
     const published = resolvePublishedFile(project);
     const expectedRevision = readExpectedRevision(request);
     assertExpectedRevision(expectedRevision, published.revision);
+    const expectedProject = request.headers.get("X-Maono-Expected-Project-Id");
+    if (expectedProject !== null && expectedProject !== String(project.id)) {
+      throw streamError("A identidade do projeto mudou.", 409, "PROJECT_CONFIG_STREAM_REVISION_CHANGED");
+    }
+
+    if (published.assembled) {
+      if (project.config_checksum_algorithm !== "dropbox-content-hash" ||
+          (published.providerHash && published.providerHash !== project.config_checksum)) {
+        throw streamError("A revisão do mapa é inválida.", 409, "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH");
+      }
+      if (directDeliveryRequested(request) && request.headers.get("X-Maono-Accept-Config-Transport") !== "assembled") {
+        throw streamError("Atualize a página para abrir esta versão do mapa.", 412, "PROJECT_CONFIG_CLIENT_UPDATE_REQUIRED");
+      }
+      const response = await assembledConfigResponse(env, {
+        project, storageRef: project.config_storage_ref, checksum: project.config_checksum, correlationId,
+        revision: published.revision, sizeBytes: published.sizeBytes,
+        schemaName: published.schemaName, schemaVersion: published.schemaVersion,
+      });
+      scheduleAudit(context, auditStream(env, request, user, project, slug, "success", {
+        permission: "project.view", correlationId, configRevision: published.revision,
+        expectedRevision, sizeBytes: published.sizeBytes, transport: "assembled", integrity: "verified-parts",
+      }), "assembled");
+      return response;
+    }
 
     if (directDeliveryRequested(request)) {
       const temporary = await withStreamStartDeadline(() =>

@@ -11,6 +11,7 @@ import {
   uploadDropboxBinaryFile,
 } from "./dropbox.js";
 import {
+  findRowByIdAndOrganization,
   getDb,
   getTableColumns,
   insertRow,
@@ -19,6 +20,7 @@ import {
   updateRow,
 } from "./organizations.js";
 import { recordAuditLog } from "./permissions.js";
+import { isInternalOrganizationFile } from "./project-internal-files.js";
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([
@@ -252,6 +254,13 @@ export async function validateProjectForOrganization(env, organizationId, projec
   }
 
   return row;
+}
+
+// A historical sync may have indexed a private storage object as a document.
+// Reject it at the same lookup boundary for download, rename, move and trash.
+export async function findOrganizationDocument(env, organizationId, fileId) {
+  const file = await findRowByIdAndOrganization(env, "organization_files", fileId, organizationId);
+  return file && !isInternalOrganizationFile(file) ? file : null;
 }
 
 export async function findFileByIdempotencyKey(env, organizationId, idempotencyKey) {

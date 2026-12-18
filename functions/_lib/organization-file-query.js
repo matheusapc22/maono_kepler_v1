@@ -1,4 +1,5 @@
 import { getDb } from "./organizations.js";
+import { internalOrganizationFileIds, isInternalOrganizationFile } from "./project-internal-files.js";
 
 export const ORGANIZATION_FILE_DEFAULT_LIMIT = 50;
 export const ORGANIZATION_FILE_MAX_LIMIT = 100;
@@ -238,9 +239,14 @@ export function parseOrganizationFileListQuery(request) {
   };
 }
 
-function baseWhere(organizationId, canViewGeoJson, state = "active") {
+function baseWhere(organizationId, canViewGeoJson, state = "active", internalIds = []) {
   const where = ["f.organization_id = ?"];
   const bindings = [organizationId];
+
+  if (internalIds.length) {
+    where.push("f.id NOT IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(internalIds));
+  }
 
   if (state === "trash") {
     where.push("f.deleted_at IS NOT NULL");
@@ -320,6 +326,7 @@ export function buildOrganizationFileListSql(
     organizationId,
     canViewGeoJson,
     query.state,
+    query.internalIds,
   );
   applyFilters(where, bindings, query);
   if (includeCursor) applyCursor(where, bindings, query);
@@ -357,6 +364,7 @@ function buildCountSql(organizationId, query, canViewGeoJson) {
     organizationId,
     canViewGeoJson,
     query.state,
+    query.internalIds,
   );
   applyFilters(where, bindings, query);
   return {
@@ -365,15 +373,9 @@ function buildCountSql(organizationId, query, canViewGeoJson) {
   };
 }
 
-function buildFacetWhere(organizationId, canViewGeoJson, state) {
-  return baseWhere(organizationId, canViewGeoJson, state);
-}
-
-async function listFacets(env, organizationId, canViewGeoJson, state) {
+async function listFacets(env, organizationId, canViewGeoJson, { state, internalIds }) {
   const db = getDb(env);
-  const typeScope = buildFacetWhere(organizationId, canViewGeoJson, state);
-  const projectScope = buildFacetWhere(organizationId, canViewGeoJson, state);
-  const folderScope = buildFacetWhere(organizationId, canViewGeoJson, state);
+  const scope = baseWhere(organizationId, canViewGeoJson, state, internalIds);
   const folderColumn =
     state === "trash" ? "f.trashed_from_folder_id" : "f.folder_id";
 
@@ -381,27 +383,27 @@ async function listFacets(env, organizationId, canViewGeoJson, state) {
     db.prepare(`
       SELECT LOWER(COALESCE(NULLIF(f.file_type, ''), 'other')) AS value
       FROM organization_files f
-      WHERE ${typeScope.where.join(" AND ")}
+      WHERE ${scope.where.join(" AND ")}
       GROUP BY LOWER(COALESCE(NULLIF(f.file_type, ''), 'other'))
       ORDER BY value ASC
-    `).bind(...typeScope.bindings).all(),
+    `).bind(...scope.bindings).all(),
     db.prepare(`
       SELECT p.id, p.name
       FROM organization_files f
       INNER JOIN projects p
         ON p.id = f.project_id
        AND p.organization_id = f.organization_id
-      WHERE ${projectScope.where.join(" AND ")}
+      WHERE ${scope.where.join(" AND ")}
         AND p.active = 1
       GROUP BY p.id, p.name
       ORDER BY LOWER(p.name) ASC, p.id ASC
-    `).bind(...projectScope.bindings).all(),
+    `).bind(...scope.bindings).all(),
     db.prepare(`
       SELECT ${folderColumn} AS folder_id, COUNT(*) AS count
       FROM organization_files f
-      WHERE ${folderScope.where.join(" AND ")}
+      WHERE ${scope.where.join(" AND ")}
       GROUP BY ${folderColumn}
-    `).bind(...folderScope.bindings).all(),
+    `).bind(...scope.bindings).all(),
   ]);
 
   const folderRows = foldersResult?.results || [];
@@ -429,6 +431,7 @@ export async function listOrganizationFilesPage(
   { canViewGeoJson = false } = {},
 ) {
   const db = getDb(env);
+  query = { ...query, internalIds: await internalOrganizationFileIds(db, organizationId) };
   const pageSql = buildOrganizationFileListSql(organizationId, query, {
     canViewGeoJson,
   });
@@ -437,10 +440,10 @@ export async function listOrganizationFilesPage(
   const [pageResult, countResult, facets] = await Promise.all([
     db.prepare(pageSql.sql).bind(...pageSql.bindings).all(),
     db.prepare(countSql.sql).bind(...countSql.bindings).first(),
-    listFacets(env, organizationId, canViewGeoJson, query.state),
+    listFacets(env, organizationId, canViewGeoJson, query),
   ]);
 
-  const fetchedRows = pageResult?.results || [];
+  const fetchedRows = (pageResult?.results || []).filter(row => !isInternalOrganizationFile(row));
   const hasMore = fetchedRows.length > query.limit;
   const rows = hasMore ? fetchedRows.slice(0, query.limit) : fetchedRows;
   const last = rows.at(-1);

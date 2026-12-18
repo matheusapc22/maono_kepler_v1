@@ -1,5 +1,6 @@
 import { normalizeRole } from './auth.js';
 import { isLocalStorageMode } from './local-storage.js';
+import { isInternalOrganizationFile } from './project-internal-files.js';
 import { can } from './permissions.js';
 import { resolveEffectiveProjectMapRoute } from './project-map-route-policy.js';
 
@@ -111,11 +112,13 @@ async function authorization(db, env, operation) {
     if (!project?.active) throw failure('PROJECT_CONFIG_LIFECYCLE_BLOCKED');
   }
   const domain = operation.domain_json ? domainOf(operation) : operation.domain || {};
+  let importSource = null;
   if (domain.importFileId != null) {
     if (!(await can({ ...env, DB: db }, actor, 'admin.panel.access', context)).allowed) throw failure('PROJECT_SAVE_PERMISSION_REVOKED', 403);
-    const source = await db.prepare('SELECT id FROM organization_files WHERE id = ? AND organization_id = ? AND active = 1')
+    importSource = await db.prepare('SELECT file_name, dropbox_path FROM organization_files WHERE id = ? AND organization_id = ? AND active = 1')
       .bind(domain.importFileId, operation.organization_id).first();
-    if (!source) throw failure('PROJECT_CREATION_IMPORT_SOURCE_UNAVAILABLE', 409);
+    if (!importSource) throw failure('PROJECT_CREATION_IMPORT_SOURCE_UNAVAILABLE', 409);
+    if (isInternalOrganizationFile(importSource)) throw failure('PROJECT_CREATION_IMPORT_SOURCE_UNAVAILABLE', 404);
   }
   if (operation.kind === 'change-request') {
     if (resolveEffectiveProjectMapRoute(actor, project).mode !== 'editor' || !(await can({ ...env, DB: db }, actor, 'project.map.edit', context)).allowed) {
@@ -126,7 +129,7 @@ async function authorization(db, env, operation) {
     AND permission IN ('project.save','project.map.edit','project.create') AND expires_at IS NOT NULL`)
     .bind(actor.id).all();
   const expirations = (grants.results || []).map(row => Date.parse(row.expires_at)).filter(value => Number.isFinite(value) && value > Date.now());
-  return { generation: Number(generation.version), actor, project, validUntil: expirations.length ? Math.min(...expirations) : Number.MAX_SAFE_INTEGER };
+  return { generation: Number(generation.version), actor, project, importSource, validUntil: expirations.length ? Math.min(...expirations) : Number.MAX_SAFE_INTEGER };
 }
 
 export async function registerProjectSaveOperation(env, options) {
@@ -236,11 +239,16 @@ export async function acquireProjectSaveUpload(env, { operation, owner = crypto.
     if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
   }
   if (current.upload_attempts >= MAX_ATTEMPTS) return finalizeWithoutPublication(db, current, 'FAILED_FINAL', 'PROJECT_SAVE_UPLOAD_RETRY_EXHAUSTED');
-  const claimed = await db.prepare(`UPDATE project_save_operations SET state = 'RECEIVING', stage = 'UPLOAD',
+  // Pin the upload layout to this epoch so a different worker can recover it
+  // even if new segmented writes have been switched off in the meantime.
+  const segment = env.PROJECT_CONFIG_PARTS_V1 === 'true' &&
+    current.size_bytes >= 4096 && current.dataset_count !== 0;
+  const stage = segment ? 'UPLOAD_PARTS_V1' : 'UPLOAD';
+  const claimed = await db.prepare(`UPDATE project_save_operations SET state = 'RECEIVING', stage = ?,
     upload_epoch = upload_epoch + 1, lease_epoch = lease_epoch + 1, upload_attempts = upload_attempts + 1,
     lease_owner = ?, lease_until = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP, error_code = NULL
     WHERE id = ? AND project_id IS NOT NULL AND state = 'AWAITING_UPLOAD' RETURNING *`)
-    .bind(owner, Date.now() + UPLOAD_LEASE_MS, current.id).first();
+    .bind(stage, owner, Date.now() + UPLOAD_LEASE_MS, current.id).first();
   if (!claimed) throw failure('PROJECT_SAVE_UPLOAD_BUSY');
   return claimed;
 }
@@ -421,9 +429,12 @@ async function publish(db, env, operation, auth) {
     statements.push(db.prepare(`INSERT INTO user_projects(user_id,project_id,access_level) VALUES (?,?,'owner')
       ON CONFLICT(user_id,project_id) DO UPDATE SET access_level = 'owner'`).bind(auth.actor.id, project.id));
     if (domain.importFileId != null) {
+      // Prevent an alias from replacing the checked source between the last
+      // authorization read and the publication transaction.
       statements.push(db.prepare(`INSERT INTO project_save_transaction_guard(value)
-        SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_files WHERE id = ? AND organization_id = ? AND active = 1) THEN 1 ELSE 0 END`)
-        .bind(domain.importFileId, operation.organization_id));
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_files WHERE id = ? AND organization_id = ? AND active = 1
+          AND file_name = ? AND dropbox_path = ?) THEN 1 ELSE 0 END`)
+        .bind(domain.importFileId, operation.organization_id, auth.importSource.file_name, auth.importSource.dropbox_path));
     }
     if (domain.copyOrganizationAccess === true) {
       statements.push(db.prepare(`INSERT INTO user_projects(user_id,project_id,access_level)

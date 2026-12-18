@@ -1,4 +1,5 @@
 import { requireOrganizationPermission } from "../../../_lib/permissions.js";
+import { isInternalOrganizationFile } from "../../../_lib/project-internal-files.js";
 import {
   getOrganizationOrThrow,
   getRouteParam,
@@ -180,7 +181,7 @@ export async function onRequestPost({ env, request, params }) {
         previous.status || (previous.active ? "ACTIVE" : "INACTIVE"),
       ).toUpperCase();
 
-      if (previousStatus === "ACTIVE" && previous.active !== 0) {
+      if (previousStatus === "ACTIVE" && previous.active !== 0 && !isInternalOrganizationFile(previous)) {
         return jsonResponse(
           {
             ok: true,

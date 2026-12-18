@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Maõno — Central de Chamados / API interna",
-    "version": "cc18-v1",
-    "description": "Inventário das rotas de chamados e CR na baseline f17882fe846b05d97e5b81c7d2547e30574715b4. Sessão, vínculo organizacional, capacidades e ACL/audiência são reavaliados pelo servidor. Flags/schema/rollout independentes. Schemas abertos apontam a fonte de domínio; não são permissão para campos arbitrários. A atualização de salvamento durável acrescenta a consulta GET de aplicação de CR e o contrato de cliente 2 para publicação; os demais caminhos preservam o inventário original."
+    "version": "cc18-v1.1",
+    "description": "Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.1 descreve a entrega direta ou segmentada da revisão-base no contrato de revisão 2. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição."
   },
   "servers": [
     {
@@ -5090,7 +5090,7 @@
     },
     "/api/projects/{slug}/change-requests/{id}/review": {
       "x-source-file": "functions/api/projects/[slug]/change-requests/[id]/review.js",
-      "x-source-sha256": "d3823717c54aff2aef4119631eea8cf3e68350aef63bc362464f43514b1d4c67",
+      "x-source-sha256": "7d1e6c16ee3e7d8353e7cdfff3ab2bfcde38a45906463e75ad050daeb4f22659",
       "parameters": [
         {
           "name": "slug",
@@ -5117,19 +5117,191 @@
         "tags": [
           "Change Requests"
         ],
-        "description": "Implementação: functions/api/projects/[slug]/change-requests/[id]/review.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Requer sessão, acesso ao projeto e edição do mapa. Sem parâmetros, devolve o contexto da revisão. A segunda leitura revalida o vínculo da solicitação à organização e ao projeto e recupera a revisão-base histórica.",
         "x-domain-sources": [
           "functions/_lib/organizations.js",
+          "functions/api/projects/[slug]/config-stream.js",
           "functions/_lib/project-change-request-review.js"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "delivery",
+            "in": "query",
+            "description": "Usar apenas se review.base.delivery.transport for assembled.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "assembled"
+              ]
+            }
+          },
+          {
+            "name": "X-Maono-Expected-Project-Id",
+            "in": "header",
+            "description": "Obrigatório com delivery=assembled. Copiar review.base.delivery.projectId.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "X-Maono-Expected-Config-Revision",
+            "in": "header",
+            "description": "Obrigatório com delivery=assembled. Copiar review.base.delivery.revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Operação concluída; verificar estado/capabilities no envelope.",
+            "description": "Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem, em fluxo com verificação de cada parte.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReviewWorkspace"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReviewBaseConfig"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store, max-age=0"
+                  ]
+                }
+              },
+              "X-Maono-Config-Transport": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "assembled"
+                  ]
+                }
+              },
+              "X-Maono-Stream-Integrity-Mode": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "verified-parts"
+                  ]
+                }
+              },
+              "X-Maono-Project-Id": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "X-Maono-Config-Revision": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "X-Maono-Config-Size": {
+                "description": "Tamanho do JSON reconstruído em bytes.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "X-Maono-Config-Schema": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Maono-Config-Schema-Version": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "Na resposta com delivery=assembled.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "same-origin"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sessão ausente ou expirada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Acesso de revisão negado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Projeto ou solicitação indisponível neste contexto.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Identificadores ausentes ou divergentes no modo assembled (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Falha do provedor antes da resposta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Tempo excedido para iniciar o fluxo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5155,6 +5327,7 @@
         "description": "Implementação: functions/api/projects/[slug]/change-requests/[id]/review.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
         "x-domain-sources": [
           "functions/_lib/organizations.js",
+          "functions/api/projects/[slug]/config-stream.js",
           "functions/_lib/project-change-request-review.js"
         ],
         "parameters": [],
@@ -5164,7 +5337,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope"
+                  "$ref": "#/components/schemas/ReviewWorkspace"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store, max-age=0"
+                  ]
                 }
               }
             }
@@ -5755,6 +5938,162 @@
             }
           }
         }
+      },
+      "ReviewWorkspace": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "review": {
+            "type": "object",
+            "properties": {
+              "contractVersion": {
+                "type": "integer",
+                "enum": [
+                  2
+                ]
+              },
+              "base": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "delivery": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "projectId": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "revision": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "sizeBytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "transport": {
+                            "type": "string",
+                            "enum": [
+                              "direct"
+                            ]
+                          },
+                          "downloadUrl": {
+                            "type": "string",
+                            "format": "uri"
+                          }
+                        },
+                        "additionalProperties": true,
+                        "required": [
+                          "projectId",
+                          "revision",
+                          "sizeBytes",
+                          "transport",
+                          "downloadUrl"
+                        ],
+                        "description": "URL HTTPS temporária do JSON completo. O cliente omite credenciais."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "projectId": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "revision": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "sizeBytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "transport": {
+                            "type": "string",
+                            "enum": [
+                              "assembled"
+                            ]
+                          }
+                        },
+                        "additionalProperties": true,
+                        "required": [
+                          "projectId",
+                          "revision",
+                          "sizeBytes",
+                          "transport"
+                        ],
+                        "not": {
+                          "required": [
+                            "downloadUrl"
+                          ]
+                        },
+                        "description": "Revisão segmentada. Buscar o JSON na mesma rota com delivery=assembled."
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": true,
+                "required": [
+                  "revision",
+                  "sizeBytes",
+                  "delivery"
+                ]
+              }
+            },
+            "additionalProperties": true,
+            "required": [
+              "contractVersion",
+              "base"
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "required": [
+          "ok",
+          "review"
+        ]
+      },
+      "ReviewBaseConfig": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "config": {
+            "type": "object"
+          },
+          "datasets": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "additionalProperties": true,
+        "required": [
+          "version",
+          "config",
+          "datasets"
+        ],
+        "description": "JSON integral da revisão-base. Descartar o fluxo se a leitura for interrompida ou o tamanho divergir."
       }
     }
   }

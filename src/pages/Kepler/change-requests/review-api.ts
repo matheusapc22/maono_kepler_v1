@@ -1,4 +1,4 @@
-import { ProjectChangeRequestApiError } from "./change-request-api";
+import { ProjectChangeRequestApiError } from "./change-request-api.ts";
 
 export type ReviewOperationProjection = {
   id: string;
@@ -80,9 +80,10 @@ export type ProjectChangeReview = {
     sizeBytes: number;
     schemaName?: string;
     schemaVersion?: number;
-    delivery: {
-      transport: "direct";
-      downloadUrl: string;
+    delivery: (
+      | { transport: "direct"; downloadUrl: string }
+      | { transport: "assembled" }
+    ) & {
       projectId: number;
       revision: number;
       sizeBytes: number;
@@ -133,6 +134,10 @@ function itemUrl(projectSlug: string, changeRequestId: string) {
   return `/api/projects/${encodeURIComponent(projectSlug)}/change-requests/${encodeURIComponent(changeRequestId)}`;
 }
 
+export function reviewBaseConfigUrl(projectSlug: string, changeRequestId: string) {
+  return `${itemUrl(projectSlug, changeRequestId)}/review?delivery=assembled`;
+}
+
 async function parseResponse(response: Response): Promise<ApiPayload> {
   const payload = (await response.json().catch(() => null)) as ApiPayload | null;
   if (!response.ok || !payload?.ok) {
@@ -162,7 +167,7 @@ function assertSupportedContract(review: ProjectChangeReview) {
     );
   }
   if (
-    review.base.delivery.transport !== "direct" ||
+    (review.base.delivery.transport !== "direct" && review.base.delivery.transport !== "assembled") ||
     Number(review.base.delivery.revision) !== Number(review.base.revision)
   ) {
     throw new ProjectChangeRequestApiError(
@@ -234,6 +239,8 @@ export function getProjectChangeReview(
   const promise = fetch(`${itemUrl(projectSlug, changeRequestId)}/review`, {
     method: "GET",
     credentials: "include",
+    mode: "same-origin",
+    redirect: "error",
     cache: "no-store",
   })
     .then(parseResponse)

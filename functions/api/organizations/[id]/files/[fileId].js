@@ -1,6 +1,5 @@
 import { requireOrganizationPermission } from "../../../../_lib/permissions.js";
 import {
-  findRowByIdAndOrganization,
   getOrganizationOrThrow,
   getRouteParam,
   jsonResponse,
@@ -9,6 +8,7 @@ import {
   readJsonBody,
 } from "../../../../_lib/organizations.js";
 import {
+  findOrganizationDocument,
   organizationFileErrorResponse,
   organizationFileRequestId,
   publicOrganizationFile,
@@ -83,12 +83,7 @@ export async function onRequestPatch({ env, request, params }) {
     );
 
     await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
-      env,
-      "organization_files",
-      fileId,
-      organizationId,
-    );
+    const file = await findOrganizationDocument(env, organizationId, fileId);
     if (!file) throw fileNotFound();
 
     await requireProjectGeoJsonAccess(
@@ -170,12 +165,7 @@ export async function onRequestDelete({ env, request, params }) {
     );
 
     await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
-      env,
-      "organization_files",
-      fileId,
-      organizationId,
-    );
+    const file = await findOrganizationDocument(env, organizationId, fileId);
 
     if (!file) throw fileNotFound();
 

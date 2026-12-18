@@ -54,6 +54,8 @@ type DirectDescriptor = {
   correlationId: string | null;
 };
 
+type AssembledDescriptor = Omit<DirectDescriptor, "downloadUrl"> & { downloadUrl: null };
+
 type BodyMetadata = {
   revision?: number | null;
   expectedSizeBytes?: number | null;
@@ -403,8 +405,28 @@ async function readCompleteJsonBody(
   }
 }
 
-async function readDirectDescriptor(response: Response): Promise<DirectDescriptor> {
-  if (response.headers.get("X-Maono-Config-Transport") !== "direct") {
+async function readConfigDescriptor(response: Response): Promise<DirectDescriptor | AssembledDescriptor> {
+  const transport = response.headers.get("X-Maono-Config-Transport");
+  const trace = { correlationId: response.headers.get("X-Correlation-Id") };
+  if (transport === "assembled") {
+    const revision = headerInteger(response.headers, "X-Maono-Config-Revision", true);
+    const projectId = headerInteger(response.headers, "X-Maono-Project-Id", true);
+    const sizeBytes = headerInteger(response.headers, "X-Maono-Config-Size", true);
+    if (!projectId || !revision || !sizeBytes ||
+        response.headers.get("X-Maono-Stream-Integrity-Mode") !== "verified-parts") {
+      await response.body?.cancel().catch(() => undefined);
+      throw new MapConfigStreamError("Os dados da revisão do mapa são inválidos.", {
+        code: "MAP_CONFIG_STREAM_HEADERS_INVALID", status: response.status,
+        ...trace, failureClass: "headers", revision,
+      });
+    }
+    return {
+      downloadUrl: null, projectId, revision, sizeBytes, ...trace,
+      schemaName: response.headers.get("X-Maono-Config-Schema"),
+      schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version", true),
+    };
+  }
+  if (transport !== "direct") {
     try {
       await response.body?.cancel();
     } catch {
@@ -416,7 +438,7 @@ async function readDirectDescriptor(response: Response): Promise<DirectDescripto
         code: "MAP_CONFIG_DIRECT_DELIVERY_UNAVAILABLE",
         retryable: false,
         status: response.status,
-        correlationId: response.headers.get("X-Correlation-Id"),
+        ...trace,
         failureClass: "headers",
         revision: headerInteger(response.headers, "X-Maono-Config-Revision"),
       },
@@ -448,7 +470,7 @@ async function readDirectDescriptor(response: Response): Promise<DirectDescripto
         retryable: false,
         status: response.status,
         correlationId:
-          payload?.correlationId || response.headers.get("X-Correlation-Id"),
+          payload?.correlationId || trace.correlationId,
         failureClass: "headers",
         revision,
         expectedSizeBytes: sizeBytes,
@@ -464,7 +486,7 @@ async function readDirectDescriptor(response: Response): Promise<DirectDescripto
     schemaName: typeof payload?.schemaName === "string" ? payload.schemaName : null,
     schemaVersion: integerOrNull(payload?.schemaVersion),
     correlationId:
-      payload?.correlationId || response.headers.get("X-Correlation-Id") || null,
+      payload?.correlationId || trace.correlationId,
   };
 }
 
@@ -498,6 +520,7 @@ export async function loadProjectConfigStream(
   const random = options.random || Math.random;
   const now = options.now || nowMs;
   let pinnedRevision: number | null = null;
+  let pinnedProject: number | null = null;
 
   for (let attemptNumber = 1; attemptNumber <= 2; attemptNumber += 1) {
     const attempt = attemptNumber as 1 | 2;
@@ -507,8 +530,12 @@ export async function loadProjectConfigStream(
     let responseRevision: number | null = pinnedRevision;
 
     try {
-      const headers: Record<string, string> = { Accept: "application/json" };
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "X-Maono-Accept-Config-Transport": "assembled",
+      };
       if (options.correlationId) headers["X-Correlation-Id"] = options.correlationId;
+      if (pinnedProject !== null) headers["X-Maono-Expected-Project-Id"] = String(pinnedProject);
       if (pinnedRevision !== null) {
         headers["X-Maono-Expected-Config-Revision"] = String(pinnedRevision);
       }
@@ -518,6 +545,8 @@ export async function loadProjectConfigStream(
         {
           method: "GET",
           credentials: "include",
+          mode: "same-origin",
+          redirect: "error",
           cache: "no-store",
           headers,
           signal,
@@ -548,9 +577,11 @@ export async function loadProjectConfigStream(
         continue;
       }
 
-      const descriptor = await readDirectDescriptor(response);
+      const descriptor = await readConfigDescriptor(response);
       responseRevision = descriptor.revision;
-      if (pinnedRevision !== null && descriptor.revision !== pinnedRevision) {
+      if ((pinnedRevision !== null && descriptor.revision !== pinnedRevision) ||
+          (pinnedProject !== null && descriptor.projectId !== pinnedProject)) {
+        if (descriptor.downloadUrl === null) await response.body?.cancel().catch(() => undefined);
         throw new MapConfigStreamError(
           "A revisão publicada mudou durante a repetição do carregamento.",
           {
@@ -566,7 +597,7 @@ export async function loadProjectConfigStream(
       }
 
       try {
-        const downloadResponse = await fetchImpl(descriptor.downloadUrl, {
+        const downloadResponse = descriptor.downloadUrl === null ? response : await fetchImpl(descriptor.downloadUrl, {
           method: "GET",
           credentials: "omit",
           cache: "no-store",
@@ -667,6 +698,7 @@ export async function loadProjectConfigStream(
         });
         if (!retryScheduled) throw normalized;
         pinnedRevision = descriptor.revision;
+        pinnedProject = descriptor.projectId;
         await sleep(500 + Math.round(random() * 500), signal);
       }
     } catch (error) {

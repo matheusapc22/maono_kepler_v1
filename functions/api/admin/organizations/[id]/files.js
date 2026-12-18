@@ -7,9 +7,14 @@ import {
 import { requirePermission } from "../../../../_lib/permissions.js";
 import {
   joinDropboxPath,
-  listDropboxFolder,
+  listDropboxFolderAll as listDropboxFolder,
   uploadDropboxTextFile,
 } from "../../../../_lib/dropbox.js";
+import {
+  isInternalOrganizationFile,
+  isProjectInternalFile,
+  visibleDropboxEntry,
+} from "../../../../_lib/project-internal-files.js";
 import { logAudit } from "../../../../_lib/projects.js";
 import { getOrCreateCorrelationId } from "../../../../_lib/maono-error.js";
 import {
@@ -152,6 +157,7 @@ async function listOrganizationFiles(env, organizationId) {
   const byFile = new Map();
 
   for (const row of rows) {
+    if (isInternalOrganizationFile(row)) continue;
     const previous = byFile.get(row.id);
 
     if (!previous || (!previous.project_active && row.project_active)) {
@@ -180,6 +186,9 @@ async function upsertOrganizationFile(env, organization, file, requestedName) {
     return {error:errorResponse("Nome de arquivo inválido.",400,"FILE_NAME_INVALID")};
   }
   const candidatePath = joinDropboxPath(organization.dropbox_root_path, fileName);
+  if (isProjectInternalFile(candidatePath)) {
+    return { error: errorResponse("Nome reservado para arquivos internos do projeto.", 409, "PROJECT_STORAGE_NAME_RESERVED") };
+  }
   const protectedFile = await env.DB.prepare(`
     SELECT 1 AS protected FROM organization_files f
      WHERE lower(f.dropbox_path) = lower(?) AND (
@@ -308,7 +317,7 @@ export async function onRequest(context) {
           storage: publicOrganizationStorageReadiness(storage),
         },
         files: files.map(publicOrganizationFile),
-        dropboxEntries: (dropbox.entries || []).map(publicAdminDropboxEntry),
+        dropboxEntries: (dropbox.entries || []).filter(visibleDropboxEntry).map(publicAdminDropboxEntry),
       });
     }
 

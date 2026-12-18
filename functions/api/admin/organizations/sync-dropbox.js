@@ -14,9 +14,11 @@ import {
 import { requirePermission } from "../../../_lib/permissions.js";
 import {
   listDropboxFolder,
+  listDropboxFolderAll,
   normalizeDropboxFolderPath,
 } from "../../../_lib/dropbox.js";
 import { logAudit } from "../../../_lib/projects.js";
+import { visibleDropboxEntry } from "../../../_lib/project-internal-files.js";
 
 const DEFAULT_PROJECTS_ROOT = "/projects";
 
@@ -320,12 +322,14 @@ async function upsertOrganizationFileFromDropboxEntry(
 }
 
 async function syncFilesForOrganization(env, organization) {
-  const dropbox = await listDropboxFolder(
+  // Private objects can occupy a whole page. Scan all pages of this
+  // organization's files without enlarging the root organization selection.
+  const dropbox = await listDropboxFolderAll(
     env,
     organization.dropbox_root_path,
   );
   const files = (dropbox.entries || []).filter(
-    (entry) => entry[".tag"] === "file",
+    (entry) => entry[".tag"] === "file" && visibleDropboxEntry(entry),
   );
   let filesSynced = 0;
   let projectsLinked = 0;
