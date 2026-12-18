@@ -1094,29 +1094,45 @@ test('delayed receipt preserves the received operation and newer edits without r
   const loadsBefore = fixture.configLoads;
   const release = fixture.holdNextSave();
   const save = panel(page).locator('.maono-layer-panel__save-button');
+  const visibility = rows(page).first().locator('.maono-layer-row__visibility');
+  const progress = page.locator('dialog.maono-map-save-progress[open]');
   await save.click();
-  await expect.poll(() => fixture.saves.length).toBe(1);
-  await expect(save).toBeDisabled();
-  await renameFirstLayer(page, 'Edição posterior mantida');
-  await expect(save).toHaveText('Salvando…');
-  await expect(save.locator('.mm-universal-loader--inline')).toBeVisible();
-  await expect(panel(page)).not.toContainText(/tentativa|7 dias|revisão|Parar de esperar/);
-  release();
+  try {
+    await expect.poll(() => fixture.saves.length).toBe(1);
+    await expect(progress).toBeVisible();
+    await expect(progress.locator('.mm-universal-loader__ring')).toHaveCSS('animation-name', 'none');
+    // Escape must not reach the editor's window listener behind the native modal.
+    await page.keyboard.press('Escape');
+    await expect(progress).toBeVisible();
+    await expect(page.locator('.maono-map-panel-host')).toHaveAttribute('data-panel-open', 'true');
+    await expect(save).toBeDisabled();
+    await expect(save).toHaveText('Salvar mapa');
+    await expect(save.locator('.mm-universal-loader')).toHaveCount(0);
+    await expect(panel(page)).not.toContainText(/tentativa|7 dias|revisão|Parar de esperar/);
+    const box = (await visibility.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(visibility).toHaveAttribute('aria-pressed', 'true');
+    // Simulate a late update through the actual layer handler, without a user
+    // click through the modal or any write access to the debug adapter.
+    await visibility.dispatchEvent('click');
+    await expect(visibility).toHaveAttribute('aria-pressed', 'false');
+  } finally { release(); }
   await expect.poll(() => fixture.revision).toBe(2);
+  await expect(progress).toHaveCount(0);
   await expect(save).toBeEnabled();
   await expect(panel(page).locator('.maono-layer-panel__save-message')).toContainText('Há alterações ainda não salvas');
   await expect(page.locator('[data-maono-save-notice]')).toHaveCount(0);
   expect(fixture.manifests).toHaveLength(1);
   expect(fixture.saves).toHaveLength(1);
-  expect(savedVisState(fixture.saves[0]).layers[0].config.label).toBe('Snapshot do clique');
-  await expect(rows(page).first().locator('.maono-layer-row__open strong')).toHaveText('Edição posterior mantida');
+  expect(savedVisState(fixture.saves[0]).layers[0].config).toMatchObject({ label: 'Snapshot do clique', isVisible: true });
+  await expect(visibility).toHaveAttribute('aria-pressed', 'false');
   expect((await capture(page)).snapshot.hasUnsavedChanges).toBe(true);
   expect(fixture.configLoads).toBe(loadsBefore);
   await expectStableCanvas(page, before);
   // Newer edits can build on this editor's own confirmed commit, without marking them clean early.
   const newerSave = await saveMap(page, fixture);
   expect(newerSave.expectedConfigRevision).toBe(2);
-  expect(savedVisState(newerSave).layers[0].config.label).toBe('Edição posterior mantida');
+  expect(savedVisState(newerSave).layers[0].config).toMatchObject({ label: 'Snapshot do clique', isVisible: false });
   expect(fixture.revision).toBe(3);
   expect(fixture.unexpectedWrites).toEqual([]);
 });

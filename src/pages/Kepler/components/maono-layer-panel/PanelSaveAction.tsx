@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { UniversalLoader } from "../../../../components/loading";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
 import "./panel-save-action.css";
 
@@ -114,6 +113,16 @@ export default function PanelSaveAction() {
   const { context } = useMapPanel();
   const [state, setState] = useState<SaveBridgeState>(INITIAL_STATE);
   const allowed = context?.capabilities?.saveMap === true;
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
+
+  // The modal closes before the bridge re-enables its button on the next frame.
+  useEffect(() => {
+    if (state.primary?.busy) return;
+    if (document.activeElement === document.body) {
+      returnFocus.current?.focus({ preventScroll: true });
+    }
+    returnFocus.current = null;
+  }, [state.primary?.busy]);
 
   useEffect(() => {
     if (!allowed || typeof document === "undefined") {
@@ -216,11 +225,13 @@ export default function PanelSaveAction() {
         type="button"
         data-panel-save-proxy="primary"
         className="maono-layer-panel__save-button"
-        onClick={() => invokeAction("primary")}
+        onClick={event => {
+          returnFocus.current = event.currentTarget;
+          invokeAction("primary");
+        }}
         disabled={!state.primary || state.primary.disabled}
         aria-busy={state.primary?.busy ?? false}
       >
-        {state.primary.busy && <UniversalLoader size="inline" accessibleLabel="" aria-hidden="true" />}
         {primaryLabel || "Salvar mapa"}
       </button>}
     </footer>

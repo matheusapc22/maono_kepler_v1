@@ -6,7 +6,7 @@ import { buildApiError } from "../../../lib/api-transport";
 import { normalizeUserError } from "../../../lib/user-error-catalog";
 import { can } from "../../../access-control/can";
 import { PERMISSION } from "../../../access-control/permissions";
-import { UniversalLoader } from "../../../components/loading";
+import MapSaveProgress from "./map-notice/MapSaveProgress";
 import MapSaveNotice from "./map-notice/MapSaveNotice";
 import { savePresentation, type SaveFeedback } from "./map-notice/map-save-feedback";
 import { serializeProjectConfig } from "../thumbnail/capture-thumbnail";
@@ -358,7 +358,14 @@ const MaonoSaveButton: React.FC = () => {
   }
   primaryActionRef.current = handlePrimaryAction;
   if (!allowed) { return null; }
+  const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
+  const primaryLabel = saving ? (projectSlug ? defaultLabel : "Salvando…")
+    : switchingBasemap && !pending ? "Aguarde o mapa-base…"
+    : saved ? "Salvo"
+    : pending || messageType === "error" ? "Tentar novamente"
+    : defaultLabel;
   return <>
+    {saving && projectSlug && <MapSaveProgress />}
     {notice && !saving && <MapSaveNotice notice={notice} />}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
@@ -370,7 +377,7 @@ const MaonoSaveButton: React.FC = () => {
         if (!projectSlug && !pending && !createdSlug) event.currentTarget.focus({ preventScroll: true });
         handlePrimaryAction();
       }} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
-        <span className="inline-flex items-center justify-center gap-2">{saving && <UniversalLoader size="inline" accessibleLabel="Salvando projeto" />}<span data-maono-save-label="true">{saving ? "Salvando…" : switchingBasemap && !pending ? "Aguarde o mapa-base…" : saved ? "Salvo" : pending || messageType === "error" ? "Tentar novamente" : projectSlug ? "Salvar mapa" : "Salvar como projeto"}</span></span>
+        <span data-maono-save-label="true">{primaryLabel}</span>
       </button>}
     </div>
     <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />

@@ -249,14 +249,29 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     const tools = (await toolbar.boundingBox())!;
     const buttonRect = (await button.boundingBox())!;
     expect(buttonRect.x + buttonRect.width).toBeLessThanOrEqual(tools.x);
+    const progress = page.locator('dialog.maono-map-save-progress[open]');
     const release = fixture.holdNextSave();
     await button.click();
     try {
       await expect.poll(() => fixture.saves.length).toBe(1);
       await expect(button).toBeDisabled();
       await expect(button).toHaveAttribute('aria-busy', 'true');
-      await expect(button.locator('.mm-universal-loader')).toBeVisible();
+      await expect(button).toHaveText('Salvar mapa');
+      await expect(button.locator('.mm-universal-loader')).toHaveCount(0);
       await expect(page.locator('[data-maono-save-notice]')).toHaveCount(0);
+      await expect(progress).toBeVisible();
+      await expect(progress).toHaveAccessibleName('Salvando...');
+      const ring = progress.locator('.mm-universal-loader--page');
+      const label = progress.locator(':scope > span:last-child');
+      await expect(ring).toBeVisible();
+      await expect(label).toBeVisible();
+      await expect(label).toHaveText('Salvando...');
+      const left = (await ring.boundingBox())!, right = (await label.boundingBox())!;
+      expect(Math.abs((left.x + right.x + right.width) / 2 - viewport.width / 2)).toBeLessThan(1);
+      expect(Math.abs(left.y + left.height / 2 - viewport.height / 2)).toBeLessThan(1);
+      expect(Math.abs(right.y + right.height / 2 - viewport.height / 2)).toBeLessThan(1);
+      expect(right.x - left.x - left.width).toBeCloseTo(12, 0);
+      await attachPng(testInfo, `saving-map-${viewport.width}.png`, await page.screenshot());
     } finally { release(); }
 
     for (const tone of ['success', 'error'] as const) {
@@ -267,6 +282,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
       }
       const notice = page.locator(`body > [data-maono-save-notice="${tone}"]`);
       await expect(notice).toBeVisible();
+      await expect(progress).toHaveCount(0);
       await expect(notice).toHaveAttribute('role', success ? 'status' : 'alert');
       await expect(page.locator('[data-maono-save-notice]')).toHaveCount(1);
       await expect(button.locator('.mm-universal-loader')).toHaveCount(0);

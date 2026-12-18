@@ -103,9 +103,30 @@ for (const edit of [false, true]) test(`mounted Save button preserves late draft
   await mountSaveButton(page);
   await page.locator('[data-maono-save-action="primary"]').click();
   await expect.poll(() => payloadEntered).toBe(true);
-  await page.getByRole("button", { name: edit ? "Edit after Save" : "Close unrelated modal", exact: true }).click();
-  release();
+  const progress = page.getByRole("dialog", { name: "Salvando...", exact: true });
+  try {
+    await expect(progress).toBeVisible();
+    await expect(page.locator('.mm-universal-loader')).toHaveCount(1);
+    await expect(progress.locator('.mm-universal-loader')).toHaveCSS("width", "46px");
+    await expect(progress.locator('.mm-universal-loader__ring')).toHaveCSS("animation-name", "maono-universal-loader-spin");
+    await expect(progress.locator(':scope > span:last-child')).toHaveCSS("font-size", "16px");
+    const backdrop = await progress.evaluate(dialog => {
+      const style = getComputedStyle(dialog, "::backdrop");
+      const root = document.getElementById("root")!;
+      const blur = CSS.supports("backdrop-filter", "blur(4px)")
+        ? style.backdropFilter
+        : getComputedStyle(root).filter;
+      return [style.backgroundColor, blur];
+    });
+    expect(backdrop).toEqual(["rgba(0, 6, 14, 0.65)", "blur(4px)"]);
+    await page.keyboard.press("Escape");
+    await expect(progress).toBeVisible();
+    // Async edits can arrive while a native modal prevents user input behind it.
+    await page.evaluate(type => (globalThis as any).__durableFixtureStore.dispatch({ type }), edit ? "EDIT" : "UI_ONLY");
+  } finally { release(); }
   await expect(page.locator('[data-maono-save-action="primary"]')).toBeEnabled();
+  await expect(progress).toHaveCount(0);
+  await expect(page.locator("#root")).toHaveCSS("filter", "none");
   if (edit) await expect(page.locator('div[role="status"]')).toContainText("Há alterações ainda não salvas");
   else await expect(page.locator('div[role="status"]')).toContainText("Projeto salvo.");
   expect(JSON.parse(uploads[0]).config.label).toBe("clicked");
@@ -131,7 +152,9 @@ test("mounted account switch hides original snapshot; login recovers status with
   await mountSaveButton(page);
   await page.locator('[data-maono-save-action="primary"]').click();
   await expect.poll(() => uploaded).toBe(true);
+  await expect(page.locator("dialog.maono-map-save-progress")).toBeVisible();
   await page.evaluate(() => { (globalThis as any).__durableFixtureSession = { authenticated: true, user: { id: "99", activeOrganizationId: "9" }, activeOrganization: { id: "9" } }; (globalThis as any).__durableFixtureStore.dispatch({ type: "UI_ONLY" }); });
+  await expect(page.locator("dialog.maono-map-save-progress")).toHaveCount(0);
   release(); await expect.poll(() => published).toBe(true);
   await expect(page.getByRole("button", { name: "Exportar tentativa", exact: true })).toHaveCount(0);
   await expect(page.locator('[data-maono-save-action="primary"]')).toBeEnabled();
@@ -155,8 +178,10 @@ test("real mounted save bridge shows a plain admission failure, support and same
   await mountSaveButton(page, '?panel=1');
   const footer = page.locator('[data-panel-save-action]');
   const primary = footer.locator('[data-panel-save-proxy=primary]');
-  await primary.click();
+  await primary.press('Enter');
   await expect(primary).toHaveText('Tentar novamente');
+  await expect(primary).toBeFocused();
+  await expect(page.locator("dialog.maono-map-save-progress")).toHaveCount(0);
   const alert = page.locator('body > [data-maono-save-notice="error"][role=alert]');
   await expect(alert).toHaveText('Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.');
   await expect(alert).toBeVisible();

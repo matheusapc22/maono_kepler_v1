@@ -1,0 +1,31 @@
+dialog.maono-map-save-progress[open] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  outline: none;
+  overflow: visible;
+  background: transparent;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: progress;
+}
+
+/* Match the opening state of the project metadata dialog. */
+.maono-map-save-progress::backdrop {
+  background: rgb(0 6 14 / 65%);
+  backdrop-filter: blur(4px);
+  cursor: progress;
+}
+
+/* The dialog is portaled outside the app, so it stays sharp in this fallback. */
+@supports not (backdrop-filter: blur(4px)) {
+  body:has(> dialog.maono-map-save-progress[open]) > #root {
+    filter: blur(4px);
+  }
+}

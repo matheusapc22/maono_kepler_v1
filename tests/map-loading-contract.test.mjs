@@ -12,6 +12,8 @@ const [
   mapPanelProvider,
   mapUrlLoader,
   saveButton,
+  saveProgress,
+  panelSaveAction,
   createPanel,
   loadingActivity,
   loaderCss,
@@ -44,6 +46,8 @@ const [
     new URL("src/pages/Kepler/components/maono-save-button.tsx", ROOT),
     "utf8",
   ),
+  readFile(new URL("src/pages/Kepler/components/map-notice/MapSaveProgress.tsx", ROOT), "utf8"),
+  readFile(new URL("src/pages/Kepler/components/maono-layer-panel/PanelSaveAction.tsx", ROOT), "utf8"),
   readFile(
     new URL("src/pages/Kepler/components/project-create-panel.tsx", ROOT),
     "utf8",
@@ -130,12 +134,14 @@ test("hidratação mantém Universal Loader até visual readiness", () => {
   assert.doesNotMatch(mapUrlLoader, /maono-map-central-loading/);
 });
 
-test("save e create usam feedback local sem overlay global de viewport", () => {
+test("salvamento do mapa usa um único indicador central e a criação mantém seu formulário", () => {
   assert.doesNotMatch(saveButton, /useLoadingActivity\(saving\)/);
-  assert.match(saveButton, /<UniversalLoader/);
+  assert.match(saveButton, /saving && projectSlug && <MapSaveProgress/);
+  assert.doesNotMatch(saveButton + panelSaveAction, /<UniversalLoader/);
+  assert.match(saveProgress, /<UniversalLoader size="page"/);
+  assert.match(saveProgress, /Salvando\.\.\./);
+  assert.match(saveProgress, /data-maono-no-preview="true"/);
   assert.match(saveButton, /Tentar novamente/);
-  assert.match(saveButton, /Salvando…/);
-  assert.doesNotMatch(saveButton, /Salvando\.\.\./);
   assert.doesNotMatch(saveButton, /Criando\.\.\./);
   assert.match(saveButton, /Salvar mapa/);
   assert.match(saveButton, /Salvar como projeto/);
