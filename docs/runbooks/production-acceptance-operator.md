@@ -69,7 +69,7 @@ Não são admitidos `run`, `closure`, debug nem reexecução.
 | Secret do ambiente | Alcance necessário |
 | --- | --- |
 | `MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN` | Pages Read para `maono-kepler-v1` |
-| `MAONO_337_WORKER_READ_TOKEN` | Workers Scripts Read para `maono-ticket-notifications` |
+| `MAONO_337_WORKER_READ_TOKEN` | Individual Workers Metadata Read-Only para `maono-ticket-notifications` |
 | `MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN` | D1 Read para `maono_maps` |
 
 A etapa recebe só esses leitores. Sem credencial de publicação, de QA ou
@@ -81,21 +81,39 @@ Não há chamada à aplicação, rota nova, execução do consumidor ou artefato
 - **Pages** confere a revisão canônica, o vínculo D1, o histórico paginado de
   produção e previews, aliases e domínios. Versões anteriores com Functions
   exigem revisão de alcance. Dados ausentes não provam isolamento.
-- **Worker** confere a implantação, as versões que dividem tráfego, o consumidor,
-  a política visível, o D1 e a quantidade de agendamentos. Versão dividida,
-  consumidor ativo ou desconhecido, agenda presente ou política opaca impedem
-  concluir que houve suspensão. Confirmar à parte as regras efetivas das rotas
-  antigas e a drenagem de invocações anteriores.
+- **Worker** cruza os IDs completos das versões que recebem tráfego com a lista
+  paginada de versões. Confere os vínculos de cada versão ativa, a agenda e a
+  estabilidade da implantação e da divisão de tráfego. Se faltar uma versão ou
+  a confirmação do banco correspondente, parar antes da consulta à fila.
 - **D1** valida UUID e nome. O POST em `/query` transporta um único `SELECT` fixo,
   limitado à organização aprovada. O banco calcula o vencimento. Só aceitar o
   primário com zero escrita. A ausência de prova do primário encerra a coleta.
 
-`INCONCLUSIVE` exige revisar a etapa indicada. `NO_PENDING` significa somente
-que a consulta delimitada não encontrou pendências naquele instante.
-`PENDING_REVIEW_ONLY` indica saldo a revisar. O total inclui reservas residuais
-e itens pendentes ou falhos com candidato. As demais contagens se sobrepõem.
-`complete` indica que foi possível coletar os dados. Parar em todos os casos.
-Nenhum resultado autoriza recuperação, baixa, envio ou ativação.
+### Limite da leitura do Worker
+
+O leitor individual usa somente três operações GET da [especificação da Cloudflare](https://github.com/cloudflare/api-schemas/blob/main/openapi.json).
+Os caminhos são relativos a `/accounts/{account_id}` e usam o nome fixo do Worker.
+
+| Caminho | Evidência |
+| --- | --- |
+| `/workers/scripts/{nome}/deployments` | Implantação ativa e percentuais antes e depois da leitura |
+| `/workers/workers/{nome}/versions` | Lista paginada com IDs e vínculos, sem pedir módulos |
+| `/workers/scripts/{nome}/schedules` | Quantidade de agendamentos |
+
+O perfil não permite consultar o detalhe por ID. A versão mais recente pode
+estar fora de tráfego. A lista não comprova que cada versão ativa possui
+somente o handler `scheduled`. Por isso `onlyScheduled` fica nulo e a checagem
+geral permanece `INCONCLUSIVE` com `complete: false`, inclusive com agenda
+vazia. O job sinaliza a coleta incompleta. `worker.unverified` registra as
+lacunas observadas. Em caso de acesso negado, parar sem trocar de credencial.
+
+Quando houver leitura confirmada do primário, `queueStatus` descreve apenas
+a organização consultada naquele instante. `NO_PENDING` indica fila sem
+pendências e `PENDING_REVIEW_ONLY` indica saldo a revisar. O total inclui
+reservas residuais e itens pendentes ou falhos com candidato. As demais
+contagens se sobrepõem. A ausência de `queueStatus` não significa fila vazia.
+Confirmar à parte os handlers, o bloqueio das rotas antigas e a drenagem das
+invocações anteriores. Nenhum resultado autoriza recuperação, envio ou ativação.
 
 ## Modos do fluxo genérico
 

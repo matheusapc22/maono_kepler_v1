@@ -12,7 +12,11 @@ export const manifest = Object.freeze({
 
 const root = `${CF_API_ORIGIN}/client/v4/accounts/${CF_ACCOUNT_ID}`;
 const pages = '/pages/projects/' + CF_PROJECT_NAME;
-const worker = '/workers/scripts/maono-ticket-notifications';
+const workerName = 'maono-ticket-notifications';
+const worker = '/workers/scripts/' + workerName;
+const versionList = '/workers/workers/' + workerName + '/versions';
+const versionPage = new RegExp('^' + versionList + '\\?page=[1-9][0-9]*&per_page=25$');
+const versionId = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s);
 const database = '/d1/database/' + PRODUCTION_D1_ID;
 const pilot = 'MAONO_CENTRAL_337_PILOT_JSON';
 const consumer = 'MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED';
@@ -71,8 +75,7 @@ function reader(e, fetchImpl) {
     let token;
     if (path === pages || /^\/pages\/projects\/maono-kepler-v1\/(domains|deployments)\?page=[1-9]\d*&per_page=25$/.test(path))
       token = e.MAONO_337_PAGES_READ_TOKEN;
-    else if (path === worker + '/deployments' || path === worker + '/schedules' ||
-      (path.startsWith(worker + '/versions/') && id(path.slice((worker + '/versions/').length))))
+    else if (path === worker + '/deployments' || path === worker + '/schedules' || versionPage.test(path))
       token = e.MAONO_337_WORKER_READ_TOKEN;
     else if (path === database || query) token = e.MAONO_337_D1_READ_TOKEN;
     else throw new Blocked('PATH');
@@ -91,11 +94,12 @@ function reader(e, fetchImpl) {
   };
 }
 
-async function eachPage(api, kind, inspect) {
+async function eachPage(api, kind, inspect, done) {
+  const endpoint = kind === 'versions' ? versionList : `${pages}/${kind}`;
   const seen = new Set();
   let pagesExpected, total;
   for (let page = 1; ; page++) {
-    const { result, result_info: info } = await api(`${pages}/${kind}?page=${page}&per_page=25`);
+    const { result, result_info: info } = await api(`${endpoint}?page=${page}&per_page=25`);
     check(Array.isArray(result) && info?.page === page && count(info.total_pages) &&
       info.total_pages <= 10000 && count(info.total_count) && result.length <= 25 &&
       (info.count == null || info.count === result.length), 'PAGINATION');
@@ -111,6 +115,10 @@ async function eachPage(api, kind, inspect) {
     }
     if (page >= pagesExpected) {
       check(seen.size === total, 'INCOMPLETE_LIST');
+      return seen;
+    }
+    if (done?.()) {
+      check(seen.size < total, 'UNSTABLE_LIST');
       return seen;
     }
   }
@@ -165,32 +173,56 @@ async function readPages(api, expected) {
     epochFence: canonical.env_vars?.[epoch]?.value === 'true', routingProofRequired: true };
 }
 
+function inspectVersion(entries, percentage) {
+  check(Array.isArray(entries) && entries.every(e => id(e?.name) && id(e.type)) &&
+    new Set(entries.map(e => e.name)).size === entries.length, 'WORKER_BINDINGS');
+  const binding = name => entries.find(e => e.name === name);
+  const db = binding('DB');
+  check(db?.type === 'd1' && (db.database_id ?? db.id) === PRODUCTION_D1_ID &&
+    (db.id === undefined || db.id === PRODUCTION_D1_ID), 'WORKER_DATABASE');
+  const plain = name => binding(name)?.type === 'plain_text' ? binding(name).text : null;
+  const enabled = plain(consumer), fence = plain(epoch), runtime = plain('MAONO_RUNTIME_ENV');
+  return {
+    percentage, consumer: enabled === 'false' ? 'off' : enabled === 'true' ? 'on' : 'unknown',
+    // listWorkerVersions exposes bindings but no per-version handler list.
+    // Neither declarative exports nor Cron Triggers prove a scheduled-only script.
+    onlyScheduled: null,
+    production: typeof runtime === 'string' && runtime ? runtime === 'production' : null,
+    epochFence: fence === 'true' ? true : fence === 'false' ? false : null,
+    versionMetadata: binding('CF_VERSION_METADATA') ? binding('CF_VERSION_METADATA').type === 'version_metadata' : null,
+    admission: admission(binding(pilot)), cc07Present: Boolean(binding(cc07)),
+  };
+}
+
 async function readWorker(api) {
   const active = async () => (await api(worker + '/deployments')).result.deployments?.[0];
   const current = await active();
-  check(id(current?.id) && Array.isArray(current.versions) && current.versions.length > 0 &&
-    new Set(current.versions.map(v => v.version_id)).size === current.versions.length, 'WORKER_DEPLOYMENT');
-  const versions = [];
+  check(id(current?.id) && Array.isArray(current.versions) && current.versions.length > 0, 'WORKER_DEPLOYMENT');
+  const traffic = new Map();
   for (const { version_id: key, percentage } of current.versions) {
-    check(id(key) && Number.isFinite(percentage) && percentage >= 0 && percentage <= 100, 'WORKER_SPLIT');
-    const { result: v } = await api(worker + '/versions/' + key);
-    const entries = v.resources?.bindings, script = v.resources?.script;
-    check(v.id === key && Array.isArray(entries) &&
-      new Set(entries.map(x => x.name)).size === entries.length, 'WORKER_BINDINGS');
-    const binding = name => entries.find(x => x.name === name);
-    const plain = name => binding(name)?.type === 'plain_text' ? binding(name).text : null;
-    check(binding('DB')?.type === 'd1' && binding('DB').id === PRODUCTION_D1_ID, 'WORKER_DATABASE');
-    const enabled = plain(consumer);
-    versions.push({ percentage, consumer: enabled === 'false' ? 'off' : enabled === 'true' ? 'on' : 'unknown',
-      onlyScheduled: script?.handlers?.length === 1 && script.handlers[0] === 'scheduled' && !script.named_handlers?.length,
-      production: plain('MAONO_RUNTIME_ENV') === 'production', epochFence: plain(epoch) === 'true',
-      versionMetadata: binding('CF_VERSION_METADATA')?.type === 'version_metadata',
-      admission: admission(binding(pilot)), cc07Present: Boolean(binding(cc07)) });
+    check(versionId(key) && !traffic.has(key) && Number.isFinite(percentage) &&
+      percentage > 0 && percentage <= 100, 'WORKER_SPLIT');
+    traffic.set(key, percentage);
   }
-  check(Math.abs(versions.reduce((sum, v) => sum + v.percentage, 0) - 100) < 1e-6, 'WORKER_SPLIT');
+  check(Math.abs([...traffic.values()].reduce((sum, n) => sum + n, 0) - 100) < 1e-6, 'WORKER_SPLIT');
+  // An upload can be newer than the active deployment. Match the full IDs
+  // locally and never send a returned version identifier in an API path.
+  const matched = new Map();
+  await eachPage(api, 'versions', v => {
+    if (traffic.has(v.id)) matched.set(v.id, inspectVersion(v.bindings, traffic.get(v.id)));
+  }, () => matched.size === traffic.size);
+  check(matched.size === traffic.size, 'WORKER_VERSION_UNCONFIRMED');
+  const versions = [...traffic.keys()].map(key => matched.get(key));
   const { result: triggers } = await api(worker + '/schedules');
-  check(Array.isArray(triggers.schedules) && (await active())?.id === current.id, 'WORKER_UNSTABLE');
-  return { versions, schedules: triggers.schedules.length, drainProofRequired: true };
+  check(Array.isArray(triggers.schedules) && triggers.schedules.every(s =>
+    typeof s?.cron === 'string' && s.cron.trim()), 'WORKER_SCHEDULES');
+  const after = await active();
+  check(after?.id === current.id && Array.isArray(after.versions) && after.versions.length === traffic.size &&
+    after.versions.every(v => traffic.has(v.version_id) && traffic.get(v.version_id) === v.percentage) &&
+    new Set(after.versions.map(v => v.version_id)).size === traffic.size, 'WORKER_UNSTABLE');
+  const unverified = ['onlyScheduled','consumer','production','epochFence','admission','versionMetadata'].filter(
+    field => versions.some(v => v[field] == null || v[field] === 'unknown'));
+  return { versions, schedules: triggers.schedules.length, unverified, drainProofRequired: true };
 }
 
 async function readD1(api) {
@@ -222,10 +254,12 @@ export async function run(env, fetchImpl) {
     report.worker = await readWorker(api);
     report.stage = 'd1';
     report.d1 = await readD1(api);
-    // Completion means collection only. Even a quiet snapshot cannot prove
-    // that all old URLs are blocked or that in-flight invocations drained.
-    report.status = report.d1.outstanding === 0 ? 'NO_PENDING' : 'PENDING_REVIEW_ONLY';
+    // A primary count is independent evidence, never proof of the Worker state.
+    report.queueStatus = report.d1.outstanding === 0 ? 'NO_PENDING' : 'PENDING_REVIEW_ONLY';
     report.reviewRequired = true;
+    report.stage = 'worker';
+    check(report.worker.unverified.length === 0, 'WORKER_METADATA_INCOMPLETE');
+    report.status = report.queueStatus;
     report.stage = 'stop';
     report.complete = true;
   } catch (error) {

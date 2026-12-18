@@ -18,6 +18,10 @@ const env = {
 const base = 'https://api.cloudflare.com/client/v4/accounts/' + CF_ACCOUNT_ID;
 const P = '/pages/projects/maono-kepler-v1';
 const W = '/workers/scripts/maono-ticket-notifications';
+const V = '/workers/workers/maono-ticket-notifications/versions?page=1&per_page=25';
+const nextPage = V.replace('page=1', 'page=2');
+const v1 = '11111111-1111-4111-8111-111111111111';
+const v2 = '22222222-2222-4222-8222-222222222222';
 const D = '/d1/database/' + PRODUCTION_D1_ID;
 const meta = { served_by_primary: true, changed_db: false, rows_written: 0, changes: 0 };
 const canonical = {
@@ -39,19 +43,25 @@ const routes = {
   [P + '/deployments?page=1&per_page=25']: page([canonical, ...Array.from({length:24}, (_,i) =>
     ({ ...canonical, id: 'old-' + i, aliases: ['private.invalid'] }))], 1, 26),
   [P + '/deployments?page=2&per_page=25']: page([{ ...canonical, id: 'preview', environment: 'preview' }], 2, 26),
-  [W + '/deployments']: { result: { deployments: [{ id: 'current', versions: [{ version_id: 'v1', percentage: 100 }] }] } },
-  [W + '/versions/v1']: { result: { id: 'v1', resources: { script: { handlers: ['scheduled'] }, bindings: [
-    { name: 'DB', type: 'd1', id: PRODUCTION_D1_ID },
+  [W + '/deployments']: { result: { deployments: [{ id: 'current', versions: [{ version_id: v1, percentage: 100 }] }] } },
+  [V]: page([{ id: v1, bindings: [
+    { name: 'DB', type: 'd1', database_id: PRODUCTION_D1_ID },
     { name: 'MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED', type: 'plain_text', text: 'false' },
     { name: 'MAONO_CENTRAL_337_PILOT_JSON', type: 'secret_text', text: 'private-policy' },
-  ] } } },
+    { name: 'MAONO_RUNTIME_ENV', type: 'plain_text', text: 'production' },
+    { name: 'MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED', type: 'plain_text', text: 'true' },
+    { name: 'CF_VERSION_METADATA', type: 'version_metadata' },
+  ] }], 1, 2),
   [W + '/schedules']: { result: { schedules: [] } },
   [D]: { result: { name: 'maono_maps', uuid: PRODUCTION_D1_ID } },
 };
 
-routes[W + '/versions/v2'] = structuredClone(routes[W + '/versions/v1']);
-routes[W + '/versions/v2'].result.id = 'v2';
-routes[W + '/versions/v2'].result.resources.bindings[1].text = 'true';
+const newer = structuredClone(routes[V].result[0]);
+newer.id = v2;
+newer.bindings[1].text = 'true';
+routes[V].result.unshift(newer); // Most recent upload is not the active version.
+routes[V].result_info.count = 2;
+routes[nextPage] = page([routes[V].result[1]], 2, 26);
 
 async function simulate({ extra = {}, seed = '', alter = () => {}, deny = '', credentials = {} } = {}) {
   const db = new DatabaseSync(':memory:');
@@ -72,7 +82,7 @@ async function simulate({ extra = {}, seed = '', alter = () => {}, deny = '', cr
     const fake = async (url, opts) => {
       const path = url.slice(base.length);
       calls.push({ url, path, opts });
-      const service = path.startsWith(P) ? 'pages' : path.startsWith(W) ? 'worker' : 'd1';
+      const service = path.startsWith(P) ? 'pages' : path.startsWith('/workers/') ? 'worker' : 'd1';
       if (path === deny || opts.headers.Authorization !== 'Bearer fake-' + service)
         return new Response('private-denied', { status: 403 });
       let body;
@@ -102,15 +112,19 @@ async function simulate({ extra = {}, seed = '', alter = () => {}, deny = '', cr
         assert.deepEqual(params, ['7401']);
       }
     }
-    assert.doesNotMatch(JSON.stringify(report), /private|fake-|approval|receipt|token|https?:|740[12]/i);
+    assert.doesNotMatch(JSON.stringify(report), /private|fake-|approval|receipt|token|https?:|740[12]|11111111|22222222/i);
     return { report, paths: calls.map(c => c.path) };
   } finally { db.close(); }
 }
 
-test('#337 empty organization still inventories both Pages pages, Worker and primary with three readers', async () => {
+test('#337 Metadata Read-Only matches the active ID, uses only approved GETs and keeps an empty queue inconclusive', async () => {
   const {report, paths} = await simulate();
-  assert.equal(report.status, 'NO_PENDING', JSON.stringify(report));
-  assert.equal(report.complete, true);
+  assert.deepEqual(paths.filter(p => p.startsWith('/workers/')), [W + '/deployments', V, W + '/schedules', W + '/deployments']);
+  assert.equal(report.status, 'INCONCLUSIVE');
+  assert.equal(report.reason, 'WORKER_METADATA_INCOMPLETE');
+  assert.equal(report.complete, false);
+  assert.equal(report.stage, 'worker');
+  assert.equal(report.queueStatus, 'NO_PENDING');
   assert.equal(report.pages.previous, 24);
   assert.equal(report.pages.previews, 1);
   assert.equal(report.pages.aliases, 24);
@@ -118,6 +132,8 @@ test('#337 empty organization still inventories both Pages pages, Worker and pri
   assert.equal(report.worker.drainProofRequired, true);
   assert.equal(report.worker.versions[0].consumer, 'off');
   assert.equal(report.worker.versions[0].admission, 'unknown');
+  assert.equal(report.worker.versions[0].onlyScheduled, null);
+  assert.deepEqual(report.worker.unverified, ['onlyScheduled', 'admission']);
   assert.equal(report.worker.schedules, 0);
   assert.equal(report.d1.outstanding, 0);
   assert.equal(paths.filter(p => p === D + '/query').length, 1);
@@ -132,7 +148,9 @@ test('#337 SQLite aggregates expired, live, inconsistent and queued records with
       ('e',7401,55,'delivered',NULL,NULL,datetime('now'),1);
     INSERT INTO ticket_notification_candidates VALUES('a','pending'),('d','pending');
     INSERT INTO ticket_notifications VALUES(7401,'b',52);` });
-  assert.equal(report.status, 'PENDING_REVIEW_ONLY', JSON.stringify(report));
+  assert.equal(report.status, 'INCONCLUSIVE');
+  assert.equal(report.complete, false);
+  assert.equal(report.queueStatus, 'PENDING_REVIEW_ONLY');
   assert.deepEqual(report.d1, { primary:true, rowsWritten:0, outstanding:4, processing:3, live:1,
     expired:1, inconsistent:1, pending_candidate:2, with_notice:1 });
   assert.equal(paths.at(-1), D + '/query');
@@ -153,9 +171,11 @@ test('#337 refuses reruns, drift, other modes, control organizations and imprope
 });
 
 test('#337 no fallback to Editor or a second credential after 403', async () => {
-  for (const deny of [P, W + '/versions/v1', D + '/query']) {
+  for (const deny of [P, W + '/deployments', V, W + '/schedules', D + '/query']) {
     const {report,paths} = await simulate({deny});
     assert.equal(report.reason, 'ACCESS_DENIED');
+    assert.equal(report.status, 'INCONCLUSIVE');
+    assert.equal(report.complete, false);
     assert.equal(paths.at(-1), deny);
     assert.equal(paths.filter(p => p === deny).length, 1);
   }
@@ -197,16 +217,77 @@ test('#337 does not follow Pages addresses or trust unstable inventories, split 
 test('#337 empty counts cannot certify suspension with aliases, opaque configuration, a split or an active schedule', async () => {
   const {report} = await simulate({alter(path, body) {
     if (path === W + '/deployments') body.result.deployments[0].versions = [
-      {version_id:'v1', percentage:95}, {version_id:'v2', percentage:5},
+      {version_id:v1, percentage:95}, {version_id:v2, percentage:5},
     ];
     if (path === W + '/schedules') body.result.schedules = [{cron:'* * * * *'}];
     if (path === P + '/deployments?page=2&per_page=25') body.result[0].uses_functions = true;
   }});
-  assert.equal(report.status,'NO_PENDING');
+  assert.equal(report.status,'INCONCLUSIVE');
+  assert.equal(report.complete,false);
+  assert.equal(report.queueStatus,'NO_PENDING');
   assert.equal(report.reviewRequired,true);
   assert.equal(report.pages.previewSharesD1,null);
   assert.equal(report.pages.otherFunctions,1);
   assert.equal(report.pages.unknownFunctions,24);
   assert.equal(report.worker.schedules,1);
   assert.deepEqual(report.worker.versions.map(v=>v.consumer),['off','on']);
+});
+
+test('#337 pagination finds an older active upload without assuming handlers from exports or a quiet schedule', async () => {
+  const {report,paths} = await simulate({alter(path,b) {
+    if (path === V) Object.assign(b, page(Array.from({length:25}, (_,i) =>
+      ({id:'00000000-0000-4000-8000-' + String(i).padStart(12, '0')})), 1, 26));
+    if (path === nextPage) {
+      const item = b.result[0];
+      item.exports = {default:{type:'worker'}};
+      item.bindings[2] = {name:item.bindings[2].name, type:'plain_text', text:'{"acceptNew":false}'};
+    }
+  }});
+  assert.deepEqual(paths.filter(p => p.startsWith('/workers/')),
+    [W + '/deployments', V, nextPage, W + '/schedules', W + '/deployments']);
+  assert.equal(report.worker.versions[0].admission, 'closed');
+  assert.deepEqual(report.worker.unverified, ['onlyScheduled']);
+  assert.equal(report.status, 'INCONCLUSIVE');
+  assert.equal(report.complete, false);
+  assert.equal(report.queueStatus, 'NO_PENDING');
+});
+
+test('#337 version missing, ambiguous, wrong D1, schedule unavailable or traffic drift stops before the D1 query', async () => {
+  for (const [reason, alter] of [
+    ['WORKER_VERSION_UNCONFIRMED', (p,b) => { if (p === V) Object.assign(b, page([newer], 1, 1)); }],
+    ['DUPLICATE_OR_MISSING', (p,b) => { if (p === V) b.result[0].id = v1; }],
+    ['PAGINATION', (p,b) => { if (p === V) delete b.result_info; }],
+    ['WORKER_BINDINGS', (p,b) => { if (p === V) delete b.result[1].bindings; }],
+    ['WORKER_DATABASE', (p,b) => { if (p === V) b.result[1].bindings[0].database_id = 'other'; }],
+    ['WORKER_DATABASE', (p,b) => { if (p === V) b.result[1].bindings[0].id = 'conflict'; }],
+    ['WORKER_SCHEDULES', (p,b) => { if (p === W + '/schedules') delete b.result.schedules; }],
+    ['WORKER_UNSTABLE', (p,b,calls) => {
+      if (p === W + '/deployments' && calls.some(c => c.path.endsWith('/schedules')))
+        b.result.deployments[0].versions[0].version_id = v2;
+    }],
+  ]) {
+    const {report,paths} = await simulate({alter});
+    assert.equal(report.reason, reason);
+    assert.equal(report.status, 'INCONCLUSIVE');
+    assert.equal(report.complete, false);
+    assert.equal(report.queueStatus, undefined);
+    assert.ok(!paths.includes(D + '/query'));
+  }
+});
+
+test('#337 opaque and missing Worker bindings are unknown, never evidence of shutdown', async () => {
+  const {report} = await simulate({alter(p,b) {
+    if (p !== V) return;
+    const v = b.result[1];
+    v.bindings = [v.bindings[0], {name:v.bindings[1].name, type:'secret_text', text:'false'}];
+  }});
+  const version = report.worker.versions[0];
+  assert.equal(version.consumer, 'unknown');
+  assert.equal(version.epochFence, null);
+  assert.equal(version.production, null);
+  assert.equal(version.admission, 'unknown');
+  assert.equal(version.versionMetadata, null);
+  assert.deepEqual(report.worker.unverified, ['onlyScheduled','consumer','production','epochFence','admission','versionMetadata']);
+  assert.equal(report.status, 'INCONCLUSIVE');
+  assert.equal(report.complete, false);
 });
