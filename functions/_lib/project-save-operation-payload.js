@@ -1,7 +1,8 @@
 import { downloadDropboxBinaryFile, ensureDropboxFolder, getDropboxMetadata, uploadDropboxBinaryFile } from "./dropbox.js";
 import { dropboxContentHashBlockDigest, dropboxContentHashFromBlockDigestsHex } from "./dropbox-content-hash.js";
 import { DROPBOX_STREAM_BLOCK_BYTES, appendLargeDropboxUploadSession, finishLargeDropboxUploadSession, startLargeDropboxUploadSession } from "./dropbox-large-upload.js";
-import { createMapConfigOperationStorageRef, resolveMapConfigStorageFileName } from "./map-config-storage-ref.js";
+import { createMapConfigOperationStorageRef, resolveMapConfigStorageFileName, isSegmentedMapConfigRef } from "./map-config-storage-ref.js";
+import { createMapConfigPartsWriter, readMapConfigIndex, segmentedResponse } from "./map-config-parts.js";
 import { isLocalStorageMode } from "./local-storage.js";
 import { StreamingMapConfigValidator } from "./project-config-stream-validator.js";
 
@@ -63,9 +64,10 @@ function payloadStream(body) {
 
 // One 4 MiB accumulation block. Digests are 32 bytes each, capped by the 100 MiB
 // admission limit. No JSON document, dataset or incoming chunk is copied whole.
-export async function validateProjectSavePayloadStream(body, manifest, onBlock = null) {
+export async function validateProjectSavePayloadStream(body, manifest, onBlock = null, boundary = null) {
   const reader = payloadStream(body).getReader();
-  const guard = new StreamingMapConfigValidator(manifest);
+  let chunkStart = 0;
+  const guard = new StreamingMapConfigValidator(manifest, boundary && ((i, kind) => boundary(chunkStart + i, kind)));
   const digests = [];
   const pending = new Uint8Array(DROPBOX_STREAM_BLOCK_BYTES);
   let used = 0, sizeBytes = 0, offset = 0;
@@ -76,6 +78,7 @@ export async function validateProjectSavePayloadStream(body, manifest, onBlock =
       if (!(value instanceof Uint8Array)) throw saveError("Bloco de upload inválido.", 400, "MAP_CONFIG_BYTES_INVALID");
       sizeBytes += value.byteLength;
       if (sizeBytes > manifest.sizeBytes) throw saveError("Tamanho do MapConfig divergente.", 400, "PROJECT_CONFIG_SIZE_MISMATCH");
+      chunkStart = sizeBytes - value.byteLength;
       guard.push(value);
       for (let cursor = 0; cursor < value.byteLength;) {
         const length = Math.min(pending.byteLength - used, value.byteLength - cursor);
@@ -120,6 +123,16 @@ function artifactOf(env, manifest, storageRef, metadata, extra = {}) {
 async function readVerified(env, { project, operation }, missingAllowed) {
   const manifest = manifestOf(operation);
   const expectedRef = createProjectSaveOperationStorageRef({ project, operation });
+  if (operation.stage === "UPLOAD_PARTS_V1" || isSegmentedMapConfigRef(operation.storage_ref)) {
+    const ref = operation.storage_ref || expectedRef;
+    if (ref.split("/parts-v1/")[0] !== expectedRef) throw saveError("Referência de payload divergente.", 409, "MAP_CONFIG_STORAGE_REF_MISMATCH");
+    const index = await readMapConfigIndex(env, {
+      project, storageRef: ref, checksum: manifest.checksum, sizeBytes: manifest.sizeBytes,
+    }, missingAllowed && !operation.storage_ref);
+    if (!index) return null;
+    await validateProjectSavePayloadStream(segmentedResponse(env, project, index).body, manifest);
+    return artifactOf(env, manifest, index.storageRef, {}, { idempotent: true });
+  }
   if (operation.storage_ref && operation.storage_ref !== expectedRef) throw saveError("Referência de payload divergente.", 409, "MAP_CONFIG_STORAGE_REF_MISMATCH");
   const fileName = resolveMapConfigStorageFileName({ project, storageRef: expectedRef });
   let metadata;
@@ -181,11 +194,22 @@ export async function uploadProjectSaveOperationPayload(env, { project, operatio
     return existing;
   }
   await ensureDropboxFolder(env, project.dropbox_root_path);
+  if (isLocalStorageMode(env) && manifest.sizeBytes > LARGE_CONFIG_THRESHOLD_BYTES) {
+    throw saveError("O storage local de blobs não suporta mapas grandes; use o adaptador Dropbox.", 413, "PROJECT_CONFIG_LOCAL_STREAM_UNSUPPORTED");
+  }
+  if (operation.stage === "UPLOAD_PARTS_V1") {
+    const writer = createMapConfigPartsWriter(env, project, storageRef, manifest);
+    const result = await validateProjectSavePayloadStream(body, manifest, writer.block, writer.boundary);
+    const committed = await writer.commit(result);
+    // The logical hash is the hash of the original JSON, not the index.
+    return artifactOf(env, manifest, committed.storageRef, {
+      rev: committed.metadata.rev, id: committed.metadata.id,
+    }, { idempotent: false });
+  }
   if (isLocalStorageMode(env)) {
     // The development D1 blob adapter has no upload sessions. Keep its small-map
     // support bounded; large integration tests exercise the real Dropbox session
     // transport against the local HTTP fixture instead of changing providers.
-    if (manifest.sizeBytes > LARGE_CONFIG_THRESHOLD_BYTES) throw saveError("O storage local de blobs não suporta mapas grandes; use o adaptador Dropbox.", 413, "PROJECT_CONFIG_LOCAL_STREAM_UNSUPPORTED");
     const bytes = new Uint8Array(manifest.sizeBytes);
     const result = await validateProjectSavePayloadStream(body, manifest, (block, offset) => { bytes.set(block, offset); });
     bytes.set(result.finalBlock, result.offset);

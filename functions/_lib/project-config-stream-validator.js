@@ -26,7 +26,8 @@ const INTERESTING_PATHS = new Set([
 function interestingPath(path) { return INTERESTING_PATHS.has(path); }
 
 export class StreamingMapConfigValidator {
-  constructor({ configVersion = null, datasetCount = null } = {}) {
+  constructor({ configVersion = null, datasetCount = null } = {}, onBoundary = null) {
+    this.onBoundary = onBoundary;
     this.expectedVersion = configVersion;
     this.expectedDatasetCount = datasetCount;
     this.decoder = new TextDecoder("utf-8", { fatal: true });
@@ -76,7 +77,7 @@ export class StreamingMapConfigValidator {
       }
       if (parent.type === "object") {
         if (parent.state === "keyOrEnd" || parent.state === "key") {
-          if (b === 125 && parent.state === "keyOrEnd") { this.closeContainer(); continue; }
+          if (b === 125 && parent.state === "keyOrEnd") { this.closeContainer(i); continue; }
           if (b !== 34) throw invalid();
           this.token = { kind: "string", key: true, path: parent.path, capture: Boolean(parent.path), text: '"', escaped: false, unicode: 0 };
           continue;
@@ -87,13 +88,14 @@ export class StreamingMapConfigValidator {
         }
       }
       if (parent.state === "commaOrEnd") {
-        if (b === (parent.type === "object" ? 125 : 93)) { this.closeContainer(); continue; }
+        if (b === (parent.type === "object" ? 125 : 93)) { this.closeContainer(i); continue; }
         if (b !== 44) throw invalid();
         parent.state = parent.type === "object" ? "key" : "value";
         continue;
       }
-      if (parent.type === "array" && parent.state === "valueOrEnd" && b === 93) { this.closeContainer(); continue; }
+      if (parent.type === "array" && parent.state === "valueOrEnd" && b === 93) { this.closeContainer(i); continue; }
       if (parent.state !== "value" && parent.state !== "valueOrEnd") throw invalid();
+      if (parent.path === "root.datasets" && b === 123) this.onBoundary?.(i, "dataset");
       this.startValue(b, parent);
     }
   }
@@ -218,9 +220,11 @@ export class StreamingMapConfigValidator {
     if (!parent) { this.rootDone = true; return; }
     parent.state = "commaOrEnd";
   }
-  closeContainer() {
+  closeContainer(index) {
     const closed = this.stack.pop();
+    if (closed.path === "root.datasets") this.onBoundary?.(index, "end");
     if (closed.path === "root.datasets.*") {
+      if (closed.type === "object") this.onBoundary?.(index + 1, "separator");
       const id = closed.ids?.find(Boolean);
       if (id && ANALYSIS_ID.test(id)) {
         this.addIdentifier(this.available, id);

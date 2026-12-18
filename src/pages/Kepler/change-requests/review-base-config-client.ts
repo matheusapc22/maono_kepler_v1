@@ -1,8 +1,9 @@
-import { ProjectChangeRequestApiError } from "./change-request-api";
+import { ProjectChangeRequestApiError } from "./change-request-api.ts";
 import {
   getProjectChangeReview,
+  reviewBaseConfigUrl,
   type ProjectChangeReview,
-} from "./review-api";
+} from "./review-api.ts";
 
 export class ReviewBaseConfigError extends Error {
   code: string;
@@ -32,7 +33,7 @@ function validateDescriptor(review: ProjectChangeReview) {
   }
   const descriptor = review.base.delivery;
   if (
-    descriptor?.transport !== "direct" ||
+    (descriptor?.transport !== "direct" && descriptor?.transport !== "assembled") ||
     Number(descriptor.revision) !== Number(review.base.revision) ||
     !Number.isInteger(Number(descriptor.sizeBytes)) ||
     Number(descriptor.sizeBytes) <= 0
@@ -41,6 +42,21 @@ function validateDescriptor(review: ProjectChangeReview) {
       "O backend não retornou um descriptor válido da revisão-base.",
       "CHANGE_REQUEST_BASE_DESCRIPTOR_INVALID",
     );
+  }
+  if (descriptor.transport === "assembled") {
+    if ("downloadUrl" in descriptor ||
+        !Number.isSafeInteger(descriptor.projectId) || descriptor.projectId <= 0 ||
+        !Number.isSafeInteger(descriptor.revision) || descriptor.revision <= 0 ||
+        descriptor.projectId !== Number(review.project.id) ||
+        descriptor.projectId !== Number(review.changeRequest.projectId) ||
+        descriptor.revision !== Number(review.changeRequest.baseRevision) ||
+        descriptor.sizeBytes !== Number(review.base.sizeBytes)) {
+      throw new ReviewBaseConfigError(
+        "A revisão-base não corresponde à solicitação.",
+        "CHANGE_REQUEST_BASE_DESCRIPTOR_INVALID",
+      );
+    }
+    return descriptor;
   }
   let validUrl = false;
   try {
@@ -133,13 +149,28 @@ async function readCompleteJson(
 
 async function downloadDescriptor(
   review: ProjectChangeReview,
+  projectSlug: string,
+  changeRequestId: string,
   signal: AbortSignal,
 ) {
   const descriptor = validateDescriptor(review);
   throwIfAborted(signal);
   let response: Response;
   try {
-    response = await fetch(descriptor.downloadUrl, {
+    // Credentials are allowed only on the application route derived locally.
+    response = descriptor.transport === "assembled" ? await fetch(reviewBaseConfigUrl(projectSlug, changeRequestId), {
+      method: "GET",
+      credentials: "same-origin",
+      mode: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      headers: {
+        "X-Maono-Expected-Project-Id": String(descriptor.projectId),
+        "X-Maono-Expected-Config-Revision": String(descriptor.revision),
+      },
+      signal,
+    }) : await fetch(descriptor.downloadUrl, {
       method: "GET",
       credentials: "omit",
       cache: "no-store",
@@ -161,6 +192,19 @@ async function downloadDescriptor(
       response.status >= 500 || [408, 425, 429].includes(response.status),
     );
   }
+  if (descriptor.transport === "assembled" && (
+    response.headers.get("X-Maono-Config-Transport") !== "assembled" ||
+    response.headers.get("X-Maono-Stream-Integrity-Mode") !== "verified-parts" ||
+    response.headers.get("X-Maono-Project-Id") !== String(descriptor.projectId) ||
+    response.headers.get("X-Maono-Config-Revision") !== String(descriptor.revision) ||
+    response.headers.get("X-Maono-Config-Size") !== String(descriptor.sizeBytes)
+  )) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ReviewBaseConfigError(
+      "Os dados recebidos não correspondem à revisão-base.",
+      "CHANGE_REQUEST_BASE_DESCRIPTOR_INVALID",
+    );
+  }
   return readCompleteJson(response, Number(descriptor.sizeBytes), signal);
 }
 
@@ -170,6 +214,7 @@ export async function loadReviewBaseProjectConfig(
   signal: AbortSignal,
 ) {
   let pinnedRevision: number | null = null;
+  let pinnedProject: string | null = null;
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -178,7 +223,9 @@ export async function loadReviewBaseProjectConfig(
       const review = await getProjectChangeReview(projectSlug, changeRequestId, {
         force: attempt > 1,
       });
-      if (String(review.project.slug) !== String(projectSlug)) {
+      if (String(review.project.slug) !== String(projectSlug) ||
+          String(review.changeRequest.id) !== String(changeRequestId) ||
+          (pinnedProject !== null && String(review.project.id) !== pinnedProject)) {
         throw new ReviewBaseConfigError(
           "A solicitação de Review não pertence a este projeto.",
           "CHANGE_REQUEST_REVIEW_PROJECT_MISMATCH",
@@ -191,8 +238,9 @@ export async function loadReviewBaseProjectConfig(
           "CHANGE_REQUEST_BASE_REVISION_CHANGED",
         );
       }
+      pinnedProject = String(review.project.id);
       pinnedRevision = revision;
-      const config = await downloadDescriptor(review, signal);
+      const config = await downloadDescriptor(review, projectSlug, changeRequestId, signal);
       return {
         review,
         config,

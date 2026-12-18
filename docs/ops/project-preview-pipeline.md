@@ -1,5 +1,9 @@
 # Prévia de projetos: operação, recuperação e ativação
 
+O [armazenamento por conteúdo](project-content-storage.md) permite que recibos
+independentes reutilizem o mesmo PNG dentro de um projeto. O caminho por UUID
+descrito abaixo continua sendo o padrão com a opção de escrita desligada.
+
 ## Escopo e vínculo com o salvamento
 
 Este código substitui a fila antiga de thumbnail, o PUT antecipado em `waitUntil`, o arquivo sobrescrito `rN.png`, a conversão DataURL/base64 e o reconciliador de leitura que alterava registros. Não há dois geradores de projetos gerenciados. PNG continua privado no Dropbox, 960 × 540, até 4 MiB. Exportações nativas fora das rotas de projetos continuam disponíveis.

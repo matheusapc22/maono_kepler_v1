@@ -114,12 +114,12 @@ async function sessionRequest(
   );
 }
 
-export async function startLargeDropboxUploadSession(env) {
+export async function startLargeDropboxUploadSession(env, firstBlock = new Uint8Array(0)) {
   return sessionRequest(env, {
     url: DROPBOX_UPLOAD_SESSION_START_URL,
     operation: "files.upload_session.start.large-map-config",
     apiArgument: { close: false },
-    body: new Uint8Array(0),
+    body: firstBlock,
     failureMessage: "Falha ao iniciar streaming do MapConfig no Dropbox",
     // A perda da resposta pode deixar uma sessão órfã, mas não grava arquivo.
     // Por isso start pode usar a política resiliente normal da SAVE-03.

@@ -99,8 +99,8 @@ export async function registerPreviewOperation(env,{ actor,project,manifest:inpu
   project = auth.project;
   if (project.config_revision !== manifest.revision || project.config_checksum !== manifest.configChecksum) throw previewError('PROJECT_PREVIEW_SUPERSEDED',409);
   const internalId = crypto.randomUUID(), epoch = Number(project.preview_operation_epoch || 0)+1;
-  const op = { ...candidate,id:internalId,storage_root:project.dropbox_root_path,config_file:project.default_config_file || 'config.kepler.json' };
-  const storageRef = previewArtifactRef(op);
+  const op = { ...candidate,id:internalId,image_checksum:manifest.imageChecksum,storage_root:project.dropbox_root_path,config_file:project.default_config_file || 'config.kepler.json' };
+  const storageRef = previewArtifactRef(op, enabled(env.PROJECT_PREVIEW_DEDUP_V1));
   try {
     await db.batch([
       db.prepare(`UPDATE projects SET preview_operation_id=?,preview_operation_epoch=?,preview_attempts=preview_attempts+1,

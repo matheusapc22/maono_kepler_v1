@@ -17,6 +17,7 @@ import {
   normalizeDropboxFolderPath,
 } from "../../../_lib/dropbox.js";
 import { logAudit } from "../../../_lib/projects.js";
+import { visibleDropboxEntry } from "../../../_lib/project-internal-files.js";
 
 const DEFAULT_PROJECTS_ROOT = "/projects";
 
@@ -325,7 +326,7 @@ async function syncFilesForOrganization(env, organization) {
     organization.dropbox_root_path,
   );
   const files = (dropbox.entries || []).filter(
-    (entry) => entry[".tag"] === "file",
+    (entry) => entry[".tag"] === "file" && visibleDropboxEntry(entry),
   );
   let filesSynced = 0;
   let projectsLinked = 0;

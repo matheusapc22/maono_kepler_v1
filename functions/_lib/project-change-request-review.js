@@ -26,7 +26,7 @@ import {
   buildProjectChangeProposal,
   isProjectChangeOperationConflict,
 } from "./project-change-request-operations.js";
-import { createProjectConfigRevisionDirectDescriptor } from "./project-config-revision-direct-delivery.js";
+import { assembledReviewDescriptor, createProjectConfigRevisionDirectDescriptor } from "./project-config-revision-direct-delivery.js";
 
 const REVIEW_CONTRACT_VERSION = 2;
 const REVIEW_ACTIVE_STATUSES = new Set([
@@ -182,7 +182,7 @@ export async function requireReviewerProject(env, request, slug, { apply = false
   };
 }
 
-async function requireReviewerChangeRequest(
+async function requireReviewerRequestIdentity(
   env,
   request,
   slug,
@@ -206,8 +206,13 @@ async function requireReviewerChangeRequest(
       "CHANGE_REQUEST_NOT_FOUND",
     );
   }
-  const operations = await loadOperations(db, row.id);
-  return { ...context, db, row, operations, canonical: await isChangeRequestLifecycleSchemaReady(env) };
+  return { ...context, db, row };
+}
+
+async function requireReviewerChangeRequest(env, request, slug, requestId, options = {}) {
+  const context = await requireReviewerRequestIdentity(env, request, slug, requestId, options);
+  const operations = await loadOperations(context.db, context.row.id);
+  return { ...context, operations, canonical: await isChangeRequestLifecycleSchemaReady(env) };
 }
 
 async function baseRevisionLedger(env, project, revision) {
@@ -231,6 +236,8 @@ async function readVerifiedBaseRevisionForApply(env, project, revision) {
     project,
     revision,
     storageRef: ledger.storage_ref,
+    checksum: ledger.checksum,
+    sizeBytes: Number(ledger.size_bytes),
   });
   await verifyProjectConfigBytes(stored.bytes, {
     expectedChecksum: ledger.checksum,
@@ -525,6 +532,18 @@ async function markConflict(env, request, context, row, error, details = {}) {
 export async function getProjectChangeRequestReview(env, request, slug, requestId) {
   const context = await requireReviewerChangeRequest(env, request, slug, requestId);
   return buildWorkspace(env, request, context);
+}
+
+export async function authorizeReviewBaseStream(env, request, slug, requestId) {
+  const { project, row } = await requireReviewerRequestIdentity(env, request, slug, requestId);
+  const revision = Number(row.base_revision);
+  if (request.headers.get("X-Maono-Expected-Project-Id") !== String(project.id) ||
+      request.headers.get("X-Maono-Expected-Config-Revision") !== String(revision)) {
+    throw reviewError("A revisão-base da solicitação mudou.", 409, "CHANGE_REQUEST_BASE_REVISION_CHANGED");
+  }
+  const ledger = await baseRevisionLedger(env, project, revision);
+  const descriptor = assembledReviewDescriptor({ project, ledger, revision, correlationId: correlationId(request) });
+  return { ...descriptor, project, storageRef: ledger.storage_ref, checksum: ledger.checksum };
 }
 
 export async function reviewProjectChangeRequestAction(

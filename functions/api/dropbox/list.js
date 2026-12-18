@@ -1,6 +1,7 @@
 import { errorResponse, jsonResponse, methodNotAllowed } from "../../_lib/http.js";
 import { requireSession } from "../../_lib/auth.js";
-import { listDropboxFolder } from "../../_lib/dropbox.js";
+import { listDropboxFolderAll } from "../../_lib/dropbox.js";
+import { visibleDropboxEntry } from "../../_lib/project-internal-files.js";
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -18,12 +19,12 @@ export async function onRequest(context) {
 
     const url = new URL(request.url);
     const path = url.searchParams.get("path") || "";
-    const result = await listDropboxFolder(env, path);
+    const result = await listDropboxFolderAll(env, path);
 
     return jsonResponse({
       ok: true,
       path,
-      entries: (result.entries || []).map((entry) => ({
+      entries: (result.entries || []).filter(visibleDropboxEntry).map((entry) => ({
         tag: entry[".tag"],
         name: entry.name,
         pathLower: entry.path_lower,

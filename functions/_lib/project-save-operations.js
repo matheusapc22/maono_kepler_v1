@@ -236,11 +236,16 @@ export async function acquireProjectSaveUpload(env, { operation, owner = crypto.
     if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
   }
   if (current.upload_attempts >= MAX_ATTEMPTS) return finalizeWithoutPublication(db, current, 'FAILED_FINAL', 'PROJECT_SAVE_UPLOAD_RETRY_EXHAUSTED');
-  const claimed = await db.prepare(`UPDATE project_save_operations SET state = 'RECEIVING', stage = 'UPLOAD',
+  // Pin the upload layout to this epoch so a different worker can recover it
+  // even if new segmented writes have been switched off in the meantime.
+  const segment = env.PROJECT_CONFIG_PARTS_V1 === 'true' &&
+    current.size_bytes >= 4096 && current.dataset_count !== 0;
+  const stage = segment ? 'UPLOAD_PARTS_V1' : 'UPLOAD';
+  const claimed = await db.prepare(`UPDATE project_save_operations SET state = 'RECEIVING', stage = ?,
     upload_epoch = upload_epoch + 1, lease_epoch = lease_epoch + 1, upload_attempts = upload_attempts + 1,
     lease_owner = ?, lease_until = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP, error_code = NULL
     WHERE id = ? AND project_id IS NOT NULL AND state = 'AWAITING_UPLOAD' RETURNING *`)
-    .bind(owner, Date.now() + UPLOAD_LEASE_MS, current.id).first();
+    .bind(stage, owner, Date.now() + UPLOAD_LEASE_MS, current.id).first();
   if (!claimed) throw failure('PROJECT_SAVE_UPLOAD_BUSY');
   return claimed;
 }

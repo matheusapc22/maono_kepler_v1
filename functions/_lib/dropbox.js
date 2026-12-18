@@ -505,7 +505,7 @@ export async function uploadDropboxBinaryFile(
   fileName,
   content,
   contentType = "",
-  { writeMode = "overwrite" } = {},
+  { writeMode = "overwrite", folderPrepared = false } = {},
 ) {
   if (!["overwrite", "create"].includes(writeMode)) {
     const error = new Error("Modo de escrita Dropbox inválido.");
@@ -528,7 +528,7 @@ export async function uploadDropboxBinaryFile(
 
   const normalizedRootPath = normalizeDropboxFolderPath(rootPath);
   const path = joinDropboxPath(normalizedRootPath, fileName);
-  await ensureDropboxFolder(env, normalizedRootPath);
+  if (!folderPrepared) await ensureDropboxFolder(env, normalizedRootPath);
 
   const client = getDropboxClient(env);
   const createOnly = writeMode === "create";

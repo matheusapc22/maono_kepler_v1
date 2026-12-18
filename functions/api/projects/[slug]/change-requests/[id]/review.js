@@ -1,5 +1,7 @@
 import { readJsonBody } from "../../../../../_lib/organizations.js";
+import { assembledConfigResponse } from "../../config-stream.js";
 import {
+  authorizeReviewBaseStream,
   getProjectChangeRequestReview,
   reviewProjectChangeRequestAction,
 } from "../../../../../_lib/project-change-request-review.js";
@@ -90,6 +92,12 @@ export async function onRequest(context) {
 
 export async function onRequestGet({ env, request, params }) {
   try {
+    if (new URL(request.url).searchParams.get("delivery") === "assembled") {
+      const source = await authorizeReviewBaseStream(
+        env, request, routeValue(params, "slug"), routeValue(params, "id"),
+      );
+      return await assembledConfigResponse(env, source);
+    }
     const review = await getProjectChangeRequestReview(
       env,
       request,

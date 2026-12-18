@@ -1,5 +1,9 @@
 const STORAGE_REF_PATTERN = /^project-config:\/\/([1-9][0-9]*)\/revisions\/([1-9][0-9]*)$/;
-const OPERATION_REF_PATTERN = /^project-config:\/\/organizations\/([1-9][0-9]*)\/projects\/([1-9][0-9]*)\/operations\/([a-zA-Z0-9_-]{1,128})\/uploads\/([1-9][0-9]*)$/;
+const OPERATION_REF_PATTERN = /^project-config:\/\/organizations\/([1-9][0-9]*)\/projects\/([1-9][0-9]*)\/operations\/([a-zA-Z0-9_-]{1,128})\/uploads\/([1-9][0-9]*)(?:\/parts-v1\/([a-f0-9]{64}))?$/;
+
+export function isSegmentedMapConfigRef(storageRef) {
+  return Boolean(String(storageRef ?? "").trim().match(OPERATION_REF_PATTERN)?.[5]);
+}
 
 function storageRefError(message, status, code) {
   return Object.assign(new Error(message), { status, code });
@@ -45,6 +49,7 @@ export function parseMapConfigStorageRef(storageRef) {
       projectId: positiveInteger(operation[2], "MAP_CONFIG_STORAGE_REF_INVALID"),
       operationId: operation[3],
       uploadEpoch: positiveInteger(operation[4], "MAP_CONFIG_STORAGE_REF_INVALID"),
+      ...(operation[5] ? { manifestHash: operation[5] } : {}),
     };
   }
   throw storageRefError("Referência interna da configuração inválida.", 500, "MAP_CONFIG_STORAGE_REF_INVALID");
@@ -75,7 +80,7 @@ export function resolveMapConfigStorageFileName({ project, revision = null, stor
     if (Number(project?.organization_id ?? project?.organizationId) !== parsed.organizationId) {
       throw storageRefError("Referência de storage fora da organização.", 409, "MAP_CONFIG_STORAGE_REF_MISMATCH");
     }
-    return `config.o${parsed.organizationId}.p${parsed.projectId}.op-${parsed.operationId}.u${parsed.uploadEpoch}.json`;
+    return `config.o${parsed.organizationId}.p${parsed.projectId}.op-${parsed.operationId}.u${parsed.uploadEpoch}.${parsed.manifestHash ? "parts-v1" : "json"}`;
   }
   return getMapConfigRevisionFileName(project?.default_config_file, parsed.revision);
 }

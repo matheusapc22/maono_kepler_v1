@@ -11,6 +11,28 @@ on:
       - "functions/_lib/project-creation-reservation.js"
       - "functions/_lib/project-config-stream-validator.js"
       - "functions/_lib/map-config*.js"
+      - "scripts/storage/**"
+      - "tests/storage-inventory.test.mjs"
+      - "tests/map-config-assembled-delivery.test.mjs"
+      - "tests/project-internal-files.test.mjs"
+      - "tests/project-internal-documents.test.mjs"
+      - "tests/project-linked-download.test.mjs"
+      - "functions/api/organizations/**/files*/**"
+      - "functions/api/organizations/**/files.js"
+      - "functions/api/dropbox/**"
+      - "functions/api/admin/organizations/sync-dropbox.js"
+      - "functions/api/admin/organizations/**/files.js"
+      - "functions/api/admin/organization-files/**"
+      - "functions/_lib/organization-file-*.js"
+      - "functions/_lib/organizations.js"
+      - "functions/_lib/project-change-request-review.js"
+      - "workers/project-preview-operations.js"
+      - "tests/project-preview-dedup.test.mjs"
+      - "functions/_lib/project-internal-files.js"
+      - "functions/_lib/project-preview-*.js"
+      - "functions/_lib/project-config-revision-direct-delivery.js"
+      - "src/pages/Kepler/change-requests/review-*.ts"
+      - "src/pages/Kepler/map-url-loader/project-config-stream-client.ts"
       - "src/pages/Kepler/durable-save*.ts"
       - "src/pages/Kepler/save-edit-generation.ts"
       - "src/pages/Kepler/change-requests/durable-review-apply.ts"
@@ -71,6 +93,8 @@ jobs:
 
       - name: Durable operation SQL, HTTP, storage and browser-controller gates
         run: npm run test:durable-save
+      - name: Content storage, current and historical readers and offline inventory
+        run: npm run test:project-storage
 
       - name: Install browser engines for isolated recovery QA
         run: node scripts/install-ci-browsers.mjs chromium firefox webkit

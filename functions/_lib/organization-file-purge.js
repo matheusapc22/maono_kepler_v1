@@ -5,6 +5,7 @@ import {
 } from "./organizations.js";
 import { requireDocumentFoldersSchema } from "./organization-file-folders.js";
 import { deleteOrganizationBinary } from "./organization-files.js";
+import { internalOrganizationFileIds, isInternalOrganizationFile } from "./project-internal-files.js";
 import {
   requireOrganizationStorageReady,
 } from "./organization-storage-readiness.js";
@@ -68,8 +69,7 @@ export async function findOrganizationFileForPurge(
   fileId,
 ) {
   await requireDocumentFoldersSchema(env);
-  return (
-    (await getDb(env)
+  const file = await getDb(env)
       .prepare(`
         SELECT *
         FROM organization_files
@@ -83,8 +83,8 @@ export async function findOrganizationFileForPurge(
         LIMIT 1
       `)
       .bind(fileId, organizationId)
-      .first()) || null
-  );
+      .first();
+  return file && !isInternalOrganizationFile(file) ? file : null;
 }
 
 export async function listExpiredOrganizationFilesForPurge(
@@ -102,6 +102,7 @@ export async function listExpiredOrganizationFilesForPurge(
     current.getTime() - Math.max(30_000, Number(claimTtlMs) || 0),
   ).toISOString();
 
+  const internalIds = await internalOrganizationFileIds(getDb(env), null);
   const result = await getDb(env)
     .prepare(`
       SELECT *
@@ -117,10 +118,11 @@ export async function listExpiredOrganizationFilesForPurge(
             AND datetime(COALESCE(updated_at, deleted_at)) <= datetime(?)
           )
         )
+        AND id NOT IN (SELECT value FROM json_each(?))
       ORDER BY datetime(purge_after) ASC, id ASC
       LIMIT ?
     `)
-    .bind(current.toISOString(), staleBefore, safeLimit + 1)
+    .bind(current.toISOString(), staleBefore, JSON.stringify(internalIds), safeLimit + 1)
     .all();
 
   const rows = result?.results || [];
@@ -372,7 +374,7 @@ export async function purgeOrganizationFile(
     };
   }
 
-  const dropboxPath = getFileDropboxPath(claimed.file);
+  const dropboxPath = isInternalOrganizationFile(claimed.file) ? null : getFileDropboxPath(claimed.file);
   if (!dropboxPath) {
     const error = purgeError(
       "Documento sem caminho de armazenamento para exclusão permanente.",

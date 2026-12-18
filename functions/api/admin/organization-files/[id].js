@@ -8,6 +8,7 @@ import { requireSession } from "../../../_lib/auth.js";
 import { requirePermission } from "../../../_lib/permissions.js";
 import { deleteDropboxPath } from "../../../_lib/dropbox.js";
 import { logAudit } from "../../../_lib/projects.js";
+import { isInternalOrganizationFile } from "../../../_lib/project-internal-files.js";
 
 function normalizePositiveInteger(value) {
   const numberValue = Number(value);
@@ -203,7 +204,7 @@ export async function onRequest(context) {
 
     const currentFile = await getOrganizationFile(env, fileId);
 
-    if (!currentFile) {
+    if (!currentFile || isInternalOrganizationFile(currentFile)) {
       return errorResponse(
         "Arquivo não encontrado.",
         404,

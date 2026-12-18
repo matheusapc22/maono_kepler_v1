@@ -1,4 +1,5 @@
 import { assertDropboxPathWritable } from "./dropbox.js";
+import { isInternalOrganizationFile } from "./project-internal-files.js";
 import { ownerRetention, guardedAudit, lastOwnerError } from "./owner-retention.js";
 import { normalizeMaonoError } from "./maono-error.js";
 import { errorResponse } from "./http.js";
@@ -526,6 +527,7 @@ export async function findRowByIdAndOrganization(env, tableName, rowId, organiza
     .bind(rowId, organizationId)
     .first();
 
+  if (tableName === "organization_files" && row && isInternalOrganizationFile(row)) return null;
   return row || null;
 }
 

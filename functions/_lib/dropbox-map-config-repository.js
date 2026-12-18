@@ -6,8 +6,10 @@ import {
   getDropboxMetadata,
 } from "./dropbox.js";
 import { isLocalStorageMode } from "./local-storage.js";
+import { openSegmentedMapConfig, readMapConfigIndex } from "./map-config-parts.js";
 import {
   assertMapConfigStorageRef,
+  isSegmentedMapConfigRef,
   resolveMapConfigStorageFileName,
 } from "./map-config-storage-ref.js";
 
@@ -181,16 +183,20 @@ export class DropboxMapConfigRepository {
     }
   }
 
-  async getRevision({ project, revision, storageRef }) {
+  async getRevision({ project, revision, storageRef, checksum, sizeBytes }) {
     assertProjectStorageContext(project);
     assertMapConfigStorageRef(storageRef, project.id, revision, project.organization_id);
     const fileName = resolveMapConfigStorageFileName({ project, revision, storageRef });
     try {
-      const response = await downloadDropboxBinaryFile(
-        this.env,
-        project.dropbox_root_path,
-        fileName,
-      );
+      const current = project.config_storage_ref === storageRef;
+      const response = isSegmentedMapConfigRef(storageRef)
+        ? await openSegmentedMapConfig(this.env, {
+            project, storageRef,
+            revision: current || checksum != null ? revision : null,
+            checksum: checksum ?? (current ? project.config_checksum : null),
+            sizeBytes: sizeBytes ?? (current ? project.config_size_bytes : null),
+          })
+        : await downloadDropboxBinaryFile(this.env, project.dropbox_root_path, fileName);
       const bytes = new Uint8Array(await response.arrayBuffer());
       return {
         bytes,
@@ -211,6 +217,12 @@ export class DropboxMapConfigRepository {
       ? resolveMapConfigStorageFileName({ project, revision, storageRef })
       : project.default_config_file || "config.kepler.json";
     try {
+      if (isSegmentedMapConfigRef(storageRef)) {
+        const index = await readMapConfigIndex(this.env, { project, storageRef });
+        return { ...normalizeProviderMetadata(this.provider, {
+          content_hash: index.checksum, size: index.sizeBytes,
+        }), storageRef };
+      }
       const metadata = await getDropboxMetadata(this.env, project.dropbox_root_path, fileName);
       return { ...normalizeProviderMetadata(this.provider, metadata), storageRef };
     } catch (error) {
