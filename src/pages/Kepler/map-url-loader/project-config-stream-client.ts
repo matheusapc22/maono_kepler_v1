@@ -406,26 +406,27 @@ async function readCompleteJsonBody(
 }
 
 async function readConfigDescriptor(response: Response): Promise<DirectDescriptor | AssembledDescriptor> {
-  if (response.headers.get("X-Maono-Config-Transport") === "assembled") {
+  const transport = response.headers.get("X-Maono-Config-Transport");
+  const trace = { correlationId: response.headers.get("X-Correlation-Id") };
+  if (transport === "assembled") {
     const revision = headerInteger(response.headers, "X-Maono-Config-Revision", true);
     const projectId = headerInteger(response.headers, "X-Maono-Project-Id", true);
     const sizeBytes = headerInteger(response.headers, "X-Maono-Config-Size", true);
-    const correlationId = response.headers.get("X-Correlation-Id");
     if (!projectId || !revision || !sizeBytes ||
         response.headers.get("X-Maono-Stream-Integrity-Mode") !== "verified-parts") {
       await response.body?.cancel().catch(() => undefined);
       throw new MapConfigStreamError("Os dados da revisão do mapa são inválidos.", {
         code: "MAP_CONFIG_STREAM_HEADERS_INVALID", status: response.status,
-        correlationId, failureClass: "headers", revision,
+        ...trace, failureClass: "headers", revision,
       });
     }
     return {
-      downloadUrl: null, projectId, revision, sizeBytes, correlationId,
+      downloadUrl: null, projectId, revision, sizeBytes, ...trace,
       schemaName: response.headers.get("X-Maono-Config-Schema"),
       schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version", true),
     };
   }
-  if (response.headers.get("X-Maono-Config-Transport") !== "direct") {
+  if (transport !== "direct") {
     try {
       await response.body?.cancel();
     } catch {
@@ -437,7 +438,7 @@ async function readConfigDescriptor(response: Response): Promise<DirectDescripto
         code: "MAP_CONFIG_DIRECT_DELIVERY_UNAVAILABLE",
         retryable: false,
         status: response.status,
-        correlationId: response.headers.get("X-Correlation-Id"),
+        ...trace,
         failureClass: "headers",
         revision: headerInteger(response.headers, "X-Maono-Config-Revision"),
       },
@@ -469,7 +470,7 @@ async function readConfigDescriptor(response: Response): Promise<DirectDescripto
         retryable: false,
         status: response.status,
         correlationId:
-          payload?.correlationId || response.headers.get("X-Correlation-Id"),
+          payload?.correlationId || trace.correlationId,
         failureClass: "headers",
         revision,
         expectedSizeBytes: sizeBytes,
@@ -485,7 +486,7 @@ async function readConfigDescriptor(response: Response): Promise<DirectDescripto
     schemaName: typeof payload?.schemaName === "string" ? payload.schemaName : null,
     schemaVersion: integerOrNull(payload?.schemaVersion),
     correlationId:
-      payload?.correlationId || response.headers.get("X-Correlation-Id") || null,
+      payload?.correlationId || trace.correlationId,
   };
 }
 

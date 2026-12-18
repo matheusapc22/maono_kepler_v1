@@ -1,4 +1,4 @@
-# API interna — CC18 v1
+# API interna — CC18 v1.1
 
 Público: integrações internas e engenharia. [openapi.json](openapi.json) usa OpenAPI3.0.3, com51 caminhos e82 operações do produto. Serve como inventário HTTP e contrato dos fluxos críticos; objetos de domínio extensos mantêm schema aberto e apontam `x-domain-sources` para validação normativa. Não é SDK gerado nem promessa de campos arbitrários aceitos. Use UI/cliente do produto para políticas, ACL, CR e instrumentos complexos.
 
@@ -49,6 +49,21 @@ Upload:5 arquivos,80MiB cada,150MiB total incluindo reservas, chunks até8MiB. O
 
 400=conteúdo inválido;401=sessão;403/404=autorização/recurso;409=intenção/estado incompatível;412=token desatualizado;428=token ausente;413/429=limite;415=tipo;503=readiness/provedor. Os códigos variam por domínio. Não reduzir silenciosamente conteúdo, remover guard ou exibir SQL/caminho privado para contornar um erro.
 
+## Leitura da revisão-base de uma solicitação
+
+A versão documental `cc18-v1.1` mantém `review.contractVersion = 2`. A rota `GET /api/projects/{slug}/change-requests/{id}/review` devolve o contexto de revisão em `{ok, review}`. Exige sessão, `project.view`, acesso ao editor e `project.map.edit`. A solicitação precisa pertencer ao projeto e à organização autorizados.
+
+O campo `review.base.delivery.transport` indica como obter a revisão-base, que pode ser anterior à versão atual do mapa.
+
+| Transporte | Leitura do mapa |
+| --- | --- |
+| `direct` | Buscar o JSON completo pela URL HTTPS temporária de `downloadUrl` com credenciais omitidas. |
+| `assembled` | O descritor não inclui URL. Repetir o GET na mesma origem com `?delivery=assembled`, sem seguir redirecionamentos. Enviar `X-Maono-Expected-Project-Id` e `X-Maono-Expected-Config-Revision` com os valores de `review.base.delivery.projectId` e `review.base.delivery.revision`. |
+
+Na segunda requisição o servidor revalida a autorização, o vínculo e o histórico da revisão. A ausência ou divergência dos identificadores resulta em HTTP 409 com `CHANGE_REQUEST_BASE_REVISION_CHANGED`. A resposta bem-sucedida contém o JSON original do mapa diretamente no corpo, sem expor o índice ou os caminhos dos blocos. O cliente confere `X-Maono-Config-Transport: assembled`, `X-Maono-Stream-Integrity-Mode: verified-parts`, o projeto, a revisão e o tamanho em bytes antes de usar o mapa. Se o fluxo for interrompido, descartar o conteúdo parcial e manter a identidade da revisão em qualquer nova tentativa.
+
+Os dois modos usam `Cache-Control: private, no-store, max-age=0` na rota de revisão. O POST continua devolvendo o contexto após a ação autorizada. A aplicação e a consulta do recibo permanecem na rota separada `/apply`.
+
 ## Manter o contrato
 
 ```sh
@@ -58,7 +73,7 @@ npm run validate:cc18
 
 O validador OpenAPI é fixado em13.1.0 num pacote isolado. O gate compara paths/métodos e hash de rotas/fábricas com a especificação, verifica vínculos40/60 e links locais. Alteração de implementação requer revisão consciente do contrato; atualizar somente o hash não é revisão funcional. CI não executa chamadas produtivas.
 
-Para regenerar após revisar semântica, schemas e exemplos, atualizar `scripts/central-chamados/cc18/generate-openapi.mjs` e executar `node scripts/central-chamados/cc18/generate-openapi.mjs`. Revisar o diff gerado antes de validar; o gerador não descobre sozinho as regras de negócio.
+Para regenerar somente a rota de revisão, atualizar `scripts/central-chamados/cc18/generate-openapi.mjs` e executar `node scripts/central-chamados/cc18/generate-openapi.mjs --review-only`. A opção preserva os contratos manuais dos demais domínios. Conferir o diff antes de validar. A geração completa exige reconciliar também os esquemas manuais de notificações, chamados e aplicação de alterações.
 
 ## Recuperação de aplicação durável
 

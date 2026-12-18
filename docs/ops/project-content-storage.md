@@ -36,6 +36,17 @@ Em um ensaio local de 94 MiB com um conjunto sintético e publicação imediata,
 
 Antes de habilitar a escrita segmentada, conferir o plano e os limites efetivos de cada função. A [Cloudflare documenta](https://developers.cloudflare.com/workers/platform/limits/#subrequests) 50 subrequisições externas por execução no plano Free e 10.000 por padrão no Paid. As [Pages Functions seguem o plano de Workers](https://developers.cloudflare.com/pages/functions/pricing/). O cenário grande em uma única execução excede o orçamento do plano Free. Se o orçamento for insuficiente ou desconhecido, manter a opção desligada. Verificar também o caso com vários conjuntos, repetições após falha e os limites dos workers de recuperação.
 
+## Compatibilidade com a governança de organizações
+
+A base `d2f66416` usa o perfil histórico V4. O [perfil V5](../../scripts/migrations/references/deletion-historical-safety-v5.json) preserva V1 a V4, o esquema, o SQL da 0044 e os serviços de exclusão. A lista de dependências passou de 43 para 44 arquivos. A revisão cobre quatro pontos.
+
+- O adaptador do Dropbox pode reaproveitar uma pasta já preparada. As verificações de escrita do caminho permanecem antes do envio e em cada tentativa.
+- A consulta de documentos administrativos exclui os objetos privados antes de paginar.
+- A sincronização percorre as páginas de arquivos de cada organização já selecionada e ignora objetos privados. A seleção de organizações na raiz permanece inalterada.
+- O classificador de nomes internos entrou na lista de dependências verificadas. Ele lê metadados e não desvincula nem remove objetos.
+
+Os testes preservam os 530 objetos, as sete regras de valores padrão e as 147 proteções, verificam toda a árvore de dependências e rejeitam alterações nas fontes sem revisão. Uma evidência ou autorização V1 a V4 não serve para V5. O perfil mantém a operação bloqueada. Uma ação futura sobre o banco exige nova auditoria protegida e autorização específica conforme AGENTS.md. Esta entrega não requer migration nem deve disparar o operador de produção.
+
 ## Validação, implantação e reversão
 
 1. Rodar `npm run test:project-storage`, testes de regressão do salvamento, prévias, acesso e documentos, lint e build. Conferir consumo com os dados sintéticos. Testar retomada após perda do recibo, falha do provedor e mudança das opções em andamento.

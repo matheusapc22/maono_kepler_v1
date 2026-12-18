@@ -1,7 +1,6 @@
 import { can, requireOrganizationPermission } from "../../../../../_lib/permissions.js";
 import {
   fileDownloadHeaders,
-  findRowByIdAndOrganization,
   getFileDropboxPath,
   getDb,
   getOrganizationOrThrow,
@@ -11,6 +10,7 @@ import {
 } from "../../../../../_lib/organizations.js";
 import {
   downloadOrganizationBinary,
+  findOrganizationDocument,
   organizationFileErrorResponse,
   organizationFileRequestId,
   recordOrganizationFileAudit,
@@ -168,12 +168,7 @@ export async function onRequestGet({ env, request, params }) {
     );
 
     const organization = await getOrganizationOrThrow(env, organizationId);
-    const file = await findRowByIdAndOrganization(
-      env,
-      "organization_files",
-      fileId,
-      organizationId,
-    );
+    const file = await findOrganizationDocument(env, organizationId, fileId);
 
     if (!file) {
       const error = new Error("Arquivo não encontrado.");
