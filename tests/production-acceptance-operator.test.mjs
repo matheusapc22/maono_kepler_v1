@@ -61,7 +61,11 @@ test("protected tokens are selected by fixed name inside the operator step only"
   assert.equal(execution.split(readToken).length - 1, 1);
   assert.equal(execution.split(generalToken).length - 1, 2);
   assert.equal(execution.split("MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON:").length - 1, 1);
-  assert.doesNotMatch(rest, /MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
+  // The #337 reader has exactly one additional, fixed Pages Read mapping.
+  const read337 = "          MAONO_337_PAGES_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN }}";
+  const inspect = rest.slice(rest.indexOf("      - name: Inspect only the approved Central 337 organization"), rest.indexOf("  rf20-protected:"));
+  assert.ok(inspect.split("\n").includes(read337));
+  assert.doesNotMatch(rest.replace(read337, ""), /MAONO_ACCEPTANCE_(?:CLOUDFLARE_(?:API|PAGES_READ)_TOKEN|QA_CREDENTIALS_JSON)/);
 });
 
 test("official actions in protected workflow are immutable-SHA pinned and package cache is disabled", () => {

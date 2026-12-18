@@ -31,7 +31,7 @@ on:
         required: true
         type: string
       expected_product_sha:
-        description: "Full product SHA, mandatory for RF20. Stop before approval if the canonical branch differs."
+        description: "Full product SHA, mandatory for RF20 and Central #337. Stop before approval if the canonical branch differs."
         required: false
         type: string
       qa_user_ids:
@@ -70,6 +70,63 @@ env:
   PRODUCT_BRANCH: mano_kepler_v1
 
 jobs:
+  central-337-inspect:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'central-337-diagnostic' && inputs.mode == 'preflight'
+    needs: validate
+    name: 'Read only · #337 · org ${{ inputs.organization_id }} · ${{ needs.validate.outputs.release_sha }}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    environment: production-acceptance
+    env:
+      VALIDATED_RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+      EXPECTED_PRODUCT_SHA: ${{ inputs.expected_product_sha }}
+    steps:
+      - name: Checkout the reviewed control revision without product code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Recheck both revisions after human review
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "${RUNNER_DEBUG:-0}" != 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test "$VALIDATED_RELEASE_SHA" = "$EXPECTED_PRODUCT_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$PRODUCT_BRANCH" --jq .commit.sha)" = "$VALIDATED_RELEASE_SHA"
+      - name: Inspect only the approved Central 337 organization
+        timeout-minutes: 9
+        shell: bash
+        env:
+          SUITE: ${{ inputs.suite }}
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          ORG_ID: ${{ inputs.organization_id }}
+          MAONO_PAGES_WINDOW_OWNER: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
+          MAONO_337_PAGES_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN }}
+          MAONO_337_WORKER_READ_TOKEN: ${{ secrets.MAONO_337_WORKER_READ_TOKEN }}
+          MAONO_337_D1_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { getSuite } from './scripts/acceptance/registry.mjs';
+          import { appendFileSync } from 'node:fs';
+          const report = await getSuite('central-337-diagnostic').run(process.env, fetch);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            '### #337 · Diagnóstico de leitura\n\n```json\n' + JSON.stringify(report, null, 2) + '\n```\n');
+          if (!report.complete) process.exitCode = 1;
+          NODE
+
   rf20-protected:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'rf20-project-metadata-time'
     needs: validate
@@ -225,6 +282,17 @@ jobs:
             [[ "$PROJECT_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "${#PROJECT_SLUG}" -le 255 ]]
             test -z "$QA_USER_IDS$CC03_WINDOW$CC07_PLAN"
           fi
+          if [[ "$SUITE" = "central-337-diagnostic" ]]; then
+            test "$MODE" = "preflight"
+            test "$GITHUB_REPOSITORY" = "matheusapc22/maono_kepler_v1"
+            test "$GITHUB_REF" = "refs/heads/main"
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "${RUNNER_DEBUG:-0}" != 1
+            [[ "$EXPECTED_PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test -z "$QA_USER_IDS$CC03_WINDOW$CC07_PLAN$PROJECT_SLUG"
+            [[ "$ORG_ID" =~ ^[1-9][0-9]{0,14}$ && ! "$ORG_ID" =~ ^(6|9|10|19|20)$ ]]
+            echo "Review only the synthetic organization $ORG_ID at product $EXPECTED_PRODUCT_SHA and control $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ "$SUITE" = "organization-management-readiness" ]]; then
             test "$MODE" = "preflight"
           fi
@@ -270,6 +338,14 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      - name: Load the registered control-side diagnostic
+        if: inputs.suite == 'central-337-diagnostic'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .central-337-control
+          persist-credentials: false
+
       - name: Validate suite registration and contracts without production secrets
         id: suite
         shell: bash
@@ -294,7 +370,19 @@ jobs:
             cleanup: 10 * 60_000, restoration: 60 * 60_000, report: 5 * 60_000,
           });
           NODE
-          description="$(node scripts/acceptance/operator.mjs --mode describe --suite "$SUITE")"
+          if [[ "$SUITE" = "central-337-diagnostic" ]]; then
+            test "$(git -C .central-337-control rev-parse HEAD)" = "$GITHUB_SHA"
+            description="$(node --input-type=module - <<'NODE'
+          import { publicManifest } from './.central-337-control/scripts/acceptance/registry.mjs';
+          const m = publicManifest('central-337-diagnostic');
+          if (m.id !== process.env.SUITE || m.version !== 1 || m.mutationMode !== 'read_only' ||
+              !m.preflightOnly || m.requiresBrowser || m.requiredProfiles.length || Object.keys(m.managedFlags).length) process.exit(1);
+          console.log(JSON.stringify(m));
+          NODE
+            )"
+          else
+            description="$(node scripts/acceptance/operator.mjs --mode describe --suite "$SUITE")"
+          fi
           if [[ "$SUITE" = "rf20-project-metadata-time" ]]; then
             node -e 'const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
               if (d.id!==process.env.SUITE || d.version!==1 || d.requiresBrowser!==true ||
@@ -306,7 +394,7 @@ jobs:
           node --test tests/production-acceptance-operator*.test.mjs
 
   protected:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'rf20-project-metadata-time'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'rf20-project-metadata-time' && inputs.suite != 'central-337-diagnostic'
     needs: validate
     runs-on: ubuntu-24.04
     # Bounded steps: setup11 + operator192 + summary/artifacts3 =206 minutes.

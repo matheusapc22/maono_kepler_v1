@@ -57,6 +57,9 @@ async function main(argv = process.argv.slice(2), env = process.env) {
 
   const suite = getSuite(options.suite);
   const manifest = suite.manifest;
+  // This control-only diagnostic has its own protected read step. Never
+  // route it through the generic Pages control or QA credential path.
+  if (manifest.preflightOnly) return 1;
   const report = initialReport({
     mode: options.mode,
     suite: manifest.id,

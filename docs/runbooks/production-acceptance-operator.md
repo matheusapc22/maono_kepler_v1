@@ -27,7 +27,7 @@ Proteções recomendadas:
 
 ### Secrets
 
-O Environment usa dois secrets próprios, separados do operador de migrations:
+O fluxo genérico usa dois secrets próprios, separados do operador de migrations. A Central #337 usa os três leitores descritos na seção de diagnóstico.
 
 1. `MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN`
    - token Cloudflare dedicado;
@@ -50,7 +50,54 @@ O Environment usa dois secrets próprios, separados do operador de migrations:
 
 As contas precisam ser distintas. Cada suite valida as permissões mínimas antes de ativar feature flags.
 
-## Modos
+## Central #337 — diagnóstico somente leitura
+
+A suíte `central-337-diagnostic` fica no registro de controle da `main` e usa o
+job `central-337-inspect` do mesmo workflow. Não requer publicação de código
+do produto. A aprovação humana em `production-acceptance` cobre a leitura de
+uma organização fictícia identificada no pedido. Conferir o ID contra o
+cadastro do piloto, o SHA de controle e o do produto antes de aprovar. A
+existência da organização no D1, por si só, não comprova essa identidade.
+
+Usar somente após autorização de leitura da fila. O proprietário escolhe
+`main`, `preflight`, `PREPARE_PRODUCTION_ACCEPTANCE`, a suíte acima,
+`organization_id` e `expected_product_sha` completo de `mano_kepler_v1`.
+Deixar os demais campos vazios. Recusar se o escopo for incerto, se houver
+outra janela reservada ou se os SHAs mudarem. A aprovação é por despacho.
+Não são admitidos `run`, `closure`, debug nem reexecução.
+
+| Secret do ambiente | Alcance necessário |
+| --- | --- |
+| `MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN` | Pages Read para `maono-kepler-v1` |
+| `MAONO_337_WORKER_READ_TOKEN` | Workers Scripts Read para `maono-ticket-notifications` |
+| `MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN` | D1 Read para `maono_maps` |
+
+A etapa recebe só esses leitores. Sem credencial de publicação, de QA ou
+de escrita, sem fallback. Verificar as permissões efetivas na Cloudflare
+independentemente do nome de cada secret. O resumo contém apenas dados
+selecionados, sem domínios, política privada, conteúdo de chamados ou tokens.
+Não há chamada à aplicação, rota nova, execução do consumidor ou artefato bruto.
+
+- **Pages** confere a revisão canônica, o vínculo D1, o histórico paginado de
+  produção e previews, aliases e domínios. Versões anteriores com Functions
+  exigem revisão de alcance. Dados ausentes não provam isolamento.
+- **Worker** confere a implantação, as versões que dividem tráfego, o consumidor,
+  a política visível, o D1 e a quantidade de agendamentos. Versão dividida,
+  consumidor ativo ou desconhecido, agenda presente ou política opaca impedem
+  concluir que houve suspensão. Confirmar à parte as regras efetivas das rotas
+  antigas e a drenagem de invocações anteriores.
+- **D1** valida UUID e nome. O POST em `/query` transporta um único `SELECT` fixo,
+  limitado à organização aprovada. O banco calcula o vencimento. Só aceitar o
+  primário com zero escrita. A ausência de prova do primário encerra a coleta.
+
+`INCONCLUSIVE` exige revisar a etapa indicada. `NO_PENDING` significa somente
+que a consulta delimitada não encontrou pendências naquele instante.
+`PENDING_REVIEW_ONLY` indica saldo a revisar. O total inclui reservas residuais
+e itens pendentes ou falhos com candidato. As demais contagens se sobrepõem.
+`complete` indica que foi possível coletar os dados. Parar em todos os casos.
+Nenhum resultado autoriza recuperação, baixa, envio ou ativação.
+
+## Modos do fluxo genérico
 
 ### preflight
 
