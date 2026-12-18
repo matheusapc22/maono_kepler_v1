@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { canvasGeometry, expectStableCanvas, openLayers, openMap, panel, rail, ready, rows, seedConfig } from './fixtures/map-panel-minimal';
+import { canvasGeometry, expectStableCanvas, openLayers, openMap, panel, PROJECT_NAME, PROJECT_SLUG, rail, ready, rows, seedConfig } from './fixtures/map-panel-minimal';
 import { mapPixelDifference } from './fixtures/map-pixel-difference';
 
 // Real compiled editor, renderer, PNG encoder and upload. Only the transport
@@ -212,6 +212,28 @@ for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a fra
   const fixture = await openMap(page, { seed });
   await openLayers(page);
   const host = page.locator('[data-maono-desktop-preview]');
+  const preview = page.locator('.mm-project-card__preview');
+  const creating = preview.getByText('Criando nova prévia…', { exact: true });
+  const imageReads: string[] = [];
+  if (!edit) {
+    // The fixture starts with a saved JSON but no PNG. Model the previous
+    // artifact on the list and pending reads only. Real upload, receipt,
+    // READY status and PNG transport stay with the panel fixture.
+    const thumbnail = `/api/projects/${PROJECT_SLUG}/thumbnail`;
+    const pending = () => ({
+      configRevision: fixture.revision, thumbnailRevision: 1, artifactId: 'previous-frame',
+      thumbnailStatus: 'PENDING', jobState: 'WAITING_CAPTURE',
+    });
+    await page.route('**/api/projects', route => route.fulfill({ json: { ok: true, projects: [{
+      id: 1, slug: PROJECT_SLUG, name: PROJECT_NAME, organizationId: 1, accessLevel: 'owner', ...pending(),
+    }] } }));
+    await page.route(`**${thumbnail}/status`, route => fixture.previews.uploads.length
+      ? route.fallback() : route.fulfill({ json: { ok: true, ...pending() } }));
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.pathname === thumbnail) imageReads.push(url.search);
+    });
+  }
 
   // Hold the frame before its first pixel copy. A delayed upload alone would
   // only exercise the path where the PNG was already frozen before navigation.
@@ -247,6 +269,7 @@ for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a fra
       },
     };
   });
+  let releaseUpload: (() => void) | undefined;
   try {
     await panel(page).locator('[data-panel-save-proxy="primary"]').click();
     await expect(panel(page).locator('[data-panel-save-action]')).toHaveAttribute('data-save-state', 'saved');
@@ -268,8 +291,19 @@ for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a fra
     await expect(page.locator('#root .maono-kepler-viewport')).toHaveCount(0);
     await expect(host).toHaveCount(1);
     expect(fixture.previews.attempts).toBe(0);
+    if (!edit) releaseUpload = fixture.previews.holdNextUpload();
   } finally {
     await fonts.evaluate(gate => gate.release());
+  }
+  if (releaseUpload) {
+    try {
+      await expect(creating).toBeVisible();
+      await expect(preview.locator('.mm-skeleton-fill')).toBeVisible();
+      await expect(preview).toHaveAttribute('aria-busy', 'true');
+      await expect(preview.locator('img, .mm-project-card__preview-notice.is-failed')).toHaveCount(0);
+      expect(imageReads).toEqual([]);
+      await info.attach('creating-after-navigation.png', { body: await preview.screenshot(), contentType: 'image/png' });
+    } finally { releaseUpload(); }
   }
   await expect(host).toHaveCount(0);
   const encodes = await fonts.evaluate(gate => gate.finish());
@@ -294,6 +328,13 @@ for (const edit of [false, true]) test(`a confirmed save ${edit ? 'rejects a fra
   expect(manifest).toMatchObject({ saveOperationId: fixture.saves[0].operationId,
     configChecksum: fixture.manifests[0].contentHash, revision: 2, captureMethod: 'canvas-composite' });
   await inspectPng(page, bytes);
+  const query = `?v=2&artifactId=${encodeURIComponent(fixture.previews.uploads[0].receipt.artifactId)}`;
+  await expect(preview.locator('img.is-loaded')).toHaveAttribute('src', `/api/projects/${PROJECT_SLUG}/thumbnail${query}`, { timeout: 15_000 });
+  await expect(preview).toHaveAttribute('aria-busy', 'false');
+  await expect(creating).toHaveCount(0);
+  await expect(preview.locator('.mm-project-card__preview-notice.is-failed')).toHaveCount(0);
+  expect(imageReads).toEqual([query]);
+  await info.attach('ready-after-navigation.png', { body: await preview.screenshot(), contentType: 'image/png' });
   await info.attach('after-navigation.png', { body: bytes, contentType: 'image/png' });
   expect(fixture.unexpectedWrites).toEqual([]);
   expect(fixture.errors).toEqual([]);

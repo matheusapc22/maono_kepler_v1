@@ -102,6 +102,22 @@ const pipelineChanges = {
     }
   ],
   "src/pages/Projects/components/project-preview-presentation.mjs": [
+    // Reverse the saved-preview waiting state before verifying the original pipeline.
+    {
+      "before": "    if ([\"WAITING_CAPTURE\", \"FAILED_FINAL\", \"SUPERSEDED\"].includes(jobState)) {\n      return previousReadyUrl ? \"failed-previous-image\" : jobState === \"WAITING_CAPTURE\" ? \"missing-neutral\" : \"failed-neutral\";\n",
+      "after": "    if ([\"FAILED_FINAL\", \"SUPERSEDED\"].includes(jobState)) {\n      return previousReadyUrl ? \"failed-previous-image\" : \"failed-neutral\";\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "    // A save retains the old PNG while its replacement is being captured.\n    if (previousReadyUrl) return \"creating-neutral\";\n    if (jobState === \"WAITING_CAPTURE\") return \"missing-neutral\";\n",
+      "count": 1
+    },
+    {
+      "before": "      return \"generation-svg\";\n",
+      "after": "      return hasUsablePreviousImage ? \"creating-neutral\" : \"generation-svg\";\n",
+      "count": 1
+    },
     {
       "before": "export function resolvePreviewPresentation({\n  status,\n  currentUrl,\n  currentRevision,\n",
       "after": "export function resolvePreviewPresentation({\n  status,\n  jobState,\n  currentUrl,\n  currentRevision,\n",
@@ -114,6 +130,27 @@ const pipelineChanges = {
     }
   ],
   "src/pages/Projects/components/ProjectsSection.tsx": [
+    // Reverse the saved-preview waiting state before verifying the original pipeline.
+    {
+      "before": "",
+      "after": "  // Scope an unavailable status to the exact list snapshot, never the project record.\n  const [unavailablePreviews, setUnavailablePreviews] = useState<ReadonlySet<ProjectListItem>>(() => new Set());\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "        if (!state) {\n          setUnavailablePreviews(current => new Set(projects.filter(item => item === project || current.has(item))));\n          return;\n        }\n",
+      "count": 1
+    },
+    {
+      "before": "      }, project.jobState));\n",
+      "after": "      }, project));\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "            previewUnavailable={unavailablePreviews.has(project)}\n",
+      "count": 1
+    },
     // RF-20 shares the existing map opener with the modal and restores focus
     // to the card. Reverse exactly this later delta before the preview changes.
     {
@@ -193,6 +230,82 @@ const pipelineChanges = {
     }
   ],
   "src/pages/Projects/components/ProjectCard.tsx": [
+    // Reverse the saved-preview waiting state before verifying the original pipeline.
+    {
+      "before": "",
+      "after": "import { DEFAULT_PROLONGED_LOADING_MS } from \"../../../components/loading/region-loading-policy\";\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  previewUnavailable?: boolean;\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "const creationLabels = { creating: \"Criando nova prévia\", waiting: \"Aguardando nova prévia\" };\n\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  creation,\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  creation: keyof typeof creationLabels | null;\n",
+      "count": 1
+    },
+    {
+      "before": "      title: \"Carregando prévia\",\n      description: \"Preparando a imagem existente.\",\n",
+      "after": "      title: creation ? creationLabels[creation] : \"Carregando prévia\",\n      description: creation ? \"Ela aparecerá aqui assim que estiver pronta.\" : \"Preparando a imagem existente.\",\n",
+      "count": 1
+    },
+    {
+      "before": "      {presentation === \"loading-neutral\" ? <Skeleton className=\"mm-skeleton-fill\" radius={0} /> : null}\n",
+      "after": "      {presentation === \"loading-neutral\" && creation !== \"waiting\" ? <Skeleton className=\"mm-skeleton-fill\" radius={0} /> : null}\n",
+      "count": 1
+    },
+    {
+      "before": "      <strong>{copy.title}</strong>\n",
+      "after": "      <strong>{copy.title}{creation === \"creating\" ? \"…\" : \"\"}</strong>\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  previewUnavailable = false,\n",
+      "count": 1
+    },
+    {
+      "before": "  const previewPresentation =\n    PROJECT_PREVIEW_TRANSITION_V2_ENABLED\n",
+      "after": "  const previewPresentation = previewUnavailable\n    ? \"failed-neutral\"\n    : PROJECT_PREVIEW_TRANSITION_V2_ENABLED\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "  const creatingPreview = previewPresentation === \"creating-neutral\";\n  const awaitingCapture = creatingPreview && thumbnailStatus === \"PENDING\" && project.jobState === \"WAITING_CAPTURE\";\n  const [waitingForCapture, setWaitingForCapture] = React.useState(false);\n  React.useEffect(() => {\n    setWaitingForCapture(false);\n    if (!awaitingCapture) return;\n    const timer = window.setTimeout(() => setWaitingForCapture(true), DEFAULT_PROLONGED_LOADING_MS);\n    return () => window.clearTimeout(timer);\n  }, [awaitingCapture, configRevision]);\n  const creation = creatingPreview\n    ? awaitingCapture && waitingForCapture ? \"waiting\" : \"creating\"\n    : null;\n",
+      "count": 1
+    },
+    {
+      "before": "      : previewPresentation === \"failed-previous-image\" &&\n          !displayImageDecoded\n",
+      "after": "      : creatingPreview || (previewPresentation === \"failed-previous-image\" && !displayImageDecoded)\n",
+      "count": 1
+    },
+    {
+      "before": "    (thumbnailStatus === \"PENDING\" && isPreviewGenerationActive(project.jobState)) ||\n",
+      "after": "    (!previewUnavailable && thumbnailStatus === \"PENDING\" && isPreviewGenerationActive(project.jobState)) ||\n",
+      "count": 1
+    },
+    {
+      "before": "",
+      "after": "            creation={creation}\n",
+      "count": 1
+    },
+    {
+      "before": "      <LoadingStatus loading={previewBusy} label={`Carregando prévia do projeto ${project.name}.`} prolongedLabel={`A prévia do projeto ${project.name} continua em preparação.`} />\n",
+      "after": "      {creation ? (\n        <span className=\"mm-sr-only\" role=\"status\">\n          {creationLabels[creation]} do projeto {project.name}.\n        </span>\n      ) : (\n        <LoadingStatus loading={previewBusy} label={`Carregando prévia do projeto ${project.name}.`} prolongedLabel={`A prévia do projeto ${project.name} continua em preparação.`} />\n      )}\n",
+      "count": 1
+    },
     {
       "before": "import React from \"react\";\nimport { LoadingStatus, Skeleton } from \"../../../components/loading/Skeleton\";\nimport { useHref, useNavigate } from \"react-router\";\n",
       "after": "import React from \"react\";\nimport { inspectPreviewImageFailure, type PreviewImageErrorCause } from \"./preview-image-error\";\nimport { recordPreviewMetric } from \"../../Kepler/thumbnail/preview-metrics\";\nimport { LoadingStatus, Skeleton } from \"../../../components/loading/Skeleton\";\nimport { useHref, useNavigate } from \"react-router\";\n",

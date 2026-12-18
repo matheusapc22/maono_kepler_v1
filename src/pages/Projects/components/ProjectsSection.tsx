@@ -100,6 +100,8 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
         : null,
     [projects],
   );
+  // Scope an unavailable status to the exact list snapshot, never the project record.
+  const [unavailablePreviews, setUnavailablePreviews] = useState<ReadonlySet<ProjectListItem>>(() => new Set());
   const [openingSlug, setOpeningSlug] = useState<string | null>(null);
   const [actionsOpenSlug, setActionsOpenSlug] = useState<string | null>(null);
   const [editingProject, setEditingProject] =
@@ -206,11 +208,15 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
     const releases = projects
       .filter(project => normalizeProjectThumbnailStatus(project.thumbnailStatus) === "PENDING" && !["FAILED_FINAL", "SUPERSEDED"].includes(project.jobState || ""))
       .map(project => subscribePreviewStatus(`${projectOrganizationCacheKey(project)}:${project.id ?? project.slug}`, project.slug, state => {
+        if (!state) {
+          setUnavailablePreviews(current => new Set(projects.filter(item => item === project || current.has(item))));
+          return;
+        }
         const changed = state.thumbnailStatus !== project.thumbnailStatus || state.configRevision !== Number(project.configRevision || 0) ||
           state.thumbnailRevision !== (project.thumbnailRevision ?? null) || state.thumbnailAttempts !== Number(project.thumbnailAttempts || 0) ||
           state.artifactId !== (project.artifactId ?? null) || state.jobState !== (project.jobState ?? null);
         if (changed) onProjectUpdated({ ...project, ...state });
-      }, project.jobState));
+      }, project));
     return () => { for (const release of releases) release(); };
   }, [onProjectUpdated, projects]);
 
@@ -264,6 +270,7 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
           <ProjectCard
             key={projectCardKey(project)}
             project={project}
+            previewUnavailable={unavailablePreviews.has(project)}
             initialPresentationPending={contentPending && index < initialPreviewCount}
             canSave={canProjectSave(project)}
             canFavorite={canProjectFavorite(project)}

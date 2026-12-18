@@ -38,6 +38,31 @@ test("PENDING autoriza o SVG da revisão em geração", () => {
   );
 });
 
+test("a nova prévia substitui a revisão antiga somente depois do decode", () => {
+  const replacing = {
+    generationRevision: 4,
+    previousReadyUrl: "/thumbnail?v=0",
+    decodedUrl: "/thumbnail?v=0",
+  };
+  for (const jobState of ["WAITING_CAPTURE", "RECEIVING", "PAYLOAD_STORED", "PROCESSING", "RETRY_WAIT"]) {
+    assert.equal(resolve({ ...replacing, status: "PENDING", currentUrl: null, jobState }), "creating-neutral");
+  }
+  assert.equal(resolve(replacing), "creating-neutral");
+  assert.equal(resolve({ ...replacing, decodedUrl: "/thumbnail?v=4" }), "current-image");
+  assert.equal(resolve({ ...replacing, generationRevision: 3 }), "loading-neutral");
+  assert.equal(resolve({ ...replacing, previousReadyUrl: "/thumbnail?v=4" }), "generation-svg");
+});
+
+test("aguardar captura não equivale a falha final e não invalida uma imagem já publicada", () => {
+  const pending = { status: "PENDING", currentUrl: null, jobState: "WAITING_CAPTURE" };
+  assert.equal(resolve(pending), "missing-neutral");
+  assert.equal(resolve({ jobState: "WAITING_CAPTURE", decodedUrl: "/thumbnail?v=4" }), "current-image");
+  for (const jobState of ["FAILED_FINAL", "SUPERSEDED"]) {
+    assert.equal(resolve({ ...pending, jobState }), "failed-neutral");
+    assert.equal(resolve({ ...pending, jobState, previousReadyUrl: "/thumbnail?v=3" }), "failed-previous-image");
+  }
+});
+
 test("READY da revisão observada mantém SVG até decode", () => {
   assert.equal(
     resolve({ generationRevision: 4 }),
