@@ -15,7 +15,7 @@ import {
 import { normalizeUserError } from "../../../lib/user-error-catalog";
 
 import type {
-  CreateTicketPayload,
+  TicketCreationPayload,
   TicketCommand,
   Ticket,
   TicketAttachment,
@@ -127,12 +127,16 @@ function validatedTicketResponse(ticket: Ticket | undefined, organizationId: num
 
 export async function createTicket(
   organizationId: number | string,
-  payload: CreateTicketPayload,
+  payload: TicketCreationPayload,
   signal?: AbortSignal,
   options: { idempotencyKey?: string } = {},
 ) {
+  const intake = "intakeFormVersion" in payload;
+  if (intake && !options.idempotencyKey) {
+    throw toTicketApiError(buildClientApiError({ status: 428, code: "TICKET_IDEMPOTENCY_REQUIRED", category: "INFRASTRUCTURE", retryable: false }));
+  }
   const response = await requestJson<{ ok: boolean; ticket: Ticket }>(
-    ticketsPath(organizationId),
+    intake ? `${ticketsPath(organizationId)}/intake` : ticketsPath(organizationId),
     {
       method: "POST",
       headers: options.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : undefined,
@@ -140,7 +144,11 @@ export async function createTicket(
       signal,
     },
   );
-  return validatedTicketResponse(response.ticket, organizationId, undefined, Boolean(options.idempotencyKey));
+  const ticket = validatedTicketResponse(response.ticket, organizationId, undefined, Boolean(options.idempotencyKey));
+  if (intake && ticket.requestIntake?.version !== 1) {
+    throw toTicketApiError(buildClientApiError({ status: 502, code: "TICKET_RESPONSE_INVALID", category: "INFRASTRUCTURE", retryable: true }));
+  }
+  return ticket;
 }
 
 export function getTicketDetails(

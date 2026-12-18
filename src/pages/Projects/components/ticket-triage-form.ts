@@ -81,8 +81,9 @@ export function getTicketTriageQuestions(nature: TicketDemandNature | "") {
 }
 
 export function createTicketTriageForm(ticket?: Ticket | null): TicketTriageForm {
-  const nature = ticket?.demandNature && Object.hasOwn(DEMAND_NATURE_LABELS, ticket.demandNature)
-    ? ticket.demandNature : "";
+  const intake = ticket?.needsTriage && !ticket.demandNature ? ticket.requestIntake : undefined;
+  const requestedNature = ticket?.demandNature || intake?.demandNature;
+  const nature = requestedNature && Object.hasOwn(DEMAND_NATURE_LABELS, requestedNature) ? requestedNature : "";
   const answers: Record<string, string> = {};
   for (const question of getTicketTriageQuestions(nature)) {
     const value = ticket?.triageAnswers?.[question.key];
@@ -90,11 +91,11 @@ export function createTicketTriageForm(ticket?: Ticket | null): TicketTriageForm
   }
   return {
     demandNature: nature,
-    expectedResult: ticket?.expectedResult || "",
+    expectedResult: ticket?.expectedResult || intake?.expectedResult || "",
     context: ticket?.context || "",
-    impact: ticket?.impact && Object.hasOwn(IMPACT_LABELS, ticket.impact) ? ticket.impact : "",
+    impact: ticket?.impact && Object.hasOwn(IMPACT_LABELS, ticket.impact) ? ticket.impact : intake?.impact || "",
     urgency: ticket?.urgency && Object.hasOwn(URGENCY_LABELS, ticket.urgency) ? ticket.urgency : "",
-    priorityReason: ticket?.priorityReason || "",
+    priorityReason: ticket?.priorityReason || intake?.priorityReason || "",
     triageAnswers: answers,
   };
 }

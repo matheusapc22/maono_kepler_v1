@@ -104,6 +104,14 @@ const consumers = {
   },
   "src/pages/Projects/components/TicketTriageFields.tsx": {
     "sha256": "ac5b7f62ed53b4097fab4a8a0d5cf7ca2830a62beebafd3ac36f65270ff862c1",
+    restore(source) {
+      const report = source.slice(source.indexOf("export function TicketIntakeSummary"), source.indexOf("export function TicketTriageSummary"));
+      assert.equal(createHash("sha256").update(report).digest("hex"), "49d73b74a2234e437f0fc09657bb337973998562204ee25c29c98631905cc8a2");
+      return source.replace(report, "")
+        .replace('import { CATEGORY_LABELS, PRIORITY_LABELS, type Ticket, type TicketDemandNature, type TicketPerson }', 'import type { Ticket, TicketDemandNature, TicketPerson }')
+        .replace('"Aguardando triagem"', '"Classificação pendente"')
+        .replace('!ticket.requestIntake && ticket.triageSource', 'ticket.triageSource');
+    },
     "controls": 3
   },
   "src/pages/Projects/components/TicketKnowledgePanel.tsx": {
@@ -115,7 +123,9 @@ const consumers = {
     "controls": 4
   },
   "src/pages/Projects/components/NewTicketPopover.tsx": {
-    "sha256": "f415fa33a739e87d36d455c0a300511564b392515d992390c28d9658fb9b7107",
+    // The creation flow changed. Its three legacy selectors remain byte-identical to ff11245.
+    "sha256": "9a866f3e0d2632184c826c3fd4941ef26a9468a0060404a0d8a31d60d8166394",
+    "selectorsSha256": "dc15fb779512c1663a4d1b4155203635e0b5a3c7c73d6c9b830d7a0e54175c0a",
     "controls": 3
   },
   "src/pages/Projects/components/TicketFeedbackPanel.tsx": {
@@ -132,6 +142,11 @@ const consumers = {
   },
   "src/pages/Projects/components/TicketLifecyclePanel.tsx": {
     "sha256": "ab5c95d8a4a77adbe141425337b895b14ef7d6ed08491cbd4acd8ee25d34647a",
+    restore(source) {
+      return source.replace(`{canManage && ticket.status === "closed" && ticket.requestIntake && ticket.needsTriage ? (
+      <p className="ticket-lifecycle-help">Classifique o chamado antes de reabri-lo.</p>
+    ) : canManage ?`, "{canManage ?");
+    },
     "controls": 4
   }
 };

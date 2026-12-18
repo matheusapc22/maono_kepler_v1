@@ -4,7 +4,7 @@ import {
   assertTicketTriageWriteReady, isTicketTriageEnabled, normalizeTicketTriage,
   hasTicketTriagePayload, TICKET_TRIAGE_COLUMNS,
 } from "./ticket-triage.js";
-import { getTicketOrThrow, validateTicketCreatePayload, validateTicketPatchPayload } from "./ticket-center.js";
+import { getTicketOrThrow, validateTicketCreatePayload, validateTicketIntakeCreate, validateTicketPatchPayload } from "./ticket-center.js";
 
 export const TICKET_COMMAND_TRANSITIONS = Object.freeze({
   new: ["open", "closed"], open: ["in_progress", "closed"],
@@ -111,10 +111,14 @@ export async function assertTicketCommandReady(env, organizationId) {
     throw commandError("O fluxo de atendimento está temporariamente indisponível. Contate a equipe responsável.", 503, "TICKET_COMMANDS_NOT_READY");
   }
 }
+function needsTriage(row) {
+  return !row.demand_nature || row.triage_source !== "human";
+}
 export function canonicalTicketState(row) {
   const state = Object.fromEntries(Object.entries(STATE_FIELDS).map(([key, column]) => [key, row[column] ?? null]));
   for (const [key, column] of Object.entries(JSON_STATE_FIELDS)) state[key] = parseJson(row[column], key === "triageAnswers" ? {} : null);
-  state.needsTriage = !row.demand_nature || row.triage_source !== "human";
+  if (row.request_intake_json != null) state.requestIntake = parseJson(row.request_intake_json);
+  state.needsTriage = needsTriage(row);
   return state;
 }
 export async function ticketStateEtag(row) {
@@ -176,14 +180,16 @@ async function assignee(env, organizationId, id, required = false) {
   if (!row) throw commandError("A pessoa responsável não pertence à organização.", 400, "ASSIGNEE_NOT_IN_ORGANIZATION");
   return Number(id);
 }
-function stateSql(alias = "t") {
+function stateSql(alias, includeIntake) {
   const pairs = Object.entries(STATE_FIELDS).map(([key, column]) => `'${key}', ${alias}.${column}`);
   for (const [key, column] of Object.entries(JSON_STATE_FIELDS)) pairs.push(`'${key}', json(${alias}.${column})`);
+  // Omit the field entirely for legacy tickets, including on pre-migration databases.
+  if (includeIntake) pairs.push(`'requestIntake', json(${alias}.request_intake_json)`);
   pairs.push(`'needsTriage', json(CASE WHEN ${alias}.demand_nature IS NULL OR ${alias}.triage_source <> 'human' THEN 'true' ELSE 'false' END)`);
   return `json_object(${pairs.join(", ")})`;
 }
-function resultSql(alias = "t") {
-  return `json_object('state', ${stateSql(alias)}, 'display', json_object(
+function resultSql(includeIntake, alias = "t") {
+  return `json_object('state', ${stateSql(alias, includeIntake)}, 'display', json_object(
     'attachmentsCount', (SELECT COUNT(*) FROM ticket_attachments a WHERE a.organization_id = ${alias}.organization_id AND a.ticket_id = ${alias}.id AND a.status = 'ACTIVE' AND a.deleted_at IS NULL),
     'creatorName', (SELECT name FROM users WHERE id = ${alias}.created_by),
     'creatorEmail', (SELECT email FROM users WHERE id = ${alias}.created_by),
@@ -284,7 +290,7 @@ async function mutate(env, organizationId, ticketId, user, payload, request, bui
       .bind(timestamp, change.close ? "Atendimento concluído" : change.waitEnd, user.id, ticketId, organizationId, ...scope));
   }
   statements.push(db.prepare(`INSERT INTO ticket_commands(id,organization_id,actor_user_id,operation,idempotency_key,request_hash,result_json,response_status,created_at)
-    SELECT ?,t.organization_id,?,?,NULL,?,${resultSql()},200,? FROM organization_tickets t WHERE ${where}`)
+    SELECT ?,t.organization_id,?,?,NULL,?,${resultSql(current.request_intake_json != null)},200,? FROM organization_tickets t WHERE ${where}`)
     .bind(commandId, user.id, operation, await hash(payload), timestamp, ...scope));
   statements.push(...sideEffects(db, {
     commandId, organizationId, ticketId, userId: user.id, operation, timestamp,
@@ -309,14 +315,15 @@ async function mutate(env, organizationId, ticketId, user, payload, request, bui
   return commandResult(persisted);
 }
 
-export async function executeTicketCreate(env, organizationId, user, payload, request) {
+export async function executeTicketCreate(env, organizationId, user, payload, request, { intake = false } = {}) {
   await assertTicketCommandReady(env, organizationId);
   object(payload);
   const key = request?.headers?.get("Idempotency-Key")?.trim();
   if (!key) throw commandError("Recarregue o formulário antes de criar o chamado.", 400, "TICKET_IDEMPOTENCY_KEY_REQUIRED");
   if (key.length > 200) throw commandError("A identificação desta tentativa é inválida.", 400, "TICKET_IDEMPOTENCY_KEY_INVALID");
   const db = getDb(env);
-  const fingerprint = await hash(payload);
+  // Keep existing hashes stable and prevent cross-route replay with the same key.
+  const fingerprint = await hash(intake ? ["ticket.intake", payload] : payload);
   const existing = () => db.prepare(`SELECT * FROM ticket_commands WHERE organization_id = ? AND actor_user_id = ? AND operation = 'ticket.created' AND idempotency_key = ?`).bind(organizationId, user.id, key).first();
   const replay = async (row) => {
     if (row.request_hash !== fingerprint) throw commandError("Esta tentativa de abertura já foi usada com outro conteúdo. Inicie uma nova abertura.", 409, "TICKET_IDEMPOTENCY_KEY_REUSED");
@@ -325,10 +332,10 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
   const prior = await existing();
   if (prior) return replay(prior);
   const triageEnabled = await assertTicketTriageWriteReady(env, payload);
-  const data = validateTicketCreatePayload(payload);
+  const data = intake ? await validateTicketIntakeCreate(env, payload) : validateTicketCreatePayload(payload);
   await assignee(env, organizationId, data.assignedTo);
   const timestamp = now();
-  const triage = triageEnabled ? normalizeTicketTriage(payload, { creating: true, priority: data.priority, actorId: user.id, now: timestamp }) : { updates: {} };
+  const triage = triageEnabled && !intake ? normalizeTicketTriage(payload, { creating: true, priority: data.priority, actorId: user.id, now: timestamp }) : { updates: {} };
   const recent = await db.prepare(`SELECT COUNT(*) AS total FROM organization_tickets WHERE organization_id = ? AND created_by = ? AND created_at >= ?`)
     .bind(organizationId, user.id, new Date(Date.now() - 600000).toISOString()).first();
   if (Number(recent?.total || 0) >= 10) throw commandError("Muitas solicitações em pouco tempo. Aguarde alguns minutos.", 429, "TICKET_RATE_LIMITED");
@@ -338,6 +345,7 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
     organization_id: organizationId, code: `PENDING-${commandId}`, subject: data.subject, description: data.description,
     status: "new", priority: data.priority, category: data.category, assigned_to: data.assignedTo, due_at: data.dueAt,
     created_by: user.id, active: 1, created_at: timestamp, updated_at: timestamp, ...triage.updates,
+    ...(intake ? { request_intake_json: JSON.stringify(data.requestIntake) } : {}),
     version: 1, last_command_id: commandId, current_cycle_number: 1, current_cycle_json: JSON.stringify(cycle),
     next_action: string(payload.nextAction, "a próxima ação", { max: 1000 }),
   };
@@ -351,9 +359,9 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
     db.prepare(`UPDATE organization_tickets SET code = 'TKT-' || printf('%06d',id), version = version + 1 WHERE organization_id = ? AND last_command_id = ?`).bind(organizationId, commandId),
     db.prepare(`INSERT INTO ticket_cycles(organization_id,ticket_id,cycle_number,origin,opened_at,opened_by)
       SELECT organization_id,id,1,'created',?,? FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(timestamp, user.id, organizationId, commandId),
-    db.prepare(`UPDATE ticket_commands SET result_json = (SELECT ${resultSql()} FROM organization_tickets t WHERE t.organization_id = ? AND t.last_command_id = ?) WHERE id = ?`).bind(organizationId, commandId, commandId),
+    db.prepare(`UPDATE ticket_commands SET result_json = (SELECT ${resultSql(intake)} FROM organization_tickets t WHERE t.organization_id = ? AND t.last_command_id = ?) WHERE id = ?`).bind(organizationId, commandId, commandId),
     db.prepare(`INSERT INTO ticket_events(organization_id,ticket_id,event_type,actor_user_id,metadata,created_at,command_id,entity_version)
-      SELECT organization_id,id,'ticket.created',?,json_object('after',${stateSql("organization_tickets")}),?,?,version
+      SELECT organization_id,id,'ticket.created',?,json_object('after',${stateSql("organization_tickets", intake)}),?,?,version
       FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(user.id, timestamp, commandId, organizationId, commandId),
     db.prepare(`INSERT INTO audit_logs(user_id,project_id,action,details,created_at)
       SELECT ?,NULL,'ticket.created',json_object('organizationId',organization_id,'resourceType','ticket','resourceId',id,'commandId',?,'result','success'),?
@@ -378,7 +386,10 @@ export async function executeTicketUpdate(env, organizationId, ticketId, user, p
       throw commandError("Use a ação de atendimento correspondente para alterar o estado.", 409, "TICKET_TRANSITION_REQUIRED");
     }
     const triageEnabled = await assertTicketTriageWriteReady(env, payload);
-    const hasBaseFields = ["subject", "description", "status", "priority", "category", "dueAt", "assignedTo"].some((key) => own(payload, key));
+    const hasBaseFields = [
+      "subject", "description", "status", "priority", "category", "dueAt", "assignedTo",
+      "intakeFormVersion", "requestIntake", "request_intake_json",
+    ].some((key) => own(payload, key));
     const patch = (hasBaseFields || hasTicketTriagePayload(payload) || !own(payload, "nextAction"))
       ? validateTicketPatchPayload(payload, { allowTriageOnly: triageEnabled }) : {};
     if (own(patch, "assignedTo")) await assignee(env, organizationId, patch.assignedTo);
@@ -420,11 +431,11 @@ export async function executeTicketTransition(env, organizationId, ticketId, use
         guardPendingChange: input.pendingChangeAcknowledged !== true && await tableExists(env, "project_change_requests"),
         metadata: { closure, hadPendingChange: hasPending } };
     }
+    if (current.status === "new" && status === "open" && needsTriage(current)) {
+      throw commandError("Classifique a demanda antes de concluir a triagem.", 409, "TICKET_TRIAGE_REQUIRED");
+    }
     updates.next_action = string(payload.nextAction, "a próxima ação", { required: true, max: 1000 });
     await assignee(env, organizationId, current.assigned_to, true);
-    if (current.status === "new" && status === "open") {
-      if (isTicketTriageEnabled(env) && (!current.demand_nature || current.triage_source !== "human")) throw commandError("Classifique a demanda antes de concluir a triagem.", 409, "TICKET_TRIAGE_REQUIRED");
-    }
     if (status === "in_review") metadata.evidence = string(payload.evidence, "a evidência para revisão", { required: true });
     if ((current.status === "in_progress" && status === "open") || (current.status === "in_review" && status === "in_progress")) metadata.reason = string(payload.reason, "o motivo", { required: true, max: 1000 });
     return { operation: "ticket.status.changed", updates, metadata: { from: current.status, to: status, ...metadata } };
@@ -433,6 +444,9 @@ export async function executeTicketTransition(env, organizationId, ticketId, use
 export async function executeTicketReopen(env, organizationId, ticketId, user, payload, request) {
   return mutate(env, organizationId, ticketId, user, payload, request, async (current) => {
     if (current.status !== "closed") throw commandError("Somente um chamado concluído pode ser reaberto.", 409, "TICKET_REOPEN_INVALID");
+    if (current.request_intake_json != null && needsTriage(current)) {
+      throw commandError("Conclua a triagem antes de reabrir este chamado.", 409, "TICKET_TRIAGE_REQUIRED");
+    }
     const reason = string(payload.reason, "o motivo da reabertura", { required: true, max: 1000 });
     return { operation: "ticket.reopened", updates: {
       status: "open", closed_at: null, closure_json: null, active_wait_json: null,

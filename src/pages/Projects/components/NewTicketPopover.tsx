@@ -12,6 +12,14 @@ import { normalizeUserError } from "../../../lib/user-error-catalog";
 import TicketErrorNotice from "./TicketErrorNotice";
 import { ticketCreationDefinitelyRejected, ticketCreationIntent, type TicketCreationIntent } from "./ticket-command-form";
 import "./ticket-lifecycle.css";
+import { DocumentIcon } from "./DocumentsUi";
+import TicketIntakeFields from "./TicketIntakeFields";
+import {
+  INITIAL_INTAKE,
+  buildTicketIntakePayload,
+  validateTicketIntakeForm,
+  type IntakeError,
+} from "./ticket-intake-form";
 import TicketTriageFields from "./TicketTriageFields";
 import {
   buildTicketTriagePayload,
@@ -23,7 +31,8 @@ import { dateInputToIso } from "./ticket-format";
 import {
   CATEGORY_LABELS,
   PRIORITY_LABELS,
-  type CreateTicketPayload,
+  type TicketCreationPayload,
+  type TicketIntakeCapability,
   type Ticket,
   type TicketAttachmentLimits,
   type TicketCategory,
@@ -34,6 +43,8 @@ import {
 type NewTicketPopoverProps = {
   open: boolean;
   organizationId: number | string;
+  organizationName?: string | null;
+  requestIntake?: TicketIntakeCapability;
   assignees: TicketPerson[];
   canManage: boolean;
   triageEnabled?: boolean;
@@ -106,6 +117,8 @@ function assigneeLabel(assignee: TicketPerson) {
 export default function NewTicketPopover({
   open,
   organizationId,
+  organizationName,
+  requestIntake,
   assignees,
   canManage,
   triageEnabled = false,
@@ -115,6 +128,19 @@ export default function NewTicketPopover({
   onClose,
   onCreated,
 }: NewTicketPopoverProps) {
+  const intakeSupported = lifecycleEnabled && requestIntake?.supportedVersions.includes(1) === true;
+  const intakeReady = intakeSupported && requestIntake.canCreate;
+  const [draftMode, setDraftMode] = useState<"legacy" | "triage" | "intake" | null>(null);
+  const mode = draftMode ?? (intakeReady ? "intake" : triageEnabled ? "triage" : "legacy");
+  const intake = mode === "intake";
+  // A capability refresh must never convert a draft or reroute a pending creation.
+  useEffect(() => {
+    if (open && !draftMode) setDraftMode(mode);
+  }, [open, draftMode, mode]);
+
+  const [intakeForm, setIntakeForm] = useState(INITIAL_INTAKE);
+  const [intakeError, setIntakeError] = useState<IntakeError | null>(null);
+  const intakeRef = useRef<HTMLDialogElement>(null);
   const [form, setForm] = useState(INITIAL_FORM);
   const [triageForm, setTriageForm] = useState(createTicketTriageForm);
   const [triageError, setTriageError] = useState<TicketTriageFieldError | null>(null);
@@ -138,6 +164,9 @@ export default function NewTicketPopover({
   const [hasCreationIntent, setHasCreationIntent] = useState(false);
   const [creationRejected, setCreationRejected] = useState(false);
 
+  const canVerify = intake ? intakeSupported : lifecycleEnabled;
+  const canSubmit = hasCreationIntent && !creationRejected ? canVerify
+    : intake ? intakeReady : (mode === "triage") === triageEnabled && (!hasCreationIntent || lifecycleEnabled);
   const busy =
     phase === "creating" || phase === "uploading" || retryingFileKey !== null;
   busyRef.current = busy;
@@ -151,11 +180,25 @@ export default function NewTicketPopover({
       setError("Aguarde a conclusão da operação antes de fechar. O resultado será informado neste painel.");
       return;
     }
+    if (!creationIntentRef.current && !files.length && intakeForm === INITIAL_INTAKE && form === INITIAL_FORM &&
+        !triageForm.demandNature && !triageForm.expectedResult && !triageForm.impact && !triageForm.urgency &&
+        !triageForm.priorityReason && !triageForm.context) {
+      setDraftMode(null);
+      setIntakeError(null);
+    }
     // Retain this panel's local draft when closed; organization/session remounts erase it.
     onClose();
   }
 
-  useTicketDialog(open, panelRef, requestClose);
+  useTicketDialog(open, intake ? intakeRef : panelRef, requestClose);
+
+  useEffect(() => {
+    if (intakeError) intakeRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [intakeError]);
+
+  useEffect(() => {
+    if (error && !busy) intakeRef.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: "nearest" });
+  }, [busy, error]);
 
   useEffect(() => {
     if (!open) {
@@ -176,6 +219,9 @@ export default function NewTicketPopover({
     creationUncertainRef.current = false;
     setHasCreationIntent(false);
     setCreationRejected(false);
+    setDraftMode(null);
+    setIntakeForm(INITIAL_INTAKE);
+    setIntakeError(null);
     setForm(INITIAL_FORM);
     setTriageForm(createTicketTriageForm());
     setTriageError(null);
@@ -337,14 +383,20 @@ export default function NewTicketPopover({
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busyRef.current || createdTicket) return;
-    if (creationIntentRef.current && !lifecycleEnabled) {
-      setError("Os requisitos de criação mudaram. Atualize-os antes de verificar esta intenção; seus dados foram preservados.");
+    if (!canSubmit) {
+      setError("Os requisitos de criação mudaram. Atualize-os para continuar. Seus dados foram preservados.");
       onRefreshCapabilities?.();
       return;
     }
 
     setTriageError(null);
-    if (triageEnabled && !creationIntentRef.current) {
+    const fileError = validateFiles(files, attachmentLimits);
+    if (intake && !creationIntentRef.current) {
+      const issue = validateTicketIntakeForm(intakeForm, fileError);
+      setIntakeError(issue);
+      if (issue) return;
+    }
+    if (mode === "triage" && !creationIntentRef.current) {
       const validation = validateTicketTriageForm(triageForm, { priority: form.priority });
       if (validation) {
         setTriageError(validation);
@@ -353,8 +405,7 @@ export default function NewTicketPopover({
       }
     }
 
-    const fileError = validateFiles(files, attachmentLimits);
-    if (fileError) {
+    if (fileError && !creationIntentRef.current) {
       setError(fileError);
       return;
     }
@@ -365,8 +416,8 @@ export default function NewTicketPopover({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const payload: CreateTicketPayload = {
-      ...(triageEnabled ? buildTicketTriagePayload(triageForm) : {}),
+    const payload: TicketCreationPayload = intake ? buildTicketIntakePayload(intakeForm) : {
+      ...(mode === "triage" ? buildTicketTriagePayload(triageForm) : {}),
       subject: form.subject,
       description: form.description,
       priority: form.priority,
@@ -376,7 +427,7 @@ export default function NewTicketPopover({
         canManage && form.assignedTo ? form.assignedTo : null,
     };
 
-    const intent = lifecycleEnabled || creationIntentRef.current
+    const intent = intake || lifecycleEnabled || creationIntentRef.current
       ? ticketCreationIntent(creationIntentRef.current, payload, () => crypto.randomUUID()) : null;
     if (intent) { creationIntentRef.current = intent; setHasCreationIntent(true); }
     try {
@@ -405,10 +456,10 @@ export default function NewTicketPopover({
       }
       setPhase("idle");
       setCreationRejected(ticketCreationDefinitelyRejected(requestError, creationUncertainRef.current));
-      if (toTicketApiError(requestError).status === 428) onRefreshCapabilities?.();
-      setError(
-        toTicketApiError(requestError, "Não foi possível criar o chamado."),
-      );
+      const failure = toTicketApiError(requestError, "Não foi possível criar o chamado.");
+      const unavailable = intake && (failure.status === 405 || failure.code === "TICKET_INTAKE_UNAVAILABLE");
+      if (unavailable || failure.status === 428) onRefreshCapabilities?.();
+      setError(unavailable ? "A abertura simplificada está indisponível. Seus dados foram preservados." : failure);
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -417,6 +468,186 @@ export default function NewTicketPopover({
   }
 
   if (!open) return null;
+
+  const partialUpload = createdTicket && phase === "partial" ? (
+    <section className="ticket-partial-upload">
+      <strong>{createdTicket.code} foi criado.</strong>
+      {error ? <TicketErrorNotice error={error} compact /> : null}
+      <ul className="ticket-partial-files" aria-label="Anexos com falha">
+        {failedFiles.map((file) => {
+          const key = `${file.name}:${file.size}:${file.lastModified}`;
+          const fileError = uploadStates[key]?.error;
+          return (
+            <li key={key}>
+              <span>
+                <strong>{file.name}</strong>
+                <small>{(file.size / 1024 / 1024).toFixed(2)} MB</small>
+              </span>
+              {fileError ? (
+                <TicketErrorNotice error={fileError} compact />
+              ) : null}
+              <button
+                type="button"
+                className="ticket-secondary-action"
+                disabled={retryingFileKey !== null}
+                onClick={() => void retryFile(createdTicket, file)}
+              >
+                {retryingFileKey === key
+                  ? uploadStates[key]?.status === "hashing"
+                    ? "Verificando..."
+                    : uploadStates[key]?.status === "resuming"
+                      ? "Reconectando..."
+                      : uploadStates[key]?.status === "finalizing"
+                        ? "Finalizando..."
+                        : `${uploadStates[key]?.progress || 0}%`
+                  : "Tentar novamente este arquivo"}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="ticket-panel-actions">
+        <button
+          type="button"
+          className="ticket-secondary-action"
+          disabled={busy}
+          onClick={() => void uploadFiles(createdTicket, failedFiles)}
+        >
+          Tentar anexar novamente
+        </button>
+        <button
+          type="button"
+          className="ticket-primary-action"
+          disabled={busy}
+          onClick={resetAndClose}
+        >
+          Concluir sem anexos
+        </button>
+      </div>
+    </section>
+  ) : null;
+  const queue = files.length > 0 ? (
+    <ul className="ticket-upload-queue" aria-label="Arquivos selecionados">
+      {files.map((file) => {
+        const key = `${file.name}:${file.size}:${file.lastModified}`;
+        const state = uploadStates[key];
+        return (
+          <li key={key}>
+            <div>
+              <strong title={file.name}>{file.name}</strong>
+              <small>{(file.size / 1024 / 1024).toFixed(2)} MB</small>
+            </div>
+            <div className="ticket-upload-progress" role="progressbar" aria-label={`Envio de ${file.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={state?.progress || 0}>
+              <span style={{ width: `${state?.progress || 0}%` }} />
+            </div>
+            <small>
+              {state?.status === "failed"
+                ? state.error ? normalizeUserError(state.error).message : undefined
+                : state?.status === "done"
+                  ? "Concluído"
+                  : state?.status === "hashing"
+                    ? "Verificando arquivo..."
+                  : state?.status === "resuming"
+                    ? "Reconectando ao envio..."
+                  : state?.status === "finalizing"
+                    ? "Finalizando anexo..."
+                  : state?.status === "uploading"
+                    ? `${state.progress}%`
+                    : "Na fila"}
+            </small>
+          </li>
+        );
+      })}
+    </ul>
+  ) : null;
+  const picker = (
+    <input
+      type="file"
+      multiple
+      aria-invalid={intakeError?.field === "files" || undefined}
+      aria-describedby={intakeError?.field === "files" ? "ticket-intake-error" : undefined}
+      accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xls,.xlsx,.zip,.docx,.txt"
+      onChange={(event) => {
+        const nextFiles = Array.from(event.target.files || []);
+        setFiles(nextFiles);
+        setUploadStates({});
+        const issue = validateFiles(nextFiles, attachmentLimits);
+        if (intake) setIntakeError(issue ? { field: "files", message: issue } : null);
+        else setError(issue);
+      }}
+    />
+  );
+  const notice = !busy && (hasCreationIntent || !canSubmit) ? (
+    <div className="ticket-create-intent" role="status">
+      <strong>{!canSubmit ? (hasCreationIntent && !creationRejected
+        ? "A verificação está temporariamente indisponível."
+        : "A abertura está temporariamente indisponível.")
+        : creationRejected ? "A criação foi recusada." : "Não foi possível confirmar a criação."}</strong>
+      <p>{creationRejected ? "Você pode corrigir os dados antes de enviar novamente."
+        : hasCreationIntent ? "Verificar a criação repete a mesma tentativa para recuperar o chamado se já tiver sido criado."
+        : "Seu rascunho foi preservado. Atualize os requisitos para continuar."}</p>
+      {creationRejected && <button type="button" className="ticket-secondary-action" onClick={() => {
+        creationIntentRef.current = null;
+        creationUncertainRef.current = false;
+        setHasCreationIntent(false);
+        setCreationRejected(false);
+        setError(null);
+      }}>Editar como nova intenção</button>}
+      {onRefreshCapabilities && <button type="button" className="ticket-secondary-action" onClick={onRefreshCapabilities}>Atualizar requisitos</button>}
+    </div>
+  ) : null;
+
+  if (intake) {
+    const organization = organizationName?.trim() || `Organização ${organizationId}`;
+    return (
+      <dialog ref={intakeRef} className="ticket-intake" aria-modal="true"
+        aria-labelledby="new-ticket-title" aria-describedby="new-ticket-description"
+        onCancel={event => { event.preventDefault(); requestClose(); }}
+        onMouseDown={event => {
+          if (event.target !== event.currentTarget) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) requestClose();
+        }}>
+        <header className="ticket-intake-header">
+          <div>
+            <h2 id="new-ticket-title">Novo chamado</h2>
+            <p id="new-ticket-description">Conte o que você precisa.</p>
+          </div>
+          <span className="ticket-intake-organization" title={organization}>
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.7" strokeLinejoin="round">
+              <path d="M4 21V6h11v15H4Zm11-11h5v11h-5M8 6V3h7v3M7 10h2m2 0h1m-5 4h2m2 0h1m-4 7v-4h3v4" />
+            </svg>
+            <span>{organization}</span>
+          </span>
+          <button type="button" className="ticket-intake-close" aria-label="Fechar painel" onClick={requestClose}>
+            <DocumentIcon name="close" />
+          </button>
+        </header>
+        {partialUpload ?? (
+          <form onSubmit={handleSubmit} noValidate>
+            <div className="ticket-intake-body">
+              {error && <TicketErrorNotice error={error} compact />}
+              {notice}
+              <TicketIntakeFields value={intakeForm} issue={intakeError} disabled={busy || hasCreationIntent}
+                onChange={next => { setIntakeForm(next); setIntakeError(null); setError(null); }}
+                attachmentLimits={attachmentLimits} picker={picker} queue={queue} />
+            </div>
+            <footer className="ticket-intake-actions">
+              <span role="status" aria-atomic="true">{phase === "creating" ? "Criando chamado…"
+                : phase === "uploading" ? "Chamado criado. Enviando anexos…" : "* Campos obrigatórios"}</span>
+              <button type="button" onClick={requestClose}>Cancelar</button>
+              <button type="submit" disabled={busy || !canSubmit}>
+                {!busy && !hasCreationIntent && <DocumentIcon name="plus" />}
+                {phase === "creating" ? "Criando chamado…" : phase === "uploading" ? "Enviando anexos…"
+                  : hasCreationIntent ? "Verificar criação" : "Criar chamado"}
+              </button>
+            </footer>
+          </form>
+        )}
+      </dialog>
+    );
+  }
+
 
   return (
     <div
@@ -454,70 +685,9 @@ export default function NewTicketPopover({
         </header>
 
         <p role="status" aria-atomic="true">{phase === "creating" ? "Criando chamado. Aguarde a confirmação." : phase === "uploading" ? "Chamado criado. Enviando anexos." : ""}</p>
-        {createdTicket && phase === "partial" ? (
-          <section className="ticket-partial-upload">
-            <strong>{createdTicket.code} foi criado.</strong>
-            {error ? <TicketErrorNotice error={error} compact /> : null}
-            <ul className="ticket-partial-files" aria-label="Anexos com falha">
-              {failedFiles.map((file) => {
-                const key = `${file.name}:${file.size}:${file.lastModified}`;
-                const fileError = uploadStates[key]?.error;
-                return (
-                  <li key={key}>
-                    <span>
-                      <strong>{file.name}</strong>
-                      <small>{(file.size / 1024 / 1024).toFixed(2)} MB</small>
-                    </span>
-                    {fileError ? (
-                      <TicketErrorNotice error={fileError} compact />
-                    ) : null}
-                    <button
-                      type="button"
-                      className="ticket-secondary-action"
-                      disabled={retryingFileKey !== null}
-                      onClick={() => void retryFile(createdTicket, file)}
-                    >
-                      {retryingFileKey === key
-                        ? uploadStates[key]?.status === "hashing"
-                          ? "Verificando..."
-                          : uploadStates[key]?.status === "resuming"
-                            ? "Reconectando..."
-                            : uploadStates[key]?.status === "finalizing"
-                              ? "Finalizando..."
-                              : `${uploadStates[key]?.progress || 0}%`
-                        : "Tentar novamente este arquivo"}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="ticket-panel-actions">
-              <button
-                type="button"
-                className="ticket-secondary-action"
-                disabled={busy}
-                onClick={() => void uploadFiles(createdTicket, failedFiles)}
-              >
-                Tentar anexar novamente
-              </button>
-              <button
-                type="button"
-                className="ticket-primary-action"
-                disabled={busy}
-                onClick={resetAndClose}
-              >
-                Concluir sem anexos
-              </button>
-            </div>
-          </section>
-        ) : (
+        {partialUpload ?? (
           <form className="ticket-new-form" onSubmit={handleSubmit}>
-            {hasCreationIntent ? <div className="ticket-create-intent" role="status">
-              <strong>{!lifecycleEnabled ? "A verificação desta intenção está temporariamente indisponível." : creationRejected ? "A criação foi recusada." : "Verifique o resultado desta intenção antes de criar outra."}</strong>
-              <p>{creationRejected ? "Você pode repetir os mesmos dados ou escolher explicitamente editar uma nova intenção." : "Os dados desta tentativa foram preservados. Repetir usa a mesma intenção e recupera o chamado se ele já tiver sido criado, inclusive após perda da resposta."}</p>
-              {creationRejected ? <button type="button" className="ticket-secondary-action" disabled={busy} onClick={() => { creationIntentRef.current = null; creationUncertainRef.current = false; setHasCreationIntent(false); setCreationRejected(false); setError(null); }}>Editar como nova intenção</button> : null}
-              {onRefreshCapabilities ? <button type="button" className="ticket-secondary-action" disabled={busy} onClick={onRefreshCapabilities}>Atualizar requisitos</button> : null}
-            </div> : null}
+            {notice}
             <fieldset disabled={busy || hasCreationIntent} aria-label="Dados do chamado">
             <label className="ticket-field ticket-field-wide">
               <span>Assunto *</span>
@@ -553,7 +723,7 @@ export default function NewTicketPopover({
               <small>{form.description.length}/5.000</small>
             </label>
 
-            {triageEnabled ? (
+            {mode === "triage" ? (
               <TicketTriageFields
                 value={triageForm}
                 onChange={(next) => { setTriageForm(next); setTriageError(null); setError(null); }}
@@ -638,17 +808,7 @@ export default function NewTicketPopover({
             ) : null}
 
             <label className="ticket-file-picker ticket-field-wide">
-              <input
-                type="file"
-                multiple
-                accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xls,.xlsx,.zip,.docx,.txt"
-                onChange={(event) => {
-                  const nextFiles = Array.from(event.target.files || []);
-                  setFiles(nextFiles);
-                  setUploadStates({});
-                  setError(validateFiles(nextFiles, attachmentLimits));
-                }}
-              />
+              {picker}
               <span aria-hidden="true">⇧</span>
               <strong>Adicionar anexos</strong>
               <small>
@@ -658,40 +818,7 @@ export default function NewTicketPopover({
               </small>
             </label>
 
-            {files.length > 0 ? (
-              <ul className="ticket-upload-queue" aria-label="Arquivos selecionados">
-                {files.map((file) => {
-                  const key = `${file.name}:${file.size}:${file.lastModified}`;
-                  const state = uploadStates[key];
-                  return (
-                    <li key={key}>
-                      <div>
-                        <strong>{file.name}</strong>
-                        <small>{(file.size / 1024 / 1024).toFixed(2)} MB</small>
-                      </div>
-                      <div className="ticket-upload-progress" role="progressbar" aria-label={`Envio de ${file.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={state?.progress || 0}>
-                        <span style={{ width: `${state?.progress || 0}%` }} />
-                      </div>
-                      <small>
-                        {state?.status === "failed"
-                          ? state.error ? normalizeUserError(state.error).message : undefined
-                          : state?.status === "done"
-                            ? "Concluído"
-                            : state?.status === "hashing"
-                              ? "Verificando arquivo..."
-                            : state?.status === "resuming"
-                              ? "Reconectando ao envio..."
-                            : state?.status === "finalizing"
-                              ? "Finalizando anexo..."
-                            : state?.status === "uploading"
-                              ? `${state.progress}%`
-                              : "Na fila"}
-                      </small>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
+            {queue}
 
             <div className="ticket-form-summary ticket-field-wide">
               <span>{files.length} arquivo(s)</span>
@@ -716,7 +843,7 @@ export default function NewTicketPopover({
               <button
                 type="submit"
                 className="ticket-primary-action"
-                disabled={busy || hasCreationIntent && !lifecycleEnabled}
+                disabled={busy || !canSubmit}
               >
                 {phase === "creating"
                   ? "Criando chamado..."

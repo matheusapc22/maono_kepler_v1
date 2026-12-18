@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   executeTicketCreate, executeTicketUpdate, executeTicketTransition,
@@ -41,6 +42,39 @@ const closure = () => ({
 });
 async function openTicket(db) { return transition(db, await create(db), "open"); }
 async function progressTicket(db) { return transition(db, await openTicket(db), "in_progress"); }
+test("NC-01: abertura simples preserva o relato e aguarda a classificação do gestor", async (t) => {
+  const db = await createTicketCommandDb(t);
+  const payload = {
+    intakeFormVersion: 1, subject: "Compartilhar mapa", description: "Consulta da equipe",
+    priority: "normal", category: "map",
+    requestIntake: { demandNature: "question_request", expectedResult: "Ver sem editar", impact: "team" },
+  };
+  const send = (data = payload) => executeTicketCreate(db.env, 1, owner, data, request({ key: "intake-teste-01" }), { intake: true });
+  db.env.MAONO_TICKET_REQUEST_INTAKE_ENABLED = "true";
+  await assert.rejects(send(), { code: "TICKET_INTAKE_UNAVAILABLE" });
+  db.sqlite.exec(readFileSync(new URL("../migrations/0050_ticket_request_intake.sql", import.meta.url), "utf8"));
+  await assert.rejects(send({ ...payload, urgency: "soon" }), { status: 400 });
+  await assert.rejects(send({ ...payload, priority: "high" }), { status: 400 });
+  const created = await send();
+  const { id, requestIntake } = created.ticket;
+  assert.equal(created.ticket.needsTriage, true);
+  assert.equal(created.ticket.urgency, null);
+  assert.equal(requestIntake.expectedResult, "Ver sem editar");
+  assert.throws(() => db.sqlite.prepare("UPDATE organization_tickets SET request_intake_json=NULL WHERE id=?").run(id), /IMMUTABLE/);
+  const closed = await transition(db, created, "closed", { closure: closure() });
+  await assert.rejects(executeTicketReopen(db.env, 1, id, owner, {
+    reason: "Verificar", nextAction: "Reavaliar",
+  }, request({ etag: closed.etag })), { code: "TICKET_TRIAGE_REQUIRED" });
+  const classified = await executeTicketUpdate(db.env, 1, id, peer, {
+    ...payload.requestIntake, urgency: "soon", triageFormVersion: 1, triageAnswers: {},
+  }, request({ method: "PATCH", etag: closed.etag }));
+  assert.equal(classified.ticket.needsTriage, false);
+  assert.deepEqual(classified.ticket.requestIntake, requestIntake);
+  db.env.MAONO_TICKET_REQUEST_INTAKE_ENABLED = "false";
+  assert.deepEqual((await send()).ticket, created.ticket);
+  assert.equal(db.rows("organization_tickets").length, 1);
+});
+
 async function ticketAtStatus(db, status) {
   if (status === "new") return create(db);
   if (status === "open") return openTicket(db);

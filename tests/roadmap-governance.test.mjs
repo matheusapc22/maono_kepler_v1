@@ -97,10 +97,11 @@ function beforeFirstRead(f, prefix, interleave) {
 test('upgrade and canonical bootstrap agree; existing and new organizations start without nominations', () => {
   const migration = readFileSync(new URL('../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
   const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  assert.ok(schema.endsWith(migration));
+  const parts = schema.split(migration);
+  assert.equal(parts.length, 2, 'bootstrap must contain the exact migration 0046 once');
   const d = new DatabaseSync(':memory:');
   try {
-    d.exec(schema.slice(0, -migration.length));
+    d.exec(parts[0]);
     d.exec("INSERT INTO organizations(id,name,slug,dropbox_root_path) VALUES(1,'Antes','antes','/projects/antes')");
     d.exec(migration);
     d.exec("INSERT INTO organizations(id,name,slug,dropbox_root_path,active) VALUES(2,'Depois','depois','/projects/depois',0)");

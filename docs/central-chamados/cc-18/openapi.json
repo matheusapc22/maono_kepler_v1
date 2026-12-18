@@ -1621,7 +1621,7 @@
     },
     "/api/organizations/{id}/tickets": {
       "x-source-file": "functions/api/organizations/[id]/tickets.js",
-      "x-source-sha256": "8a8fd5e8a57727fdd366bfdfbd0cf4620b1d2e96f2c8c6697640a45069a0de53",
+      "x-source-sha256": "84f19599d9494c4ebaa8c42ffa6501ab348dcdefc33a3dc7d37055c4d0c107ac",
       "parameters": [
         {
           "name": "id",
@@ -1643,6 +1643,8 @@
         "x-domain-sources": [
           "functions/_lib/ticket-triage.js",
           "functions/_lib/permissions.js",
+          "functions/_lib/ticket-intake.js",
+          "functions/_lib/request-schema.js",
           "functions/_lib/ticket-commands.js",
           "functions/_lib/organizations.js",
           "functions/_lib/ticket-center.js"
@@ -1681,6 +1683,8 @@
         "x-domain-sources": [
           "functions/_lib/ticket-triage.js",
           "functions/_lib/permissions.js",
+          "functions/_lib/ticket-intake.js",
+          "functions/_lib/request-schema.js",
           "functions/_lib/ticket-commands.js",
           "functions/_lib/organizations.js",
           "functions/_lib/ticket-center.js"
@@ -1742,7 +1746,7 @@
     },
     "/api/organizations/{id}/tickets/{ticketId}": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId].js",
-      "x-source-sha256": "34fc0b6b4ad7d49dbaa180653ebca8aa2a2660f12fe36920cba55d92857adfa0",
+      "x-source-sha256": "3ff171666d813361224d1bca8f8454fe89e4ed85e3e82e42bc820bb8c6c2bf63",
       "parameters": [
         {
           "name": "id",
@@ -1775,6 +1779,7 @@
           "functions/_lib/project-change-request-inbox.js",
           "functions/_lib/ticket-commands.js",
           "functions/_lib/permissions.js",
+          "functions/_lib/request-schema.js",
           "functions/_lib/ticket-access.js",
           "functions/_lib/ticket-conversations.js",
           "functions/_lib/organizations.js",
@@ -1816,6 +1821,7 @@
           "functions/_lib/project-change-request-inbox.js",
           "functions/_lib/ticket-commands.js",
           "functions/_lib/permissions.js",
+          "functions/_lib/request-schema.js",
           "functions/_lib/ticket-access.js",
           "functions/_lib/ticket-conversations.js",
           "functions/_lib/organizations.js",
@@ -5424,6 +5430,84 @@
           }
         }
       }
+    },
+    "/api/organizations/{id}/tickets/intake": {
+      "x-source-file": "functions/api/organizations/[id]/tickets/intake.js",
+      "x-source-sha256": "9779c00263511a10311ceb24b6c15eb26ad33959391c2a54708d96b341071f6b",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "description": "Identificador validado no recurso/contexto; não concede acesso.",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "post__api_organizations_id_tickets_intake",
+        "summary": "POST /api/organizations/{id}/tickets/intake",
+        "tags": [
+          "Chamados"
+        ],
+        "description": "Implementação: functions/api/organizations/[id]/tickets/intake.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "x-domain-sources": [
+          "functions/_lib/organizations.js",
+          "functions/api/organizations/[id]/tickets.js"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chave única para a organização, solicitante e tentativa.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Chamado criado ou recuperado da tentativa original. A propriedade ticket.requestIntake contém o relato original, sua versão e origem, a prioridade e a área.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            },
+            "headers": {
+              "Idempotency-Replayed": {
+                "description": "Indica recuperação de uma tentativa anterior.",
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Erro público conforme HTTP:400 inválido,401 sessão,403/404 autorização/recurso,409 conflito,412 token antigo,413 limite,415 tipo,428 precondição,429 limite de uso,503 readiness/provedor. Nem todos se aplicam a todas as rotas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketIntake"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6094,6 +6178,95 @@
           "datasets"
         ],
         "description": "JSON integral da revisão-base. Descartar o fluxo se a leitura for interrompida ou o tamanho divergir."
+      },
+      "TicketIntake": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Abertura sem triagem. Exige capabilities.requestIntake.canCreate e a versão 1. Uma repetição deve manter a chave e o conteúdo originais.",
+        "required": [
+          "intakeFormVersion",
+          "subject",
+          "description",
+          "category",
+          "priority",
+          "requestIntake"
+        ],
+        "properties": {
+          "intakeFormVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "map",
+              "database",
+              "permission",
+              "export",
+              "support",
+              "other"
+            ]
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ]
+          },
+          "requestIntake": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "demandNature",
+              "impact",
+              "expectedResult"
+            ],
+            "properties": {
+              "demandNature": {
+                "type": "string",
+                "enum": [
+                  "question_request",
+                  "incident",
+                  "defect",
+                  "improvement_change",
+                  "recurring_problem"
+                ]
+              },
+              "impact": {
+                "type": "string",
+                "enum": [
+                  "individual",
+                  "team",
+                  "organization"
+                ]
+              },
+              "expectedResult": {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              "priorityReason": {
+                "type": "string",
+                "maxLength": 1000,
+                "description": "Obrigatória para as prioridades baixa e alta."
+              }
+            }
+          }
+        }
       }
     }
   }

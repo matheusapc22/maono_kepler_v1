@@ -1,5 +1,11 @@
 import { isTicketFlowEnabled, ticketQuerySnapshot, readQueuePolicies } from "./ticket-flow.js";
 import {
+  assertNoTicketIntake,
+  assertTicketIntakeWriteReady,
+  getTicketIntakeCapability,
+  normalizeRequestIntake,
+} from "./ticket-intake.js";
+import {
   assertTicketCommandReady,
   executeTicketCreate,
   executeTicketUpdate,
@@ -314,6 +320,7 @@ function publicPerson(id, name, email) {
 }
 
 export function publicTicket(row, { triageEnabled = false } = {}) {
+  const requestIntake = safeJsonParse(row.request_intake_json);
   return {
     queueEnteredAt: row.queue_entered_at || null,
     id: row.id,
@@ -343,6 +350,7 @@ export function publicTicket(row, { triageEnabled = false } = {}) {
     attachmentsCount: Number(row.attachments_count || 0),
     visibility: row.visibility === "private" ? "private" : "organization",
     labels: publicTicketLabels(row),
+    ...(requestIntake ? { requestIntake } : {}),
     ...(triageEnabled ? publicTicketTriage(row) : {}),
   };
 }
@@ -848,6 +856,7 @@ export async function listTickets(env, organizationId, options, user = null, { c
     }))),
     triageEnabled,
     lifecycleEnabled,
+    capabilities: { requestIntake: await getTicketIntakeCapability(env, organizationId, user, lifecycleEnabled) },
     flowEnabled,
     queuePolicies: flowEnabled ? await readQueuePolicies(env, organizationId) : [],
     attachmentLimits: TICKET_ATTACHMENT_LIMITS,
@@ -989,7 +998,7 @@ export async function getTicketDetails(
   env,
   organizationId,
   ticketId,
-  { canViewInternal = false } = {},
+  { canViewInternal = false, user = null } = {},
 ) {
   const triageEnabled = await getTicketTriageCapability(env);
   const row = await getTicketOrThrow(env, organizationId, ticketId);
@@ -1000,6 +1009,7 @@ export async function getTicketDetails(
     ticket: { ...publicTicket({ ...row, attachments_count: attachments.length }, { triageEnabled }), ...(lifecycle.lifecycleEnabled ? await ticketLifecycleProjection(row) : {}) },
     triageEnabled,
     ...lifecycle,
+    capabilities: { requestIntake: await getTicketIntakeCapability(env, organizationId, user, lifecycle.lifecycleEnabled) },
     attachments,
     events: await listTicketEvents(env, organizationId, ticketId, { canViewInternal }),
     assignees: await listTicketAssignees(env, organizationId),
@@ -1035,6 +1045,7 @@ async function validateAssignee(env, organizationId, assignedTo) {
 }
 
 export function validateTicketCreatePayload(payload = {}) {
+  assertNoTicketIntake(payload);
   const subject = cleanText(payload.subject || payload.title, {
     required: true,
     maxLength: 160,
@@ -1062,7 +1073,16 @@ export function validateTicketCreatePayload(payload = {}) {
   };
 }
 
+export async function validateTicketIntakeCreate(env, payload) {
+  await assertTicketIntakeWriteReady(env);
+  const requestIntake = normalizeRequestIntake(payload, TICKET_PRIORITIES, TICKET_CATEGORIES);
+  const { subject, description, category, priority } = payload;
+  const data = validateTicketCreatePayload({ subject, description, category, priority });
+  return { ...data, requestIntake };
+}
+
 export function validateTicketPatchPayload(payload = {}, { allowTriageOnly = false } = {}) {
+  assertNoTicketIntake(payload);
   const patch = {};
 
   if (payload.subject !== undefined) {

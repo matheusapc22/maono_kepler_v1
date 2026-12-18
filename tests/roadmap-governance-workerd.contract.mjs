@@ -19,9 +19,9 @@ assert.equal(require('miniflare/package.json').version, '5.20260923.0-alpha');
 const { Miniflare, convertV4MiniflareOptions, Log, LogLevel } = require('miniflare');
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const migration = read('migrations/0046_roadmap_governance.sql');
-const bootstrap = read('schema.sql');
-assert.ok(bootstrap.trimEnd().endsWith(migration.trimEnd()), 'bootstrap must contain the exact migration 0046');
-const beforeMigration = bootstrap.slice(0, bootstrap.lastIndexOf(migration.trimEnd()));
+const parts = read('schema.sql').split(migration);
+assert.equal(parts.length, 2, 'bootstrap must contain the exact migration 0046 once');
+const beforeMigration = parts[0];
 
 // Use async HTTP only as transport. SQL, prepared statements, batches, triggers,
 // constraints and metadata execute in env.DB inside workerd, not in this adapter.

@@ -45,6 +45,7 @@ import {
   type Ticket,
   type TicketCommand,
   type TicketAttachmentLimits,
+  type TicketIntakeCapability,
   type TicketDetailResponse,
   type TicketFacets,
   type TicketFilters,
@@ -125,6 +126,7 @@ function TicketsSectionContent({
   const [queuePolicies, setQueuePolicies] = useState<import('./ticket-types').TicketQueuePolicy[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [triageEnabled, setTriageEnabled] = useState(false);
+  const [requestIntake, setRequestIntake] = useState<TicketIntakeCapability>();
   const [lifecycleEnabled, setLifecycleEnabled] = useState(false);
   const [suggestedStatus, setSuggestedStatus] = useState<TicketStatus | null>(null);
   const [filters, setFilters] = useState<TicketFilters>(
@@ -325,6 +327,7 @@ function TicketsSectionContent({
         setFlowEnabled(response.flowEnabled === true);
         setQueuePolicies(response.queuePolicies || []);
         setTriageEnabled(response.triageEnabled === true);
+        setRequestIntake(response.capabilities?.requestIntake);
         setLifecycleEnabled(response.lifecycleEnabled === true);
         setFacets(response.facets);
         setPagination(response.pagination);
@@ -889,10 +892,12 @@ function TicketsSectionContent({
         </div>
       ) : null}
 
-      <NewTicketPopover
+      {canCreate && !queryAccessRevoked && <NewTicketPopover
         key={String(organizationId)}
-        open={newTicketOpen}
+        open={newTicketOpen && hasLoadedQuery}
         organizationId={organizationId}
+        organizationName={organizationName}
+        requestIntake={requestIntake}
         assignees={assignees}
         triageEnabled={triageEnabled}
         lifecycleEnabled={lifecycleEnabled}
@@ -901,7 +906,7 @@ function TicketsSectionContent({
         attachmentLimits={attachmentLimits}
         onClose={closeNewTicket}
         onCreated={handleCreated}
-      />
+      />}
 
       <TicketDetailDrawer
         key={`detail:${organizationId}:${selectedTicketId ?? "closed"}`}

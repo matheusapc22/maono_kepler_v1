@@ -1,5 +1,5 @@
 import type {
-  CreateTicketPayload, Ticket, TicketClosureOutcome, TicketCommand, TicketStatus,
+  TicketCreationPayload, Ticket, TicketClosureOutcome, TicketCommand, TicketStatus,
 } from "./ticket-types";
 
 export const TICKET_COMMAND_LIMITS = { nextAction: 1000, reason: 1000, summary: 2000, evidence: 2000, communication: 2000 } as const;
@@ -39,6 +39,7 @@ export function validateTicketCommandForm(form: TicketCommandForm, ticket: Ticke
       for (const [field, message] of [["summary", "Explique o motivo e o resultado da conclusão."], ["evidence", "Registre a evidência do resultado, inclusive quando não houve execução."], ["communication", "Registre a comunicação ao solicitante."]] as const) { issue = required(field, message); if (issue) return issue; }
       if (hasPendingChange && !form.pendingChangeAcknowledged) return { field: "pendingChangeAcknowledged", message: "Confirme que o trabalho de mudança permanece independente desta conclusão." };
     } else {
+      if (ticket.requestIntake && ticket.needsTriage) return { field: "status", message: "Classifique o chamado antes de iniciar o atendimento." };
       if (!ticket.assignedTo?.id) return { field: "status", message: "Defina e salve um atendente antes de mudar a situação." };
       if ((issue = required("nextAction", "Informe a próxima ação do atendimento."))) return issue;
       if (form.status === "in_review" && (issue = required("evidence", "Registre a evidência do resultado que será verificado."))) return issue;
@@ -46,6 +47,7 @@ export function validateTicketCommandForm(form: TicketCommandForm, ticket: Ticke
     }
   } else if (form.action === "reopen") {
     if (ticket.status !== "closed") return { field: "action", message: "Somente um chamado concluído pode iniciar outro ciclo." };
+    if (ticket.requestIntake && ticket.needsTriage) return { field: "action", message: "Classifique o chamado antes de reabri-lo." };
     if ((issue = required("reason", "Explique por que o mesmo problema exige reabertura."))) return issue;
     if ((issue = required("nextAction", "Informe a próxima ação do novo ciclo."))) return issue;
   } else {
@@ -78,14 +80,15 @@ export function ticketWriteNeedsReview(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return status === 412 || status === 428;
 }
-export type TicketCreationIntent = { key: string; payload: CreateTicketPayload };
-export function ticketCreationIntent(current: TicketCreationIntent | null, payload: CreateTicketPayload, generateKey: () => string): TicketCreationIntent {
+export type TicketCreationIntent = { key: string; payload: TicketCreationPayload };
+export function ticketCreationIntent(current: TicketCreationIntent | null, payload: TicketCreationPayload, generateKey: () => string): TicketCreationIntent {
   // An outstanding intention always wins, even if an input changed after a lost response.
-  return current || { key: generateKey(), payload: JSON.parse(JSON.stringify(payload)) as CreateTicketPayload };
+  return current || { key: generateKey(), payload: JSON.parse(JSON.stringify(payload)) as TicketCreationPayload };
 }
 export function ticketCreationDefinitelyRejected(error: unknown, previouslyUncertain = false): boolean {
   if (previouslyUncertain) return false;
   const status = Number((error as { status?: unknown } | null)?.status);
+  if (status === 503 && (error as { code?: unknown })?.code === "TICKET_INTAKE_UNAVAILABLE") return true;
   // Conflict/in-progress, timeouts, malformed responses and server/network failures remain uncertain.
-  return [400, 401, 403, 404, 413, 422, 428, 429].includes(status);
+  return [400, 401, 403, 404, 405, 413, 422, 428, 429].includes(status);
 }

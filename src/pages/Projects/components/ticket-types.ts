@@ -40,6 +40,20 @@ export type TicketCategory =
   | "support"
   | "other";
 
+export type TicketRequestIntake = Pick<TicketTriagePayload,
+  "demandNature" | "expectedResult" | "impact" | "priorityReason"
+> & {
+  version: 1;
+  source: "requester";
+  priority: TicketPriority;
+  category: TicketCategory;
+};
+
+export type TicketIntakeCapability = {
+  supportedVersions: number[];
+  canCreate: boolean;
+};
+
 export type TicketPerson = {
   id: number | string;
   name?: string | null;
@@ -180,6 +194,7 @@ export type TicketReopenPayload = { reason: string; nextAction: string };
 export type TicketCommand = { kind: "transition"; payload: TicketTransitionPayload } | { kind: "wait"; payload: TicketWaitPayload } | { kind: "reopen"; payload: TicketReopenPayload };
 
 export type Ticket = {
+  requestIntake?: TicketRequestIntake;
   queueEnteredAt?: string | null;
   id: number | string;
   organizationId: number | string;
@@ -250,6 +265,7 @@ export type TicketPagination = {
 export type TicketQueuePolicy = { queue: "in_progress" | "in_review"; wipLimit: number | null; version: number };
 
 export type TicketListResponse = {
+  capabilities?: { requestIntake?: TicketIntakeCapability };
   flowEnabled?: boolean;
   queuePolicies?: TicketQueuePolicy[];
   ok: boolean;
@@ -267,6 +283,7 @@ export type TicketListResponse = {
 };
 
 export type TicketDetailResponse = {
+  capabilities?: { requestIntake?: TicketIntakeCapability };
   hasPendingChange?: boolean;
   closureHistory?: TicketClosure[];
   triageEnabled?: boolean;
@@ -289,6 +306,13 @@ export type CreateTicketPayload = Partial<TicketTriagePayload> & {
   dueAt?: string | null;
   assignedTo?: number | string | null;
 };
+
+export type CreateIntakeTicketPayload = Pick<CreateTicketPayload, "subject" | "description" | "priority" | "category"> & {
+  intakeFormVersion: 1;
+  requestIntake: Omit<TicketRequestIntake, "version" | "source" | "priority" | "category">;
+};
+
+export type TicketCreationPayload = CreateTicketPayload | CreateIntakeTicketPayload;
 
 export type UpdateTicketPayload = Partial<CreateTicketPayload> & {
   status?: TicketStatus;

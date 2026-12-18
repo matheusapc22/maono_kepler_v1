@@ -83,7 +83,7 @@ export async function onRequestGet({ env, request, params }) {
       env, organizationId, ticketId, user, { ticketView: true },
     );
     const detail = await getTicketDetails(env, organizationId, ticketId, {
-      canViewInternal: conversationContext.noteView,
+      canViewInternal: conversationContext.noteView, user,
     });
     const [changeRequest, conversation] = await Promise.all([
       getTicketReviewLink(env, request, organizationId, ticketId),

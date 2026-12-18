@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { INITIAL_INTAKE, buildTicketIntakePayload, validateTicketIntakeForm } from '../src/pages/Projects/components/ticket-intake-form.ts';
 import {
   buildTicketTriagePayload,
   changeTicketDemandNature,
@@ -19,6 +20,20 @@ function complete(nature = 'question_request') {
     triageAnswers: Object.fromEntries(getTicketTriageQuestions(nature).filter((question) => question.required).map((question) => [question.key, 'Contexto necessário para atendimento'])),
   };
 }
+
+test('NC-01: a abertura sugere o tipo sem preencher a urgência ou as respostas do gestor', () => {
+  const draft = { ...INITIAL_INTAKE, subject: 'Mapa', description: 'Sem acesso',
+    demandNature: 'incident', expectedResult: 'Voltar a consultar', impact: 'team' };
+  assert.equal(validateTicketIntakeForm(draft), null);
+  assert.equal(validateTicketIntakeForm({ ...draft, priority: 'low' }).field, 'priorityReason');
+  const { requestIntake } = buildTicketIntakePayload(draft);
+  const form = createTicketTriageForm({ requestIntake, needsTriage: true });
+  assert.equal(form.demandNature, 'incident');
+  assert.equal(form.expectedResult, draft.expectedResult);
+  assert.equal(form.impact, draft.impact);
+  assert.equal(form.urgency, '');
+  assert.deepEqual(form.triageAnswers, {});
+});
 
 test('legado sem classificação não ganha natureza inferida pelo domínio ou texto', () => {
   const form = createTicketTriageForm({ category: 'map', subject: 'Erro no mapa', demandNature: null, needsTriage: true });

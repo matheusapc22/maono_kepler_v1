@@ -6,9 +6,9 @@ import { onRequest as membership } from '../functions/api/admin/users/[id]/organ
 import { runScheduledOrganizationDeletion } from '../workers/organization-deletion.js';
 
 const migration = readFileSync(new URL('../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
-const bootstrap = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-assert.ok(bootstrap.endsWith(migration));
-const schemaSql = bootstrap.slice(0, -migration.length);
+const parts = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8').split(migration);
+assert.equal(parts.length, 2, 'bootstrap must contain the exact migration 0046 once');
+const schemaSql = parts[0];
 const path = '/organizations/1/roadmap-governance';
 
 function beforeRollout(t, hooks = {}) {

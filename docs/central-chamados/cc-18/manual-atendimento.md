@@ -2,6 +2,12 @@
 
 Público: atendentes, responsáveis e coordenadores autorizados. Papel amplo, vínculo a CR e etiqueta comum não concedem leitura de chamado privado. Confirme organização, capacidade efetiva e audiência antes de agir.
 
+## Chamados aguardando triagem
+
+Na fila **Novo**, abra o detalhe e confira **Informações da abertura**. Para gerenciar o chamado, é necessário ter acesso ao registro e as permissões de visualização e gestão. Escolha **Classificar chamado** para revisar os dados sugeridos pelo solicitante, informar a urgência e responder às perguntas do tipo de demanda. Confirme a classificação e defina o atendente, a próxima ação e, se necessário, o prazo.
+
+O relato da abertura continua disponível para consulta. Um chamado simplificado concluído antes da triagem exige classificação antes da reabertura.
+
 ## Triagem e gestão diária
 
 1. Selecione organização, fila e filtros. Confirme quantidade total versus itens carregados; percorra paginação quando necessário. Lista, kanban e calendário devem respeitar o mesmo recorte.

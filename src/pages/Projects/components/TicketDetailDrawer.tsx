@@ -13,7 +13,7 @@ import TicketConversationPanel from "./TicketConversationPanel";
 import TicketErrorNotice from "./TicketErrorNotice";
 import TicketLifecyclePanel from "./TicketLifecyclePanel";
 import { ticketDraftSnapshot, ticketWriteNeedsReview } from "./ticket-command-form";
-import TicketTriageFields, { TicketTriageSummary } from "./TicketTriageFields";
+import TicketTriageFields, { TicketIntakeSummary, TicketTriageSummary } from "./TicketTriageFields";
 import {
   buildTicketTriagePayload,
   createTicketTriageForm,
@@ -326,6 +326,7 @@ export default function TicketDetailDrawer({
               </dl>
             </section>
 
+            <TicketIntakeSummary ticket={ticket} />
             {triageEnabled ? <TicketTriageSummary ticket={ticket} people={detail.assignees} /> : null}
 
             {canManage ? (

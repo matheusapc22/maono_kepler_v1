@@ -1,6 +1,14 @@
 # API interna — CC18 v1.1
 
-Público: integrações internas e engenharia. [openapi.json](openapi.json) usa OpenAPI3.0.3, com51 caminhos e82 operações do produto. Serve como inventário HTTP e contrato dos fluxos críticos; objetos de domínio extensos mantêm schema aberto e apontam `x-domain-sources` para validação normativa. Não é SDK gerado nem promessa de campos arbitrários aceitos. Use UI/cliente do produto para políticas, ACL, CR e instrumentos complexos.
+O [inventário OpenAPI 3.0.3](openapi.json) descreve 52 caminhos e 83 operações. Os campos `x-domain-sources` apontam para a implementação das validações de domínio.
+
+## Abertura simplificada de chamado
+
+Consulte `capabilities.requestIntake` no GET da lista. Use `POST /api/organizations/{id}/tickets/intake` com JSON, `intakeFormVersion: 1` e `Idempotency-Key` quando `supportedVersions` incluir 1 e `canCreate` for verdadeiro. O servidor exige permissão para criar na organização, comandos e triagem disponíveis, migration 0050 e `MAONO_TICKET_REQUEST_INTAKE_ENABLED=true`. O padrão é desligado. A abertura antiga continua disponível separadamente.
+
+O servidor grava o relato imutável em `requestIntake`. A triagem formal usa os campos próprios da versão 1. Para recuperar uma resposta perdida, repita a mesma URL, chave e conteúdo. Uma chamada com conteúdo divergente retorna 409. Uma resposta 405 após resultado incerto exige preservar a tentativa. Nunca redirecione uma tentativa para outra rota.
+
+Para interromper novas aberturas simplificadas, desative a flag e publique novamente. Mantenha a coluna e os leitores. Comandos disponíveis e permissão válida permitem recuperar a criação original mesmo com a flag desligada. Para atualizar somente estas rotas no inventário, execute `node scripts/central-chamados/cc18/generate-openapi.mjs --intake-only`.
 
 Autenticação: sessão `maono_session` gerenciada pela aplicação, no mesmo origin. Nunca colocar cookie, token ou credencial em exemplos, artifacts ou planilhas. Cada operação revalida capacidades, organização/projeto e ACL/audiência; URL, ID ou papel amplo não substituem autorização. Mutação segue a política de Preview e validação de origem do endpoint.
 

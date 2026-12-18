@@ -28,12 +28,13 @@ test('the original historical contract, manifest, and M44 candidates remain byte
   for (const [path, hash] of Object.entries(originalPins)) assert.equal(sha256Text(read(path)), hash, path);
 });
 
-test('the immutable schema snapshot retains its hash and exact prefix before the additive M45 and M46 bootstrap', () => {
+test('the immutable schema snapshot retains its hash and exact prefix before the additive M45, M46 and M50 bootstrap', () => {
   const historical = read(ORGANIZATION_SCHEMA_SNAPSHOT.path), current = read('schema.sql');
   assert.equal(sha256Text(historical), '7016dbc64d6502af557bc9fd5cab9cc2be71770a1d56ff74d5c88219d61026fc');
   assert.equal(current.slice(0, historical.length), historical);
   assert.equal(current.slice(historical.length).trim(), ('-- Operation audit journal (migration 0045).\n' +
-    read('migrations/0045_operation_audit_frames.sql') + '\n\n' + read('migrations/0046_roadmap_governance.sql')).trim());
+    read('migrations/0045_operation_audit_frames.sql') + '\n\n' + read('migrations/0046_roadmap_governance.sql') +
+    '\n\n' + read('migrations/0050_ticket_request_intake.sql')).trim());
   for (const [marker, hash] of [
     ['-- Organization management (migration 0042)', '870ca4640ca9e5d21b9515ddc7a60a67b0e56b178988c0428317f86d56e7841a'],
     ['-- Organization permanent deletion (migration 0044)', '4e7cddb23a4666624120d22dbff0fe81912710b9cc740d6773c490dc49c875c9'],

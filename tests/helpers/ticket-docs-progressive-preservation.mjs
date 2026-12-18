@@ -487,7 +487,27 @@ const initialPresentationChanges = {
     }
   ]
 };
+// Remove only the intake wiring before checking the original loading baselines.
+const intakeWiring = {
+  TicketDetailDrawer: [
+    ['{ TicketIntakeSummary, TicketTriageSummary }', '{ TicketTriageSummary }'],
+    ['            <TicketIntakeSummary ticket={ticket} />\n', ''],
+  ],
+  TicketsSection: [
+    ['  type TicketIntakeCapability,\n', ''],
+    ['  const [requestIntake, setRequestIntake] = useState<TicketIntakeCapability>();\n', ''],
+    ['        setRequestIntake(response.capabilities?.requestIntake);\n', ''],
+    ['{canCreate && !queryAccessRevoked && <NewTicketPopover', '<NewTicketPopover'],
+    ['open={newTicketOpen && hasLoadedQuery}', 'open={newTicketOpen}'],
+    ['        organizationName={organizationName}\n        requestIntake={requestIntake}\n', ''],
+    ['onCreated={handleCreated}\n      />}','onCreated={handleCreated}\n      />'],
+  ],
+};
 export function restoreTicketDocumentInitialPresentation(source, name) {
+  for (const [after, before] of intakeWiring[name] ?? []) {
+    assert.equal(source.split(after).length - 1, 1, `exact ${name} intake wiring`);
+    source = source.replace(after, before);
+  }
   if (name === 'TicketDetailDrawer') source = restoreTicketRefreshFocus(source);
   if (name === 'TicketsSection') source = restoreApprovedNoticeIntegration('src/pages/Projects/components/TicketsSection.tsx',source);
   if (name === "DocumentsSection" && source.includes("DocumentPreviewDialog")) source = restoreDocumentPreview(source);

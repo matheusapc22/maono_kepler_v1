@@ -4,6 +4,7 @@ import {
   isTicketTriageEnabled,
 } from "../../../_lib/ticket-triage.js";
 import { can, requireOrganizationPermission } from "../../../_lib/permissions.js";
+import { assertNoTicketIntake } from "../../../_lib/ticket-intake.js";
 import { withRequestSchema } from "../../../_lib/request-schema.js";
 import {
   assertTicketCommandReady, executeTicketCreate, isTicketCommandsEnabled,
@@ -82,7 +83,12 @@ export async function onRequestGet({ env, request, params }) {
   }
 }
 
-export async function onRequestPost({ env, request, params }) {
+export function onRequestPost(context) {
+  return createTicketResponse(context, { intake: false });
+}
+
+export async function createTicketResponse({ env, request, params }, { intake }) {
+  if (intake) env = withRequestSchema(env);
   try {
     const organizationId = parsePositiveInteger(
       getRouteParam(params, "id"),
@@ -108,10 +114,13 @@ export async function onRequestPost({ env, request, params }) {
 
     await getOrganizationOrThrow(env, organizationId);
     await ensureTicketCenterSchema(env);
+    if (intake && request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return jsonResponse({ ok: false, code: "UNSUPPORTED_MEDIA_TYPE", error: "Envie o formulário em JSON." }, { status: 415 });
+    }
     const payload = await readJsonBody(request);
-    if (isTicketCommandsEnabled(env) || request.headers.has("Idempotency-Key")) {
-      await assertTicketCommandReady(env, organizationId);
-      const result = await executeTicketCreate(env, organizationId, user, payload, request);
+    if (!intake) assertNoTicketIntake(payload);
+    if (intake || isTicketCommandsEnabled(env) || request.headers.has("Idempotency-Key")) {
+      const result = await executeTicketCreate(env, organizationId, user, payload, request, { intake });
       return jsonResponse({ ok: true, ticket: result.ticket }, { status: result.status || 201,
         headers: { "Cache-Control": "private, no-store", "Idempotency-Replayed": String(Boolean(result.replayed)) },
       });

@@ -1,6 +1,6 @@
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { useEffect, useRef, useState } from "react";
-import type { Ticket, TicketDemandNature, TicketPerson } from "./ticket-types";
+import { CATEGORY_LABELS, PRIORITY_LABELS, type Ticket, type TicketDemandNature, type TicketPerson } from "./ticket-types";
 import { formatTicketDateTime, ticketPersonName } from "./ticket-format";
 import {
   changeTicketDemandNature,
@@ -132,6 +132,27 @@ export default function TicketTriageFields({
   );
 }
 
+export function TicketIntakeSummary({ ticket }: { ticket: Ticket }) {
+  const report = ticket.requestIntake;
+  if (!report) return null;
+  return (
+    <section className="ticket-triage-summary" aria-label="Informações da abertura">
+      <h4>Informações da abertura</h4>
+      <p className="ticket-triage-provenance">
+        Relato de {ticketPersonName(ticket.createdBy)} · {formatTicketDateTime(ticket.createdAt)}
+      </p>
+      <dl>
+        <div><dt>Tipo de solicitação</dt><dd>{DEMAND_NATURE_LABELS[report.demandNature]}</dd></div>
+        <div><dt>Área afetada</dt><dd>{CATEGORY_LABELS[report.category]}</dd></div>
+        <div><dt>Quem foi afetado?</dt><dd>{IMPACT_LABELS[report.impact]}</dd></div>
+        <div><dt>Prioridade solicitada</dt><dd>{PRIORITY_LABELS[report.priority]}</dd></div>
+        {report.priorityReason ? <div className="ticket-triage-wide"><dt>Justificativa da prioridade</dt><dd>{report.priorityReason}</dd></div> : null}
+        <div className="ticket-triage-wide"><dt>Resultado esperado</dt><dd>{report.expectedResult}</dd></div>
+      </dl>
+    </section>
+  );
+}
+
 export function TicketTriageSummary({ ticket, people }: { ticket: Ticket; people: TicketPerson[] }) {
   const author = people.find((person) => String(person.id) === String(ticket.triagedBy));
   const nature = ticket.demandNature && DEMAND_NATURE_LABELS[ticket.demandNature];
@@ -139,8 +160,8 @@ export function TicketTriageSummary({ ticket, people }: { ticket: Ticket; people
     <section className="ticket-triage-summary" aria-label="Classificação do chamado">
       <h4>Classificação do chamado</h4>
       <p className="ticket-triage-provenance">
-        {ticket.needsTriage || !nature ? "Classificação pendente" : nature}
-        {ticket.triageSource === "legacy" ? " · chamado anterior à classificação estruturada" : null}
+        {ticket.needsTriage || !nature ? "Aguardando triagem" : nature}
+        {!ticket.requestIntake && ticket.triageSource === "legacy" ? " · chamado anterior à classificação estruturada" : null}
       </p>
       <dl>
         <div><dt>Natureza</dt><dd>{nature || "Ainda não informada"}</dd></div>

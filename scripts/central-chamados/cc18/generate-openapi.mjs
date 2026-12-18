@@ -4,6 +4,19 @@ const routes=await discoverRoutes();
 const str=(max)=>({type:'string',...(max?{maxLength:max}:{})}),obj=properties=>({type:'object',properties,additionalProperties:true});
 const domain=['map','database','permission','export','support','other'],nature=['question_request','incident','defect','improvement_change','recurring_problem'];
 const schemas={
+ TicketIntake:{
+  type:'object',additionalProperties:false,
+  description:'Abertura sem triagem. Exige capabilities.requestIntake.canCreate e a versão 1. Uma repetição deve manter a chave e o conteúdo originais.',
+  required:['intakeFormVersion','subject','description','category','priority','requestIntake'],
+  properties:{
+   intakeFormVersion:{type:'integer',enum:[1]},subject:{...str(160),minLength:1},description:{...str(5000),minLength:1},
+   category:{type:'string',enum:domain},priority:{type:'string',enum:['low','normal','high']},
+   requestIntake:{type:'object',additionalProperties:false,required:['demandNature','impact','expectedResult'],properties:{
+    demandNature:{type:'string',enum:nature},impact:{type:'string',enum:['individual','team','organization']},
+    expectedResult:{...str(2000),minLength:1},priorityReason:{...str(1000),description:'Obrigatória para as prioridades baixa e alta.'}
+   }}
+  }
+ },
  Envelope:{type:'object',description:'Envelope aditivo; dados variam por operação. A resposta pode conter ticket, state, messages, drafts, sessions, rows ou manifesto. Não inferir propriedades ausentes.',properties:{ok:{type:'boolean'}},additionalProperties:true},
  Error:{type:'object',description:'Erro público sanitizado. Interpretar HTTP e código recebido; nunca exibir detalhes internos do provedor.',additionalProperties:true},
  DomainCommand:{type:'object',description:'Objeto específico do serviço apontado em x-domain-sources. O servidor valida campos/ações e rejeita combinações inválidas; este schema aberto não concede autorização nem permite SQL/shell.',additionalProperties:true},
@@ -113,6 +126,13 @@ for(const r of routes){
   }
   if(r.path.endsWith('/tickets/metrics')&&method==='GET')op.parameters.push(...['from','to','asOf'].map(n=>parameter(n,'query','Instante ISO; from<to<=asOf, máximo366 dias.',true,{type:'string',format:'date-time'})));
   if(r.handler){const shared=await fs.readFile(ROOT+'/'+r.handler,'utf8');if(method==='GET')for(const [,q]of shared.matchAll(/q\.get\(["']([^"']+)["']\)/g))if(!op.parameters.some(x=>x.name===q))op.parameters.push(parameter(q,'query','Parâmetro do domínio; aplicabilidade depende do recurso.'));}
+  if(r.path.endsWith('/tickets/intake') && method==='POST'){
+   op.parameters.push(hdr('Idempotency-Key','Chave única para a organização, solicitante e tentativa.',true));
+   op.requestBody.content['application/json'].schema=ref('TicketIntake');
+   op.responses['201']={...op.responses['200'],description:'Chamado criado ou recuperado da tentativa original. A propriedade ticket.requestIntake contém o relato original, sua versão e origem, a prioridade e a área.',
+    headers:{'Idempotency-Replayed':{description:'Indica recuperação de uma tentativa anterior.',schema:{type:'boolean'}}}};
+   delete op.responses['200'];
+  }
   if(r.path===reviewPath)documentReview(op,method);
   item[key]=op;
  }
@@ -122,6 +142,12 @@ const target=ROOT+'/docs/central-chamados/cc-18/openapi.json';
 // Other domains include manually reviewed schemas outside this generator.
 // Restrict this update to the review contract and its source fingerprint.
 let output=spec;
+if(process.argv.includes('--intake-only')){
+ output=JSON.parse(await fs.readFile(target,'utf8'));
+ const base='/api/organizations/{id}/tickets';
+ for(const path of [base,base+'/{ticketId}',base+'/intake'])output.paths[path]=spec.paths[path];
+ output.components.schemas.TicketIntake=schemas.TicketIntake;
+}
 if(process.argv.includes('--review-only')){
  output=JSON.parse(await fs.readFile(target,'utf8'));
  output.info=spec.info;

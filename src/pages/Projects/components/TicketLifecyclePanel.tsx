@@ -107,7 +107,9 @@ export default function TicketLifecyclePanel({ detail, canManage, saving, refres
       <p>Próxima ação: {ticket.wait.nextAction}</p><small>Desde {formatTicketDateTime(ticket.wait.startedAt)}{ticket.wait.expectedAt ? ` · Verificação prevista: ${formatTicketDateTime(ticket.wait.expectedAt)}` : ""}. A espera não cria outro estado nem pausa um SLA automaticamente.</small></div> : null}
     {ticket.closure ? <div className="ticket-lifecycle-closure"><strong>{TICKET_CLOSURE_LABELS[ticket.closure.outcomeCode]}</strong><p>{ticket.closure.summary}</p><dl><dt>Evidência / resultado</dt><dd>{ticket.closure.evidence}</dd><dt>Comunicação registrada</dt><dd>{ticket.closure.communication}</dd></dl><small>{formatTicketDateTime(ticket.closure.closedAt)} · Este registro não comprova envio de e-mail.</small></div> : null}
     {(detail.closureHistory?.length || 0) > 0 ? <details><summary>Conclusões dos ciclos anteriores</summary>{detail.closureHistory!.map((closure, index) => <div className="ticket-lifecycle-closure" key={`${closure.cycleNumber}:${closure.closedAt}:${index}`}><strong>Ciclo {closure.cycleNumber ?? index + 1} · {TICKET_CLOSURE_LABELS[closure.outcomeCode]}</strong><p>{closure.summary}</p><p>Evidência: {closure.evidence}</p><p>Comunicação registrada: {closure.communication}</p><small>{formatTicketDateTime(closure.closedAt)}</small></div>)}</details> : null}
-    {canManage ? <div className="ticket-command-form">
+    {canManage && ticket.status === "closed" && ticket.requestIntake && ticket.needsTriage ? (
+      <p className="ticket-lifecycle-help">Classifique o chamado antes de reabri-lo.</p>
+    ) : canManage ? <div className="ticket-command-form">
       {attributeDraftDirty ? <p className="ticket-lifecycle-help" role="status">Salve ou descarte as alterações de classificação, responsável e prazo antes de executar uma ação de atendimento.</p> : null}
       <label className="ticket-command-field" htmlFor="ticket-command-action"><span>Ação de atendimento</span><MaonoSelect id="ticket-command-action" value={form.action} disabled={disabled}
         onChange={(event) => edit("action", event.target.value as TicketCommandForm["action"])}>

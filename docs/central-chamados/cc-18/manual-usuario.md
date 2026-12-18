@@ -2,7 +2,15 @@
 
 Público: pessoa solicitante. Consulte a organização selecionada antes de abrir ou compartilhar um chamado. A disponibilidade de ações depende de sua capacidade e da configuração aprovada do ambiente.
 
-## Abrir e acompanhar
+## Novo chamado
+
+Confira a organização, informe o assunto, descreva o pedido e explique o resultado esperado. Escolha o tipo de solicitação, confira a área e indique quem foi afetado. A prioridade inicial é Normal. Se escolher Baixa ou Alta, explique o motivo logo abaixo.
+
+Use **Adicionar anexos** se precisar enviar arquivos. Consulte os limites no ícone de informações. Selecione **Criar chamado**. O formulário preserva o rascunho enquanto a Central permanecer aberta na mesma sessão e organização. Recarregar a página pode apagar o rascunho.
+
+Se a resposta se perder, use **Verificar criação** para retomar a tentativa. Se o chamado já foi criado e algum anexo falhou, tente enviar apenas os arquivos pendentes. O atendimento completa a triagem depois de receber o relato.
+
+## Abrir e acompanhar no formulário anterior
 
 1. Entre na Central de Chamados da organização correta e escolha criar chamado.
 2. Informe assunto objetivo, descrição e resultado esperado. Escolha separadamente o domínio (mapa, banco, permissão, exportação, suporte ou outro) e a natureza do trabalho.

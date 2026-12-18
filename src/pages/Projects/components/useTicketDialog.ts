@@ -16,6 +16,7 @@ export function useTicketDialog(
     const panel = ref.current;
     if (!open || !panel) return;
     const previous = document.activeElement as HTMLElement | null;
+    if (panel instanceof HTMLDialogElement) panel.showModal();
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialogs.push(panel);
@@ -33,7 +34,10 @@ export function useTicketDialog(
           getComputedStyle(el).visibility !== "hidden",
       );
     }
-    const timer = window.setTimeout(() => (targets()[0] || panel).focus(), 0);
+    const timer = window.setTimeout(() => {
+      const elements = targets();
+      (elements.find(el => el.hasAttribute("data-initial-focus")) || elements[0] || panel).focus();
+    }, 0);
     function keydown(event: KeyboardEvent) {
       if (dialogs.at(-1) !== panel || event.defaultPrevented) return;
       if (event.key === "Escape") {
@@ -65,6 +69,7 @@ export function useTicketDialog(
       clearTimeout(timer);
       document.removeEventListener("keydown", keydown);
       dialogs.splice(dialogs.indexOf(panel), 1);
+      if (panel instanceof HTMLDialogElement) panel.close();
       document.body.style.overflow = overflow;
       if (previous?.isConnected) previous.focus();
     };
