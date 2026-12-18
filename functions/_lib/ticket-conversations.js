@@ -178,7 +178,7 @@ export async function assertTicketConversationReady(env, organizationId) {
 
 async function ticketRow(env, organizationId, ticketId) {
   const row = await getDb(env)
-    .prepare(`SELECT id, organization_id, status, version, active
+    .prepare(`SELECT id, organization_id, status, active
       FROM organization_tickets
       WHERE organization_id = ? AND id = ? AND active = 1 LIMIT 1`)
     .bind(organizationId, ticketId)
@@ -242,7 +242,7 @@ function publicAuthor(row, prefix = "author") {
   };
 }
 
-function publicMessage(row, attachments = [], knowledge = null) {
+export function publicMessage(row, attachments = [], knowledge = null) {
   return {
     id: row.id,
     organizationId: row.organization_id,
@@ -300,12 +300,14 @@ function decodeCursor(value) {
   }
 }
 
-async function attachmentsForMessages(env, organizationId, ticketId, messageIds) {
+export async function attachmentsForMessages(env, organizationId, ticketId, messageIds) {
   if (!messageIds.length) return new Map();
   const placeholders = messageIds.map(() => "?").join(",");
   const result = await getDb(env)
     .prepare(`SELECT a.*, uploader.id AS uploader_id, uploader.name AS uploader_name, uploader.email AS uploader_email
       FROM ticket_attachments a
+      INNER JOIN ticket_messages m ON m.id = a.message_id AND m.organization_id = a.organization_id
+        AND m.ticket_id = a.ticket_id AND m.audience = a.audience AND a.draft_id IS NULL
       LEFT JOIN users uploader ON uploader.id = a.uploaded_by
       WHERE a.organization_id = ? AND a.ticket_id = ? AND a.status = 'ACTIVE' AND a.deleted_at IS NULL
         AND a.message_id IN (${placeholders})

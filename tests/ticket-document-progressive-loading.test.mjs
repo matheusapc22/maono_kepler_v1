@@ -188,11 +188,20 @@ test('staging identities are query/access only and first-queue failure cancels u
 });
 
 
-test('detail dialog retains an accessible loading name while its volatile title is masked',()=>{
- const html=runtime.renderDrawer({open:true,organizationId:1,detail:null,loading:true,error:null,saving:false,canManage:false,canUpload:false,attachmentLimits:{},onClose:noop,onRetry:noop,onReload:noop,onUpdate:noop,onCommand:noop});
- assert.match(html,/role="dialog"[^>]*aria-labelledby="ticket-detail-title"/);
- assert.match(html,/<h3 id="ticket-detail-title"><span class="mm-sr-only">Carregando chamado\.\.\.<\/span><span class="mm-skeleton"/);
- assert.match(html,/aria-label="Fechar detalhes"/);
+test('detail workspace announces loading once and keeps a way back on failure',()=>{
+ const props={open:true,organizationId:1,detail:null,loading:true,error:null,saving:false,canManage:false,canUpload:false,attachmentLimits:{},onClose:noop,onRetry:noop,onReload:noop,onUpdate:noop,onCommand:noop};
+ const html=runtime.renderDrawer(props);
+ assert.match(html,/<main\b[^>]*aria-label="Detalhes do chamado"/);
+ assert.match(html,/aria-label="Voltar à Central de Chamados"/);
+ assert.match(html,/role="status"[^>]*>Carregando detalhes do chamado\.<\/span>/);
+ assert.equal((html.match(/Carregando detalhes do chamado\./g)||[]).length,1);
+ assert.match(html,/mm-loading-ticket-detail/);
+ assert.doesNotMatch(html,/role="dialog"|ticket-detail-title|ticket-detail-management/);
+ const failed=runtime.renderDrawer({...props,loading:false,error:'Falha no carregamento'});
+ assert.match(failed,/role="alert"/);
+ assert.match(failed,/Tentar novamente/);
+ assert.match(failed,/aria-label="Voltar à Central de Chamados"/);
+ assert.doesNotMatch(failed,/mm-loading-ticket-detail|ticket-detail-management/);
 });
 
 

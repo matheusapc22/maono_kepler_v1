@@ -99,7 +99,12 @@ const consumers = {
     "controls": 3
   },
   "src/pages/Projects/components/TicketSlaPanel.tsx": {
-    "sha256": "603ce8e7834aa23ee5cd318cf1a397312e6ffe4678d97ac6b61db7365daadd0f",
+    "selectorsSha256": "db0c7b99cbe1ff24e6a4ddc9df5feec97fc2682df12264b18a2bec655249477d",
+    preserve(source) {
+      assert.match(source, /canManage && !uncertain && !unknown && <details/);
+      assert.match(source, /if \(writing\.current \|\| !canManage\) return;/);
+      assert.match(source, /command\(url, \{ expectedVersion: data\.assignmentVersion, cycle: data\.currentCycle, policyVersion: Number\(selected\), reason \}\)/);
+    },
     "controls": 1
   },
   "src/pages/Projects/components/TicketTriageFields.tsx": {
@@ -119,7 +124,12 @@ const consumers = {
     "controls": 5
   },
   "src/pages/Projects/components/TicketDetailDrawer.tsx": {
-    "sha256": "a0c19fa754c8891256c7e1d6cd39260636949016211ac79bc799c66f0a3c4778",
+    // All four selectors are unchanged from 79a3869. The save contract is in ticket-document-progressive-preservation.
+    "selectorsSha256": "5c7075bb773314d7afa8104ff65c315ff674546004d746a002b796a16e3c0127",
+    preserve(source) {
+      assert.match(source, /canManage && editor &&/);
+      assert.match(source, /!lifecycleEnabled \? <label>\s*<span>Situação<\/span>\s*<MaonoSelect/);
+    },
     "controls": 4
   },
   "src/pages/Projects/components/NewTicketPopover.tsx": {
@@ -133,7 +143,12 @@ const consumers = {
     "controls": 3
   },
   "src/pages/Projects/components/TicketChanges.tsx": {
-    "sha256": "1b3deab817d8f389279a3a1ca59d939a768745990fbe04b2a4109c61637c3b5d",
+    "selectorsSha256": "69dc049b8431f4443daf2b74b3c6eec0f0501385fd1c904ace4b0aeef16f0981",
+    preserve(source) {
+      assert.match(source, /const locked = busy \|\| uncertain \|\| loading;/);
+      assert.match(source, /canManage && enabled && <details[\s\S]*?isSuperAdmin \? <fieldset disabled=\{locked\}>[\s\S]*?<MaonoSelect value=\{domain\}/);
+      assert.match(source, /command\(\{ action: "create", domain, title, proposal \}\)/);
+    },
     "controls": 1
   },
   "src/pages/Projects/components/ProjectPagesUi.tsx": {

@@ -60,6 +60,7 @@ export function Fixture() {
           assignees: [],
           attachmentLimits: limits,
           conversation: bundle,
+          capabilities: { canManage: true, canUpload: true },
         }}
         loading={false}
         error={null}

@@ -3,6 +3,10 @@ import { requestJson } from "../../../lib/api-transport";
 import TicketErrorNotice from "./TicketErrorNotice";
 import { toTicketApiError } from "./tickets-api";
 import { useEffect, useState, useCallback, useRef } from "react";
+import { TicketWorkspaceIcon as Icon } from "./TicketWorkspaceIcon";
+import { formatTicketDateTime } from "./ticket-format";
+import "./ticket-detail-modules.css";
+
 type Item = {
   informationRequested?: { feedback: string } | null;
   resubmit?: { slug: string; id: string } | null;
@@ -30,349 +34,271 @@ type Item = {
   }[];
   crHistory: { version: number; to_status: string; created_at: string }[];
 };
-export function TicketChanges({
-  organizationId,
-  ticketId,
-  canManage,
-}: {
+
+type Attempt = { target: string; body: string; key: string; recordId?: string };
+type ReviewDraft = { feedback: string; evidence: string; proposal: string; version: number };
+type ChangeProps = {
   organizationId: number | string;
   ticketId: number | string;
   canManage: boolean;
-}) {
-  const [items, setItems] = useState<Item[]>([]),
-    [enabled, setEnabled] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState<unknown>(null);
-  const [recordId, setRecordId] = useState(""),
-    [domain, setDomain] = useState("platform"),
-    [title, setTitle] = useState(""),
-    [proposal, setProposal] = useState(""),
-    [feedback, setFeedback] = useState(""),
-    [evidence, setEvidence] = useState(""),
-    [cursor, setCursor] = useState<string | null>(null);
-  const pending = useRef<{ body: string; key: string } | null>(null);
-  const generation = useRef(0),
-    base = `/api/organizations/${organizationId}/tickets/${ticketId}/changes`;
-  const load = useCallback(
-    async (after = "") => {
-      const own = ++generation.current;
-      try {
-        const data = await requestJson<{
-          enabled: boolean;
-          items: Item[];
-          nextCursor: string | null;
-        }>(base + (after ? `?after=${encodeURIComponent(after)}` : ""));
-        if (own !== generation.current) return;
-        setEnabled(data.enabled);
-        setItems(data.items);
-        setCursor(data.nextCursor || null);
-        setError(null);
-      } catch (e) {
-        if (own === generation.current) {
-          setItems([]);
-          setError(e);
-        }
+  isSuperAdmin?: boolean;
+  onPendingChange?: (state: { dirty: boolean; busy: boolean; uncertain: boolean }) => void;
+  onAvailabilityChange?: (available: boolean) => void;
+};
+
+const actions = [
+  ["request_information", "Pedir informações", ["submitted", "planned"]],
+  ["resubmit", "Reenviar proposta", ["information_requested"]],
+  ["plan", "Planejar", ["submitted"]],
+  ["approve", "Aprovar", ["submitted", "planned"]],
+  ["reject", "Rejeitar", ["submitted", "planned"]],
+  ["deliver", "Registrar entrega", ["approved"]],
+] as const;
+
+function reviewLink(item: Item) {
+  if (!item.canReview || !item.reviewUrl || item.domain !== "map_project") return null;
+  try {
+    const url = new URL(item.reviewUrl, location.origin);
+    if (url.origin !== location.origin || url.username || url.password || url.search || url.hash ||
+        !/^\/projects\/[^/]+\/review\/[^/]+$/.test(decodeURIComponent(url.pathname))) return null;
+    return url.pathname;
+  } catch {
+    return null;
+  }
+}
+
+export function TicketChanges({
+  organizationId, ticketId, canManage, isSuperAdmin = false, onPendingChange, onAvailabilityChange,
+}: ChangeProps) {
+  const [items, setItems] = useState<Item[]>([]);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [recordId, setRecordId] = useState("");
+  const [domain, setDomain] = useState("platform");
+  const [title, setTitle] = useState("");
+  const [proposal, setProposal] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [pending, setPending] = useState<Attempt | null>(null);
+  const reading = useRef<AbortController | null>(null);
+  const writing = useRef<AbortController | null>(null);
+  const base = `/api/organizations/${organizationId}/tickets/${ticketId}/changes`;
+  const dirty = Boolean(recordId || title || proposal || domain !== "platform" || Object.keys(drafts).length);
+  const callbacks = useRef({ onPendingChange, onAvailabilityChange });
+  const uncertain = Boolean(pending);
+  useEffect(() => { callbacks.current = { onPendingChange, onAvailabilityChange }; });
+  useEffect(() => { callbacks.current.onPendingChange?.({ dirty, busy, uncertain }); }, [dirty, busy, uncertain]);
+  useEffect(() => { callbacks.current.onAvailabilityChange?.(enabled !== false || uncertain); }, [enabled, uncertain]);
+
+  const load = useCallback(async (after = "") => {
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    setLoading(true);
+    try {
+      const data = await requestJson<{ enabled: boolean; items: Item[]; nextCursor: string | null }>(
+        base + (after ? `?after=${encodeURIComponent(after)}` : ""), { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (typeof data.enabled !== "boolean" || (data.enabled && !Array.isArray(data.items))) {
+        throw new Error("Resposta de mudanças incompleta.");
       }
-    },
-    [base],
-  );
-  const invalidate = useCallback(() => {
-    generation.current++;
-  }, []);
+      setEnabled(data.enabled);
+      setItems(previous => !data.enabled ? [] : after ? previous.concat(data.items) : data.items);
+      setCursor(data.enabled && data.nextCursor ? data.nextCursor : null);
+      setError(null);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      const denied = [401, 403, 404].includes(toTicketApiError(e).status);
+      setItems([]); setCursor(null);
+      setEnabled(denied ? false : null);
+      if (denied) {
+        setDrafts({}); setRecordId(""); setTitle(""); setProposal(""); setDomain("platform");
+        setPending(null); writing.current?.abort(); writing.current = null; setBusy(false);
+      }
+      setError(e);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [base]);
+
   useEffect(() => {
-    setItems([]);
-    setEnabled(false);
     void load();
-    const focus = () => {
-      void load();
-    };
+    const focus = () => { if (!writing.current) void load(); };
     window.addEventListener("focus", focus);
     return () => {
-      invalidate();
+      reading.current?.abort(); writing.current?.abort();
       window.removeEventListener("focus", focus);
     };
-  }, [load, invalidate]);
-  async function command(input: Record<string, unknown>) {
-    setBusy(true);
-    setError(null);
+  }, [load]);
+
+  function clearReview(id: string) {
+    setDrafts(previous => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }
+
+  async function submit(attempt: Attempt) {
+    if (writing.current) return;
+    const controller = new AbortController();
+    writing.current = controller;
+    setBusy(true); setError(null);
+    try {
+      const result = await requestJson<{ ok: boolean }>(attempt.target, {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key },
+        body: attempt.body,
+      });
+      if (controller.signal.aborted) return;
+      if (!result?.ok) throw new Error("Mudança sem confirmação.");
+      setPending(null);
+      const action = JSON.parse(attempt.body).action;
+      if (action === "create") { setDomain("platform"); setTitle(""); setProposal(""); }
+      if (action === "link" && !attempt.recordId) setRecordId("");
+      if (attempt.recordId && (!action || actions.some(([key]) => key === action))) clearReview(attempt.recordId);
+      await load();
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setError(e);
+      const status = toTicketApiError(e).status;
+      setPending(!status || status >= 500 || status === 408 ? attempt : null);
+    } finally {
+      if (!controller.signal.aborted) { writing.current = null; setBusy(false); }
+    }
+  }
+
+  function command(input: Record<string, unknown>, id?: string) {
     const body = JSON.stringify(input);
-    if (pending.current?.body !== body)
-      pending.current = { body, key: crypto.randomUUID() };
-    try {
-      await requestJson(base, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": pending.current.key,
-        },
-        body,
-      });
-      pending.current = null;
-      await load();
-    } catch (e) {
-      setItems([]);
-      setError(e);
-    } finally {
-      setBusy(false);
-    }
+    if (pending && (pending.target !== base || pending.body !== body)) return;
+    void submit(pending || { target: base, body, key: crypto.randomUUID(), recordId: id });
   }
-  async function resubmit(item: Item) {
-    if (!item.resubmit) return;
-    setBusy(true);
-    setError(null);
+
+  async function resubmit(item: Item, feedback: string) {
+    if (!item.resubmit || writing.current || pending) return;
+    const controller = new AbortController();
+    writing.current = controller;
+    setBusy(true); setError(null);
     try {
-      const url = `/api/projects/${encodeURIComponent(item.resubmit.slug)}/change-requests`;
-      const data = await requestJson<{
+      const target = `/api/projects/${encodeURIComponent(item.resubmit.slug)}/change-requests`;
+      const { changeRequest } = await requestJson<{
         changeRequest: { baseRevision: number; operations: unknown[] };
-      }>(`${url}/${encodeURIComponent(item.resubmit.id)}`);
+      }>(`${target}/${encodeURIComponent(item.resubmit.id)}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       const body = JSON.stringify({
-        baseRevision: data.changeRequest.baseRevision,
-        operations: data.changeRequest.operations,
-        reason: feedback,
-        supersedes: item.resubmit.id,
+        baseRevision: changeRequest.baseRevision, operations: changeRequest.operations,
+        reason: feedback, supersedes: item.resubmit.id,
       });
-      if (pending.current?.body !== body)
-        pending.current = { body, key: crypto.randomUUID() };
-      await requestJson(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": pending.current.key,
-        },
-        body,
-      });
-      pending.current = null;
-      await load();
+      writing.current = null;
+      await submit({ target, body, key: crypto.randomUUID(), recordId: item.id });
     } catch (e) {
-      setError(e);
-    } finally {
-      setBusy(false);
+      if (controller.signal.aborted) return;
+      setError(e); setBusy(false); writing.current = null;
     }
   }
-  if (!enabled)
-    return error ? <TicketErrorNotice error={toTicketApiError(error)} /> : null;
+
+  if (enabled === false && !uncertain) return null;
+  const locked = busy || uncertain || loading;
   return (
-    <section className="ticket-history" aria-label="Mudanças vinculadas">
-      <h4>Mudanças vinculadas</h4>
-      <p>
-        A conclusão técnica não encerra o atendimento. Revisão e aplicação
-        exigem permissões próprias.
-      </p>
-      {error ? <TicketErrorNotice error={toTicketApiError(error)} /> : null}
-      <button type="button" disabled={busy} onClick={() => void load()}>
-        Atualizar mudanças
-      </button>
-      {items.map((item) => (
-        <article key={item.id}>
-          <h5>
-            {item.title} · {item.status}
-            {!item.active ? " · desvinculada" : ""}
-          </h5>
+    <section className="ticket-detail-module tdm-changes" aria-label="Mudanças vinculadas">
+      <p className="tdm-subtitle">Propostas relacionadas ao chamado</p>
+      {loading && <p role="status">Consultando mudanças…</p>}
+      {error ? <TicketErrorNotice error={toTicketApiError(error)} compact /> : null}
+      {pending && <div role="status" className="tdm-warning">
+        <p>A última alteração ainda não foi confirmada.</p>
+        <button type="button" disabled={busy} onClick={() => void submit(pending)}>Verificar tentativa anterior</button>
+      </div>}
+      {enabled && !loading && !error && !cursor && !items.length && (
+        <div className="tdm-change-empty">
+          <Icon name="changes" size={68} />
+          <strong>Nenhuma mudança vinculada</strong>
+          {canManage && <p>{isSuperAdmin ? "Vincule uma mudança existente ou registre uma proposta para acompanhar sua evolução." : "Vincule uma mudança existente para acompanhar sua evolução."}</p>}
+        </div>
+      )}
+      {items.map(item => {
+        const link = reviewLink(item);
+        const draft = drafts[item.id] || { feedback: "", evidence: "", proposal: item.proposal, version: item.version };
+        const change = (value: Partial<ReviewDraft>) => {
+          const next = { ...draft, ...value };
+          if (!next.feedback && !next.evidence && next.proposal === item.proposal) clearReview(item.id);
+          else setDrafts(previous => ({ ...previous, [item.id]: next }));
+        };
+        const linkInput = { action: item.active ? "unlink" : "link", recordId: item.id, linkVersion: item.linkVersion };
+        const canRetryLink = pending?.body === JSON.stringify(linkInput) && pending.target === base;
+        const available = actions.filter(([, , states]) => states.some(state => state === item.status));
+        return <article key={item.id} className="tdm-record">
+          <h4>{item.title} · {item.status}{!item.active ? " · desvinculada" : ""}</h4>
           <p>{item.proposal}</p>
-          {item.appliedRevision !== null ? (
-            <p>Revisão aplicada: {item.appliedRevision}</p>
-          ) : null}
-          {item.feedback ? <p>{item.feedback}</p> : null}
-          {item.divergence ? (
-            <p role="alert">Divergência: {item.divergence}</p>
-          ) : null}
-          {item.reconcileError ? (
-            <div role="status">
-              <p>Reconciliação pendente após {item.reconcileAttempts || 0} tentativa(s).</p>
-              {canManage && item.canRetryReconcile && item.active ? (
-                <button type="button" disabled={busy} onClick={() => void command({ action: "retry_reconcile", recordId: item.id })}>
-                  Reagendar reconciliação
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {item.informationRequested ? (
-            <p>Informações solicitadas: {item.informationRequested.feedback}</p>
-          ) : null}
-          {item.resubmit ? (
-            <div>
-              <label>
-                Justificativa complementada
-                <textarea
-                  value={feedback}
-                  onChange={(e) => setFeedback(e.target.value)}
-                  maxLength={2000}
-                />
-              </label>
-              <p>
-                Reenvia as operações originais. Para alterar as operações,
-                prepare uma nova proposta no mapa.
-              </p>
-              <button
-                type="button"
-                disabled={busy || !feedback.trim()}
-                onClick={() => void resubmit(item)}
-              >
-                Reenviar proposta
-              </button>
-            </div>
-          ) : null}
-          {item.reviewUrl ? <a href={item.reviewUrl}>Abrir revisão</a> : null}
+          {item.appliedRevision != null && <p>Revisão aplicada · {item.appliedRevision}</p>}
+          {item.feedback && <p>{item.feedback}</p>}
+          {item.divergence && <p role="alert">Divergência · {item.divergence}</p>}
+          {item.reconcileError && <div role="status">
+            <p>Reconciliação pendente após {item.reconcileAttempts || 0} tentativa(s).</p>
+            {canManage && item.canRetryReconcile && item.active && <button type="button" disabled={locked}
+              onClick={() => command({ action: "retry_reconcile", recordId: item.id }, item.id)}>Reagendar reconciliação</button>}
+          </div>}
+          {item.informationRequested && <p>Informações solicitadas · {item.informationRequested.feedback}</p>}
+          {item.resubmit && <div>
+            <label>Justificativa complementada<textarea value={draft.feedback} disabled={locked} maxLength={2000}
+              onChange={e => change({ feedback: e.target.value })} /></label>
+            <p>O reenvio mantém as operações originais. Para alterá-las, prepare uma proposta no mapa.</p>
+            <button type="button" disabled={locked || !draft.feedback.trim()}
+              onClick={() => void resubmit(item, draft.feedback)}>Reenviar proposta</button>
+          </div>}
+          {link && <a href={link} target="_blank" rel="noopener noreferrer">Abrir revisão</a>}
           <details>
             <summary>Histórico</summary>
-            {item.crHistory?.map((h) => (
-              <p key={`cr${h.version}`}>
-                CR v{h.version} · {h.to_status} · {h.created_at}
-              </p>
-            ))}
-            {item.history.map((h) => (
-              <p key={h.version}>
-                Proposta v{h.version} · {h.status} · {h.feedback}
-              </p>
-            ))}
+            {item.crHistory?.map(h => <p key={h.version}>CR v{h.version} · {h.to_status} · {formatTicketDateTime(h.created_at)}</p>)}
+            {item.history?.map(h => <p key={h.version}>Proposta v{h.version} · {h.status} · {formatTicketDateTime(h.created_at)}<br />{h.feedback}</p>)}
           </details>
-          {canManage ? (
-            <div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void command({
-                    action: item.active ? "unlink" : "link",
-                    recordId: item.id,
-                    linkVersion: item.linkVersion,
-                  })
-                }
-              >
-                {item.active ? "Desvincular" : "Restaurar vínculo"}
-              </button>
-              {item.active ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void command({ action: "reconcile", recordId: item.id })
-                  }
-                >
-                  Reconciliar progresso
-                </button>
-              ) : null}
-              {item.domain !== "map_project" && item.canReview ? (
-                <div>
-                  <label>
-                    Justificativa / feedback
-                    <input
-                      value={feedback}
-                      onChange={(e) => setFeedback(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Evidência de execução (HTTPS)
-                    <input
-                      value={evidence}
-                      onChange={(e) => setEvidence(e.target.value)}
-                    />
-                  </label>
-                  {(
-                    [
-                      "request_information",
-                      "resubmit",
-                      "plan",
-                      "approve",
-                      "reject",
-                      "deliver",
-                    ] as const
-                  ).map((action, i) => (
-                    <button
-                      type="button"
-                      key={action}
-                      disabled={busy || !feedback.trim()}
-                      onClick={() =>
-                        void command({
-                          action,
-                          recordId: item.id,
-                          version: item.version,
-                          feedback,
-                          proposal,
-                          evidenceUrl: evidence,
-                        })
-                      }
-                    >
-                      {
-                        [
-                          "Pedir informações",
-                          "Reenviar proposta",
-                          "Planejar",
-                          "Aprovar",
-                          "Rejeitar",
-                          "Registrar entrega",
-                        ][i]
-                      }
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </article>
-      ))}
-      {cursor ? (
-        <button type="button" onClick={() => void load(cursor)}>
-          Carregar mais
-        </button>
-      ) : null}
-      {canManage ? (
-        <details>
-          <summary>Vincular ou registrar mudança</summary>
-          <label>
-            ID da mudança
-            <input
-              value={recordId}
-              onChange={(e) => setRecordId(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            disabled={busy || !recordId.trim()}
-            onClick={() =>
-              void command({ action: "link", recordId, linkVersion: 0 })
-            }
-          >
-            Vincular existente
-          </button>
-          <p>
-            Registros de plataforma e banco exigem super admin. A entrega
-            registra evidência; não executa código ou SQL.
-          </p>
-          <label>
-            Domínio
-            <MaonoSelect value={domain} onChange={(e) => setDomain(e.target.value)}>
-              <option value="platform">Plataforma</option>
-              <option value="database">Banco</option>
-            </MaonoSelect>
-          </label>
-          <label>
-            Título
-            <input
-              maxLength={200}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </label>
-          <label>
-            Proposta / reenvio
-            <textarea
-              maxLength={10000}
-              value={proposal}
-              onChange={(e) => setProposal(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            disabled={busy || !title.trim() || !proposal.trim()}
-            onClick={() =>
-              void command({ action: "create", domain, title, proposal })
-            }
-          >
-            Registrar proposta
-          </button>
-        </details>
-      ) : null}
+          {canManage && <>
+            <button type="button" disabled={busy || loading || (uncertain && !canRetryLink)} onClick={() => command(linkInput, item.id)}>
+              {item.active ? "Desvincular" : "Restaurar vínculo"}
+            </button>
+            {item.active && <button type="button" disabled={locked} onClick={() => command({ action: "reconcile", recordId: item.id }, item.id)}>Reconciliar progresso</button>}
+            {item.domain !== "map_project" && item.canReview && available.length > 0 && <fieldset disabled={locked}>
+              <legend>Revisar proposta</legend>
+              <label>Justificativa / feedback<input maxLength={2000} value={draft.feedback} onChange={e => change({ feedback: e.target.value })} /></label>
+              {item.status === "information_requested" && <label>Proposta revisada<textarea value={draft.proposal}
+                maxLength={10000} onChange={e => change({ proposal: e.target.value })} /></label>}
+              {item.status === "approved" && <label>Evidência de execução (HTTPS)<input type="url" value={draft.evidence}
+                onChange={e => change({ evidence: e.target.value })} /></label>}
+              {available.map(([action, label]) => <button key={action} type="button"
+                disabled={!draft.feedback.trim() || draft.version !== item.version || (action === "deliver" && !draft.evidence.trim())}
+                onClick={() => command({ action, recordId: item.id, version: draft.version, feedback: draft.feedback,
+                  proposal: draft.proposal, evidenceUrl: draft.evidence }, item.id)}>{label}</button>)}
+              {draft.version !== item.version && <p>A proposta foi atualizada. Revise os dados antes de prosseguir.</p>}
+            </fieldset>}
+          </>}
+          {drafts[item.id] && <button type="button" disabled={locked} onClick={() => clearReview(item.id)}>Descartar rascunho da revisão</button>}
+        </article>;
+      })}
+      {cursor && <button type="button" disabled={locked} onClick={() => void load(cursor)}>Carregar mais</button>}
+      {canManage && enabled && <details className="tdm-manage">
+        <summary><span className="tdm-plus" aria-hidden="true">+</span>Vincular ou registrar mudança<Icon name="right" /></summary>
+        <fieldset disabled={locked}>
+          <legend>Mudança existente</legend>
+          <label>ID da mudança<input value={recordId} onChange={e => setRecordId(e.target.value)} /></label>
+          <button type="button" disabled={!recordId.trim()} onClick={() => command({ action: "link", recordId, linkVersion: 0 })}>Vincular existente</button>
+        </fieldset>
+        {isSuperAdmin ? <fieldset disabled={locked}>
+          <legend>Registrar proposta</legend>
+          <p>A entrega registra uma evidência. Nenhum código ou SQL é executado.</p>
+          <label>Domínio<MaonoSelect value={domain} disabled={locked} onChange={e => setDomain(e.target.value)}>
+            <option value="platform">Plataforma</option><option value="database">Banco</option>
+          </MaonoSelect></label>
+          <label>Título<input maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /></label>
+          <label>Proposta<textarea maxLength={10000} value={proposal} onChange={e => setProposal(e.target.value)} /></label>
+          <button type="button" disabled={!title.trim() || !proposal.trim()} onClick={() => command({ action: "create", domain, title, proposal })}>Registrar proposta</button>
+        </fieldset> : <p>Propostas de plataforma e banco exigem super admin.</p>}
+      </details>}
+      <button type="button" className="tdm-refresh" disabled={busy || loading} onClick={() => void load()}>
+        <Icon name="refresh" />Atualizar mudanças
+      </button>
+      <div className="tdm-line tdm-footnote"><Icon name="info" size={26} /><p>Concluir uma mudança não encerra o chamado.</p></div>
     </section>
   );
 }

@@ -1,0 +1,516 @@
+.ticket-conversation-workspace {
+  --history-gold: var(--maono-accent-bright, #f2c766);
+  --history-line: #495865;
+  --history-muted: #c1cad4;
+  --history-padding: var(--ticket-main-padding, 32px);
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: #f2f5f8;
+  font-size: 18px;
+  line-height: 1.45;
+}
+
+.ticket-conversation-workspace :is(button, input, textarea, summary, .ticket-timeline-feed):focus-visible,
+.ticket-conversation-workspace .ticket-file-action:focus-within {
+  outline: 2px solid var(--maono-focus-ring, #f2c766);
+  outline-offset: 2px;
+}
+
+.ticket-conversation-workspace .ticket-timeline-feed:focus-visible {
+  outline-offset: -3px;
+}
+
+.ticket-timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.ticket-timeline-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 23px var(--history-padding) 16px;
+}
+
+.ticket-timeline-heading h2 {
+  margin: 0;
+  color: #f6f8fa;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.ticket-timeline-filters {
+  display: flex;
+  max-width: 100%;
+  border: 1px solid var(--history-line);
+  border-radius: 8px;
+}
+
+.ticket-timeline-filters button,
+.ticket-composer-mode .ticket-conversation-kind button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: -1px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 5px 28px;
+  font: inherit;
+  font-size: 16px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ticket-timeline-filters button:hover,
+.ticket-composer-mode .ticket-conversation-kind button:hover:enabled {
+  background: #ffffff0e;
+}
+
+.ticket-timeline-filters button[aria-pressed="true"],
+.ticket-composer-mode .ticket-conversation-kind button.is-active {
+  border: 1px solid var(--history-gold);
+  color: var(--history-gold);
+  background: linear-gradient(180deg, #ffc34326, #ffc34308);
+  font-weight: 650;
+  box-shadow: inset 0 0 8px #ffc34312;
+}
+
+.ticket-timeline-feed {
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  padding: 4px var(--history-padding) 28px;
+  scrollbar-width: thin;
+  scrollbar-color: #54616b transparent;
+}
+
+.ticket-timeline-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.ticket-timeline-notice {
+  margin: 12px var(--history-padding);
+  color: var(--history-muted);
+  font-size: 16px;
+}
+
+.ticket-timeline-earlier,
+.ticket-timeline-notice button {
+  border: 1px solid var(--history-line);
+  border-radius: 6px;
+  padding: 7px 14px;
+  background: transparent;
+  color: var(--history-gold);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.ticket-timeline-earlier {
+  display: block;
+  margin: 2px auto 16px;
+}
+
+.ticket-timeline-list {
+  --timeline-avatar: 44px;
+  --timeline-indent: 24px;
+  --timeline-gap: 20px;
+  --timeline-inset: 36px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--timeline-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-timeline-list .ticket-timeline-day {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0 0 19px;
+  color: #e8edf2;
+  font-size: 18px;
+  font-weight: 550;
+}
+
+.ticket-timeline-day::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid #687785;
+}
+
+.ticket-timeline-row {
+  display: grid;
+  position: relative;
+  grid-template-columns: var(--timeline-avatar) minmax(0, 1fr);
+  column-gap: var(--timeline-inset);
+  padding-inline-start: var(--timeline-indent);
+}
+
+.ticket-timeline-list li:not(:last-child) > .ticket-timeline-row::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--timeline-indent) + var(--timeline-avatar) / 2);
+  top: var(--timeline-avatar);
+  bottom: calc(-1 * var(--timeline-gap));
+  border-left: 1px solid #647382;
+}
+
+.ticket-timeline-avatar,
+.ticket-timeline-symbol {
+  display: grid;
+  place-items: center;
+  width: var(--timeline-avatar);
+  height: var(--timeline-avatar);
+  border-radius: 50%;
+  background: #c4cdd7;
+  color: #101a26;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.ticket-timeline-symbol {
+  background: #202e3b;
+  color: #eef3f8;
+}
+
+.ticket-timeline-byline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 5px;
+  font-size: 18px;
+}
+
+.ticket-timeline-byline strong {
+  font-weight: 700;
+  font-size: 1.08em;
+}
+
+.ticket-timeline-byline time,
+.ticket-timeline-byline small {
+  color: var(--history-muted);
+  white-space: nowrap;
+  font-size: 0.94em;
+}
+
+.ticket-timeline-byline small {
+  white-space: normal;
+}
+
+.ticket-timeline-byline :is(time, strong + small)::before {
+  content: "•";
+  color: #99a6b3;
+  margin-inline: 14px;
+  font-size: 0.75em;
+  vertical-align: middle;
+}
+
+.ticket-timeline-opening p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ticket-timeline-opening p + p {
+  margin-top: 3px;
+  color: var(--history-muted);
+  font-size: 0.96em;
+}
+
+.ticket-timeline-entry .ticket-conversation-message {
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ticket-timeline-entry .ticket-conversation-body {
+  padding: 10px 20px;
+  border-radius: 8px;
+  background: #202e3b;
+}
+
+.ticket-timeline-row[data-internal="true"] .ticket-conversation-body {
+  background: #302715;
+  border-left: 3px solid var(--history-gold);
+}
+
+.ticket-timeline-row[data-internal="true"] .ticket-timeline-byline small,
+.ticket-timeline-reference summary {
+  color: var(--history-gold);
+}
+
+.ticket-timeline-reference summary {
+  margin-bottom: 6px;
+  cursor: pointer;
+  font-size: 16px;
+}
+
+.ticket-conversation-workspace .ticket-conversation-message-actions:empty,
+.ticket-conversation-footer:empty {
+  display: none;
+}
+
+.ticket-timeline-entry :is(.ticket-conversation-message-actions, .ticket-conversation-revisions,
+  .ticket-conversation-attachments) {
+  font-size: 16px;
+}
+
+.ticket-timeline-entry .ticket-conversation-attachments svg {
+  vertical-align: middle;
+}
+
+.ticket-conversation-footer {
+  flex: none;
+  max-height: 55%;
+  margin: 0 14px;
+  padding: 14px calc(var(--history-padding) - 14px) 30px;
+  border-top: 1px solid #687785;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-size: 17px;
+}
+
+.ticket-conversation-footer .ticket-conversation-composer {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ticket-composer-mode,
+.ticket-composer-mode .ticket-conversation-kind {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  max-width: 100%;
+  border: 0;
+  overflow: visible;
+}
+
+.ticket-composer-mode .ticket-conversation-kind button {
+  padding-inline: 22px;
+}
+
+.ticket-composer-mode .ticket-conversation-kind button.is-active {
+  color: #f6f8fa;
+}
+
+.ticket-composer-mode .ticket-conversation-kind button.is-active svg {
+  color: var(--history-gold);
+}
+
+.ticket-composer-mode .ticket-knowledge {
+  margin: 0 0 0 auto;
+  min-width: 0;
+  font-size: 15px;
+}
+
+.ticket-composer-mode .ticket-knowledge:not([open]) {
+  background: none;
+  padding: 3px;
+  border: 0;
+  color: var(--history-muted);
+}
+
+.ticket-composer-mode .ticket-knowledge[open] {
+  flex-basis: 100%;
+}
+
+.ticket-composer-mode summary {
+  cursor: pointer;
+}
+
+.ticket-conversation-workspace :is(.ticket-conversation-composer > textarea, .ticket-conversation-editor textarea, .ticket-conversation-editor input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #75828f;
+  border-radius: 9px;
+  padding: 11px 16px;
+  background: #0a1621;
+  color: inherit;
+  font: inherit;
+}
+
+.ticket-conversation-workspace textarea {
+  height: 80px;
+  min-height: 56px;
+  max-height: 35dvh;
+  resize: vertical;
+}
+
+.ticket-conversation-workspace textarea::placeholder {
+  color: #d2dbe5;
+}
+
+.ticket-conversation-footer .ticket-conversation-draft-meta {
+  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  color: var(--history-muted);
+  gap: 4px 20px;
+  font-size: 14px;
+}
+
+.ticket-conversation-workspace .ticket-conversation-draft-meta button {
+  min-height: 27px;
+  padding: 2px;
+  border: 0;
+  font-weight: 500;
+  background: transparent;
+  color: var(--history-gold);
+  text-decoration: underline;
+}
+
+.ticket-conversation-workspace .ticket-conversation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.ticket-conversation-workspace .ticket-conversation-actions :is(.ticket-secondary-action, .ticket-primary-action) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border-radius: 8px;
+  min-height: 42px;
+  min-width: 0;
+  width: auto;
+  padding: 7px 22px;
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 600;
+  text-align: center;
+}
+
+.ticket-conversation-workspace .ticket-secondary-action {
+  background: transparent;
+  border-color: #586675;
+  color: inherit;
+}
+
+.ticket-conversation-workspace .ticket-conversation-actions .ticket-primary-action {
+  margin-left: auto;
+  border-color: #f2c766;
+  color: #140e02;
+  background: linear-gradient(180deg, #ffda7a, #e4b24c);
+  box-shadow: none;
+  font-weight: 700;
+}
+
+.ticket-conversation-workspace :is(button:disabled, .ticket-file-action:has(input:disabled)) {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.ticket-conversation-audience {
+  flex: 1 1 210px;
+  border-left: 1px solid var(--history-line);
+  padding-left: 24px;
+  color: var(--history-muted);
+  font-size: 15px;
+}
+
+.ticket-conversation-footer .ticket-conversation-readonly,
+.ticket-conversation-footer .ticket-conversation-error {
+  font-size: 15px;
+  margin: 4px 0;
+}
+
+@container (max-width: 850px) {
+  .ticket-timeline-heading { padding-block: 15px 10px; }
+  .ticket-timeline-heading h2 { font-size: 23px; }
+  .ticket-timeline-filters button { padding-inline: 15px; }
+  .ticket-timeline-list {
+    --timeline-avatar: 38px;
+    --timeline-indent: 6px;
+    --timeline-inset: 18px;
+    --timeline-gap: 15px;
+  }
+  .ticket-timeline-day, .ticket-timeline-byline, .ticket-timeline-entry { font-size: 16px; }
+  .ticket-conversation-footer { padding-block: 12px 16px; font-size: 16px; }
+  .ticket-conversation-workspace .ticket-conversation-actions { gap: 8px 12px; }
+  .ticket-conversation-workspace .ticket-conversation-actions :is(.ticket-secondary-action, .ticket-primary-action) { padding-inline: 13px; }
+  .ticket-conversation-audience { padding-left: 12px; font-size: 14px; }
+}
+
+@container (max-width: 620px) {
+  .ticket-timeline-heading { gap: 8px; padding-block: 9px; }
+  .ticket-timeline-heading h2 { font-size: 20px; }
+  .ticket-timeline-filters { width: 100%; }
+  .ticket-timeline-filters button { flex: 1 1 auto; padding: 5px; font-size: 14px; }
+  .ticket-timeline-list {
+    --timeline-avatar: 30px;
+    --timeline-indent: 0px;
+    --timeline-inset: 10px;
+  }
+  .ticket-timeline-avatar, .ticket-timeline-list .ticket-timeline-day { font-size: 14px; }
+  .ticket-timeline-list .ticket-timeline-day { margin-bottom: 10px; }
+  .ticket-timeline-symbol svg { width: 17px; height: 17px; }
+  .ticket-timeline-byline { gap: 4px; }
+  .ticket-timeline-byline :is(time, strong + small)::before { margin-inline: 5px; }
+  .ticket-timeline-entry .ticket-conversation-body { padding: 8px 10px; }
+  .ticket-conversation-footer { margin-inline: 0; padding-inline: var(--history-padding); }
+  .ticket-composer-mode { gap: 4px; }
+  .ticket-composer-mode .ticket-knowledge { font-size: 14px; }
+  .ticket-composer-mode .ticket-conversation-kind { gap: 4px; }
+  .ticket-composer-mode .ticket-conversation-kind button { gap: 6px; padding-inline: 7px; font-size: 14px; }
+  .ticket-composer-mode .ticket-conversation-kind svg { width: 17px; }
+  .ticket-conversation-audience { order: 1; flex-basis: 100%; border: 0; padding: 0; }
+  .ticket-conversation-workspace .ticket-conversation-actions :is(.ticket-secondary-action, .ticket-primary-action) {
+    flex: 1 1 auto;
+    gap: 5px;
+    padding-inline: 7px;
+    font-size: 14px;
+  }
+  .ticket-conversation-workspace textarea { height: 68px; }
+}
+
+@container (max-width: 300px) {
+  .ticket-conversation-workspace .ticket-conversation-actions .ticket-file-action {
+    flex: none;
+    width: 44px;
+  }
+  .ticket-conversation-actions .ticket-file-action span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@media (max-height: 650px) {
+  .ticket-timeline-heading { padding-block: 6px; }
+  .ticket-conversation-footer { padding-block: 8px; max-height: 47%; }
+  .ticket-conversation-footer .ticket-conversation-composer { gap: 7px; }
+  .ticket-conversation-workspace textarea { height: 56px; }
+}

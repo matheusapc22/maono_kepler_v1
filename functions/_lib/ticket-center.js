@@ -1,4 +1,5 @@
 import { isTicketFlowEnabled, ticketQuerySnapshot, readQueuePolicies } from "./ticket-flow.js";
+import { ticketHistoryScope } from "./ticket-timeline.js";
 import {
   assertNoTicketIntake,
   assertTicketIntakeWriteReady,
@@ -383,7 +384,7 @@ export function publicTicketEvent(row) {
   return {
     id: row.id,
     type: row.event_type,
-    metadata: safeJsonParse(row.metadata, {}),
+    metadata: row.event_type === "ticket.event.corrected" ? {} : safeJsonParse(row.metadata, {}),
     createdAt: row.created_at,
     audience: row.audience || "ticket",
     messageId: row.message_id || null,
@@ -965,26 +966,21 @@ async function listTicketEvents(
   env,
   organizationId,
   ticketId,
-  { canViewInternal = false } = {},
+  { canViewInternal, conversationEnabled },
 ) {
   const columns = await getTableColumns(env, "ticket_events");
-  const scopedAudience = columns.has("audience");
-  const audienceSql = scopedAudience
-    ? canViewInternal
-      ? "AND e.audience IN ('ticket', 'internal')"
-      : "AND e.audience = 'ticket'"
-    : "";
+  const scope = ticketHistoryScope(columns, conversationEnabled, canViewInternal);
   const result = await getDb(env)
     .prepare(
-      `SELECT
+      `${scope}
+       SELECT
         e.*,
         actor.id AS actor_id,
         actor.name AS actor_name,
         actor.email AS actor_email
-       FROM ticket_events e
+       FROM visible_events visible
+       JOIN ticket_events e ON e.id = visible.id
        LEFT JOIN users actor ON actor.id = e.actor_user_id
-       WHERE e.organization_id = ? AND e.ticket_id = ?
-         ${audienceSql}
        ORDER BY e.created_at DESC, e.id DESC
        LIMIT 200`,
     )
@@ -998,7 +994,7 @@ export async function getTicketDetails(
   env,
   organizationId,
   ticketId,
-  { canViewInternal = false, user = null } = {},
+  { canViewInternal = false, conversationEnabled = false, user = null } = {},
 ) {
   const triageEnabled = await getTicketTriageCapability(env);
   const row = await getTicketOrThrow(env, organizationId, ticketId);
@@ -1011,7 +1007,7 @@ export async function getTicketDetails(
     ...lifecycle,
     capabilities: { requestIntake: await getTicketIntakeCapability(env, organizationId, user, lifecycle.lifecycleEnabled) },
     attachments,
-    events: await listTicketEvents(env, organizationId, ticketId, { canViewInternal }),
+    events: await listTicketEvents(env, organizationId, ticketId, { canViewInternal, conversationEnabled }),
     assignees: await listTicketAssignees(env, organizationId),
     attachmentLimits: TICKET_ATTACHMENT_LIMITS,
   };

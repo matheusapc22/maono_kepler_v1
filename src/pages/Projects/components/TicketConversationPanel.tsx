@@ -1,6 +1,8 @@
 import "./ticket-accessibility.css";
 import { TicketKnowledgeReuse } from "./TicketKnowledgePanel";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { TicketWorkspaceIcon } from "./TicketWorkspaceIcon";
+import { TicketTimeline } from "./TicketTimeline";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   cancelTicketAttachmentUpload,
@@ -10,7 +12,6 @@ import {
   downloadTicketAttachment,
   editTicketConversationMessage,
   listTicketAttachmentUploadSessions,
-  listTicketConversationMessages,
   listTicketConversationRevisions,
   resumeTicketAttachmentUpload,
   sendTicketConversationMessage,
@@ -18,7 +19,7 @@ import {
   updateTicketConversationDraft,
   uploadTicketAttachment,
 } from "./tickets-api";
-import { formatTicketDateTime, ticketPersonName } from "./ticket-format";
+import { formatTicketDateTime } from "./ticket-format";
 import type {
   Ticket,
   TicketAttachment,
@@ -29,12 +30,14 @@ import type {
   TicketConversationKind,
   TicketConversationMessage,
   TicketConversationRevision,
+  TicketDetailResponse,
 } from "./ticket-types";
 
 type TicketConversationPanelProps = {
   organizationId: number | string;
   ticket: Ticket;
   bundle?: TicketConversationBundle;
+  refreshToken?: TicketDetailResponse;
   currentUserId?: number | string | null;
   attachmentLimits: TicketAttachmentLimits;
   onReload: () => void;
@@ -53,59 +56,68 @@ function draftsByKind(drafts: TicketConversationDraft[]): DraftMap {
   return map;
 }
 
-function replaceMessage(
-  messages: TicketConversationMessage[],
-  replacement: TicketConversationMessage,
-) {
-  return messages.map((message) =>
-    message.id === replacement.id ? replacement : message,
-  );
-}
-
-function mergeOlder(
-  older: TicketConversationMessage[],
-  current: TicketConversationMessage[],
-) {
-  const currentIds = new Set(current.map((message) => message.id));
-  return [
-    ...older.filter((message) => !currentIds.has(message.id)),
-    ...current,
-  ];
-}
-
 function readableBytes(value: number) {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export default function TicketConversationPanel({
+export default function TicketConversationPanel(props: TicketConversationPanelProps) {
+  const { organizationId, ticket, currentUserId, bundle } = props;
+  const permissions = bundle?.permissions;
+  const scope = [organizationId, ticket.id, currentUserId, bundle?.enabled,
+    permissions?.comment, permissions?.noteView, permissions?.noteCreate].join(":");
+  const [rejected, setRejected] = useState<Ticket | null>(null);
+  const retrying = useRef(false);
+
+  function invalidate() {
+    setRejected(ticket);
+    props.onDirtyChange?.(false);
+    props.onCloseBlockedChange?.(false);
+    if (!retrying.current) {
+      retrying.current = true;
+      props.onReload();
+    }
+  }
+
+  if (rejected === ticket) {
+    return <div className="ticket-timeline-notice" role="alert">
+      O acesso ao histórico mudou. <button type="button" onClick={props.onReload}>Atualizar chamado</button>
+    </div>;
+  }
+  return <Conversation key={scope} {...props} onInvalidate={invalidate}
+    onVerified={() => { retrying.current = false; }} />;
+}
+
+function Conversation({
   organizationId,
   ticket,
   bundle,
+  refreshToken,
   currentUserId,
   attachmentLimits,
   onReload,
   onDirtyChange,
   onCloseBlockedChange,
-}: TicketConversationPanelProps) {
+  onInvalidate,
+  onVerified,
+}: TicketConversationPanelProps & { onInvalidate: () => void; onVerified: () => void }) {
   const [kind, setKind] = useState<TicketConversationKind>("response");
-  const [messages, setMessages] = useState<TicketConversationMessage[]>([]);
   const [drafts, setDrafts] = useState<DraftMap>({});
   const [body, setBody] = useState("");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [pendingUploads, setPendingUploads] = useState<
     TicketAttachmentUploadSession[]
   >([]);
   const [busyUploadId, setBusyUploadId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<TicketConversationMessage | null>(null);
+  const editingId = editing?.id;
+  const [removing, setRemoving] = useState(false);
+  const downloadControllerRef = useRef<AbortController | null>(null);
   const [editBody, setEditBody] = useState("");
   const [editReason, setEditReason] = useState("");
   const [editingSaving, setEditingSaving] = useState(false);
@@ -149,19 +161,31 @@ export default function TicketConversationPanel({
   }
   const activeDraft = drafts[kind];
   const attachments = activeDraft?.attachments || [];
+  const visibleUploads = pendingUploads.filter((session) => session.draftId === activeDraft?.id);
+  const busy = sending || uploading || savingDraft || removing || !!busyUploadId;
+  const frozen = busy || uncertainSend || conflict;
+  const draftBusy = useRef(false);
+  draftBusy.current = busy;
 
   useEffect(() => {
     mountedRef.current = true;
+    downloadControllerRef.current = new AbortController();
     return () => {
       mountedRef.current = false;
       uploadControllerRef.current?.abort();
+      downloadControllerRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
     const nextDrafts = draftsByKind(bundle?.drafts || []);
+    if (!canRespond) {
+      setEditing(null);
+      setEditBody("");
+      setEditReason("");
+    }
     serverDraftsRef.current = { ...nextDrafts };
-    // Refresh messages without replacing an unsaved draft or its original CAS version.
+    // Preserve local edits and the original draft CAS version across detail refreshes.
     const keepLocal =
       canRespond &&
       (kindRef.current !== "internal" || canUseInternal) &&
@@ -169,16 +193,12 @@ export default function TicketConversationPanel({
         persistPromiseRef.current ||
         sendIntentRef.current ||
         conflictRef.current ||
-        uploading ||
-        busyUploadId);
+        draftBusy.current);
     if (keepLocal)
       nextDrafts[kindRef.current] = draftsRef.current[kindRef.current];
     if (!canUseInternal) delete nextDrafts.internal;
     draftsRef.current = { ...nextDrafts };
     setDrafts({ ...nextDrafts });
-    setMessages(bundle?.messages || []);
-    setNextCursor(bundle?.nextCursor || null);
-    setHasMore(bundle?.hasMore === true);
     const currentKind = kindRef.current;
     const allowedKind =
       currentKind === "internal" && !canUseInternal ? "response" : currentKind;
@@ -198,17 +218,7 @@ export default function TicketConversationPanel({
     dirtyRef.current = false;
     setDraftSavedAt(selected?.updatedAt || null);
     setError(null);
-  }, [bundle, canUseInternal, canRespond]); // Drawer remounts per ticket; preserve live edits between ordinary renders.
-
-  useEffect(() => {
-    kindRef.current = kind;
-    const selected = draftsRef.current[kind];
-    bodyRef.current = selected?.body || "";
-    setBody(selected?.body || "");
-    dirtyRef.current = false;
-    setDraftSavedAt(selected?.updatedAt || null);
-    setError(null);
-  }, [kind]);
+  }, [bundle, canUseInternal, canRespond]);
 
   function setDraft(
     kindValue: TicketConversationKind,
@@ -241,21 +251,8 @@ export default function TicketConversationPanel({
   ]);
 
   useEffect(() => {
-    onCloseBlockedChange?.(sending || uncertainSend);
-  }, [sending, uncertainSend, onCloseBlockedChange]);
-
-  function clearAndReload(message: string) {
-    sendIntentRef.current = null;
-    setUncertainSend(false);
-    draftsRef.current = {};
-    setDrafts({});
-    setMessages([]);
-    bodyRef.current = "";
-    setBody("");
-    dirtyRef.current = false;
-    setError(message);
-    onReload();
-  }
+    onCloseBlockedChange?.(busy || editingSaving || uncertainSend);
+  }, [busy, editingSaving, uncertainSend, onCloseBlockedChange]);
 
   function handleRequestFailure(
     requestError: unknown,
@@ -263,10 +260,9 @@ export default function TicketConversationPanel({
     draftConflict = false,
   ) {
     const apiError = toTicketApiError(requestError, fallback);
+    if (!mountedRef.current) return apiError;
     if ([401, 403, 404].includes(apiError.status || 0)) {
-      clearAndReload(
-        "Seu acesso à conversa mudou. O chamado será recarregado.",
-      );
+      onInvalidate();
       return apiError;
     }
     if (apiError.status === 412 || apiError.status === 428) {
@@ -284,10 +280,10 @@ export default function TicketConversationPanel({
     return apiError;
   }
 
-  async function refreshPendingUploads(
+  const refreshPendingUploads = useCallback(async (
     draftId?: string | null,
     signal?: AbortSignal,
-  ) {
+  ) => {
     if (!enabled || !canRespond) {
       setPendingUploads([]);
       return [];
@@ -302,10 +298,10 @@ export default function TicketConversationPanel({
       const filtered = target
         ? sessions.filter((session) => session.draftId === target)
         : [];
-      if (!signal?.aborted) setPendingUploads(filtered);
+      if (!signal?.aborted && mountedRef.current) setPendingUploads(filtered);
       return filtered;
     } catch (requestError) {
-      if (signal?.aborted) return [];
+      if (signal?.aborted || !mountedRef.current) return [];
       const apiError = toTicketApiError(requestError);
       if ([403, 404, 503].includes(Number(apiError.status || 0))) {
         setPendingUploads([]);
@@ -316,14 +312,14 @@ export default function TicketConversationPanel({
       );
       return [];
     }
-  }
+  }, [enabled, canRespond, organizationId, ticket.id]);
 
   useEffect(() => {
     const draft = draftsRef.current[kind];
     const controller = new AbortController();
     void refreshPendingUploads(draft?.id, controller.signal);
     return () => controller.abort();
-  }, [organizationId, ticket.id, kind, activeDraft?.id, enabled, canRespond]);
+  }, [refreshPendingUploads, kind, activeDraft?.id]);
 
   async function persistCurrentDraft() {
     if (conflictRef.current || !mountedRef.current) return null;
@@ -389,20 +385,23 @@ export default function TicketConversationPanel({
     });
   }
 
+  const autosave = useRef(persistCurrentDraft);
+  autosave.current = persistCurrentDraft;
   useEffect(() => {
     if (
       !dirtyRef.current ||
       !enabled ||
       !canRespond ||
+      removing ||
       conflict ||
       uncertainSend
     )
       return undefined;
     const timeout = window.setTimeout(() => {
-      void persistCurrentDraft();
+      void autosave.current();
     }, 750);
     return () => window.clearTimeout(timeout);
-  }, [body, kind, enabled, canRespond, conflict, uncertainSend]);
+  }, [body, kind, enabled, canRespond, removing, conflict, uncertainSend]);
 
   function changeBody(value: string) {
     bodyRef.current = value;
@@ -412,17 +411,18 @@ export default function TicketConversationPanel({
   }
 
   async function changeKind(next: TicketConversationKind) {
-    if (
-      sending ||
-      uploading ||
-      savingDraft ||
-      uncertainSend ||
-      conflict ||
-      operationRef.current
-    )
-      return;
+    if (next === kind || frozen || operationRef.current) return;
     if (dirtyRef.current && !(await persistCurrentDraft())) return;
-    if (mountedRef.current) setKind(next);
+    if (!stillAllowed(next)) return;
+    // Switch audience and draft together, including the first paint after a click.
+    const selected = draftsRef.current[next];
+    kindRef.current = next;
+    setKind(next);
+    bodyRef.current = selected?.body || "";
+    setBody(bodyRef.current);
+    dirtyRef.current = false;
+    setDraftSavedAt(selected?.updatedAt || null);
+    setError(null);
   }
 
   function reviewConflict() {
@@ -499,13 +499,17 @@ export default function TicketConversationPanel({
     setBusyUploadId(session.id);
     setUploading(true);
     setError(null);
+    const controller = new AbortController();
+    uploadControllerRef.current = controller;
     try {
       const attachment = await resumeTicketAttachmentUpload(
         organizationId,
         ticket.id,
         session,
         file,
+        { signal: controller.signal },
       );
+      if (!mountedRef.current || controller.signal.aborted) return;
       const current = draftsRef.current[kindRef.current];
       if (current && current.id === session.draftId) {
         setDraft(kindRef.current, {
@@ -520,6 +524,7 @@ export default function TicketConversationPanel({
       }
       await refreshPendingUploads(session.draftId);
     } catch (requestError) {
+      if (!mountedRef.current || controller.signal.aborted) return;
       handleRequestFailure(
         requestError,
         "Não foi possível retomar o anexo do rascunho.",
@@ -549,7 +554,8 @@ export default function TicketConversationPanel({
 
   async function removeDraftAttachment(attachment: TicketAttachment) {
     const current = draftsRef.current[kindRef.current];
-    if (!current) return;
+    if (!current || frozen) return;
+    setRemoving(true);
     try {
       await deleteTicketAttachment(organizationId, ticket.id, attachment.id);
       setDraft(kindRef.current, {
@@ -560,6 +566,8 @@ export default function TicketConversationPanel({
       });
     } catch (requestError) {
       handleRequestFailure(requestError, "Não foi possível remover o anexo.");
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -573,8 +581,10 @@ export default function TicketConversationPanel({
       return;
     }
     setError(null);
+    setRemoving(true);
     try {
       const sessions = await refreshPendingUploads(current.id);
+      if (!mountedRef.current) return;
       for (const session of sessions) {
         await cancelTicketAttachmentUpload(
           organizationId,
@@ -598,6 +608,8 @@ export default function TicketConversationPanel({
         requestError,
         "Não foi possível descartar o rascunho.",
       );
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -647,7 +659,7 @@ export default function TicketConversationPanel({
         sendIntentRef.current = intent;
       }
       // A response may be lost after consumption of the draft. Replay the exact original request.
-      const message = await sendTicketConversationMessage(
+      await sendTicketConversationMessage(
         organizationId,
         ticket.id,
         intent.payload,
@@ -656,10 +668,6 @@ export default function TicketConversationPanel({
       if (!stillAllowed(intent.payload.kind)) return;
       sendIntentRef.current = null;
       setUncertainSend(false);
-      setMessages((current) => [
-        ...current.filter((item) => item.id !== message.id),
-        message,
-      ]);
       setDraft(kindRef.current, undefined);
       bodyRef.current = "";
       setBody("");
@@ -685,30 +693,8 @@ export default function TicketConversationPanel({
     }
   }
 
-  async function loadOlder() {
-    if (!hasMore || !nextCursor || loadingOlder) return;
-    setLoadingOlder(true);
-    try {
-      const page = await listTicketConversationMessages(
-        organizationId,
-        ticket.id,
-        nextCursor,
-      );
-      setMessages((current) => mergeOlder(page.messages, current));
-      setNextCursor(page.nextCursor || null);
-      setHasMore(page.hasMore);
-    } catch (requestError) {
-      handleRequestFailure(
-        requestError,
-        "Não foi possível carregar mensagens anteriores.",
-      );
-    } finally {
-      setLoadingOlder(false);
-    }
-  }
-
   function beginEdit(message: TicketConversationMessage) {
-    setEditingId(message.id);
+    setEditing(message);
     setEditBody(message.body);
     setEditReason("");
     setError(null);
@@ -718,7 +704,7 @@ export default function TicketConversationPanel({
     if (!editBody.trim() || !editReason.trim() || editingSaving) return;
     setEditingSaving(true);
     try {
-      const updated = await editTicketConversationMessage(
+      await editTicketConversationMessage(
         organizationId,
         ticket.id,
         message.id,
@@ -726,8 +712,8 @@ export default function TicketConversationPanel({
         message.etag,
         crypto.randomUUID(),
       );
-      setMessages((current) => replaceMessage(current, updated));
-      setEditingId(null);
+      if (!mountedRef.current) return;
+      setEditing(null);
       setEditBody("");
       setEditReason("");
       setRevisions((current) => ({ ...current, [message.id]: undefined }));
@@ -751,6 +737,7 @@ export default function TicketConversationPanel({
         ticket.id,
         message.id,
       );
+      if (!mountedRef.current) return;
       setRevisions((current) => ({ ...current, [message.id]: history }));
     } catch (requestError) {
       handleRequestFailure(
@@ -762,420 +749,379 @@ export default function TicketConversationPanel({
     }
   }
 
-  const saveStatus = useMemo(() => {
+  function saveStatus() {
     if (savingDraft) return "Salvando rascunho…";
     if (dirtyRef.current) return "Alterações ainda não salvas";
     if (draftSavedAt)
       return `Rascunho salvo ${formatTicketDateTime(draftSavedAt)}`;
     return "O rascunho é salvo no servidor";
-  }, [savingDraft, draftSavedAt, body]);
+  }
 
-  if (!enabled) return null;
-
-  return (
-    <section
-      className="ticket-conversation"
-      aria-labelledby="ticket-conversation-title"
-    >
-      <div className="ticket-conversation-heading">
-        <div>
-          <span className="ticket-center-eyebrow">CC-05</span>
-          <h4 id="ticket-conversation-title">Conversa</h4>
-        </div>
-        {hasMore ? (
-          <button
-            type="button"
-            className="ticket-secondary-action"
-            disabled={loadingOlder}
-            onClick={() => void loadOlder()}
-          >
-            {loadingOlder ? "Carregando…" : "Mensagens anteriores"}
-          </button>
-        ) : null}
-      </div>
-
-      {canRespond && (
-        <TicketKnowledgeReuse
-          key={`knowledge-reuse:${organizationId}:${ticket.id}:${currentUserId}`}
-          organizationId={organizationId}
-          ticketId={Number(ticket.id)}
-          canUseInternal={canUseInternal}
-          onSent={onReload}
-        />
-      )}
-      <ol className="ticket-conversation-list">
-        {messages.length === 0 ? (
-          <li className="ticket-conversation-empty">
-            Nenhuma resposta registrada ainda.
-          </li>
-        ) : (
-          messages.map((message) => {
-            const own =
-              currentUserId != null &&
-              String(message.author?.id) === String(currentUserId);
-            const history = revisions[message.id];
-            return (
-              <li
-                key={message.id}
-                className={`ticket-conversation-message audience-${message.audience}`}
-              >
-                <div className="ticket-conversation-message-meta">
-                  <strong>
-                    {message.audience === "internal"
-                      ? "Nota interna"
-                      : ticketPersonName(message.author)}
-                  </strong>
-                  <span>
-                    {message.audience === "internal"
-                      ? `${ticketPersonName(message.author)} · `
-                      : ""}
-                    {formatTicketDateTime(message.createdAt)}
-                  </span>
-                </div>
-                {editingId === message.id ? (
-                  <div className="ticket-conversation-editor">
-                    <textarea
-                      aria-label="Texto da mensagem editada"
-                      value={editBody}
-                      maxLength={20_000}
-                      onChange={(event) => setEditBody(event.target.value)}
-                    />
-                    <input
-                      aria-label="Motivo da edição"
-                      value={editReason}
-                      maxLength={1_000}
-                      placeholder="Motivo da edição"
-                      onChange={(event) => setEditReason(event.target.value)}
-                    />
-                    <div className="ticket-conversation-actions">
-                      <button
-                        type="button"
-                        className="ticket-secondary-action"
-                        onClick={() => setEditingId(null)}
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        className="ticket-primary-action"
-                        disabled={
-                          editingSaving ||
-                          !editBody.trim() ||
-                          !editReason.trim()
-                        }
-                        onClick={() => void saveEdit(message)}
-                      >
-                        {editingSaving ? "Salvando…" : "Salvar edição"}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <p className="ticket-conversation-body">{message.body}</p>
-                    {message.knowledge && (
-                      <small>
-                        Base de conhecimento · versão{" "}
-                        {message.knowledge.revisionNumber} · texto revisado no
-                        envio
-                      </small>
-                    )}
-                  </>
-                )}
-                {message.attachments.length ? (
-                  <ul className="ticket-conversation-attachments">
-                    {message.attachments.map((attachment) => (
-                      <li key={String(attachment.id)}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void downloadTicketAttachment(
-                              organizationId,
-                              ticket.id,
-                              attachment,
-                            ).catch((requestError) => {
-                              handleRequestFailure(
-                                requestError,
-                                "Não foi possível baixar o anexo.",
-                              );
-                            })
-                          }
-                        >
-                          {attachment.name}{" "}
-                          <small>{readableBytes(attachment.size)}</small>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <div className="ticket-conversation-message-actions">
-                  {message.version > 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => void toggleRevisions(message)}
-                      disabled={loadingRevisions === message.id}
-                    >
-                      {history
-                        ? "Ocultar revisões"
-                        : loadingRevisions === message.id
-                          ? "Carregando…"
-                          : `Ver ${message.version} versões`}
-                    </button>
-                  ) : null}
-                  {own &&
-                  canRespond &&
-                  (message.audience !== "internal" || canUseInternal) ? (
-                    <button type="button" onClick={() => beginEdit(message)}>
-                      Editar
-                    </button>
-                  ) : null}
-                </div>
-                {history ? (
-                  <ol className="ticket-conversation-revisions">
-                    {history.map((revision) => (
-                      <li key={revision.version}>
-                        <strong>v{revision.version}</strong> ·{" "}
-                        {formatTicketDateTime(revision.createdAt)}
-                        {revision.reason ? (
-                          <small> — {revision.reason}</small>
-                        ) : null}
-                        <p>{revision.body}</p>
-                      </li>
-                    ))}
-                  </ol>
-                ) : null}
-              </li>
-            );
-          })
-        )}
-      </ol>
-
-      {error ? (
-        <p className="ticket-conversation-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {canRespond ? (
-        <div className={`ticket-conversation-composer kind-${kind}`}>
+  function renderMessage(message: TicketConversationMessage, compact: boolean) {
+    const own =
+      currentUserId != null &&
+      String(message.author?.id) === String(currentUserId);
+    const history = revisions[message.id];
+    return (
+      <div className={`ticket-conversation-message audience-${message.audience}`}>
+        {!compact && editing && editingId === message.id ? (
           <div
-            className="ticket-conversation-kind"
-            role="group"
-            aria-label="Tipo da mensagem"
+            className="ticket-conversation-editor"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!editingSaving) setEditing(null);
+            }}
           >
-            <button
-              type="button"
-              className={kind === "response" ? "is-active" : ""}
-              aria-pressed={kind === "response"}
-              disabled={
-                sending || uploading || savingDraft || uncertainSend || conflict
-              }
-              onClick={() => void changeKind("response")}
-            >
-              Resposta
-            </button>
-            {canUseInternal ? (
-              <button
-                type="button"
-                className={kind === "internal" ? "is-active" : ""}
-                aria-pressed={kind === "internal"}
-                disabled={
-                  sending ||
-                  uploading ||
-                  savingDraft ||
-                  uncertainSend ||
-                  conflict
-                }
-                onClick={() => void changeKind("internal")}
-              >
-                Nota interna
-              </button>
-            ) : null}
-          </div>
-          {kind === "internal" ? (
-            <p className="ticket-conversation-private-warning">
-              Visível somente para pessoas com permissão de notas internas. Não
-              é exibida ao solicitante sem essa permissão.
-            </p>
-          ) : null}
-          <textarea
-            aria-label={
-              kind === "internal"
-                ? "Texto da nota interna"
-                : "Texto da resposta"
-            }
-            disabled={sending || uploading || uncertainSend}
-            value={body}
-            maxLength={20_000}
-            placeholder={
-              kind === "internal"
-                ? "Escreva uma nota interna…"
-                : "Escreva uma resposta…"
-            }
-            onChange={(event) => changeBody(event.target.value)}
-          />
-          <div className="ticket-conversation-draft-meta">
-            <span role="status" aria-atomic="true">
-              {saveStatus}
-            </span>
-            <span>{body.length.toLocaleString("pt-BR")}/20.000</span>
-          </div>
-          {attachments.length ? (
-            <ul className="ticket-conversation-draft-attachments">
-              {attachments.map((attachment) => (
-                <li key={String(attachment.id)}>
-                  <span>
-                    {attachment.name} · {readableBytes(attachment.size)}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={
-                      sending ||
-                      uploading ||
-                      savingDraft ||
-                      uncertainSend ||
-                      conflict
-                    }
-                    aria-label={`Remover ${attachment.name}`}
-                    onClick={() => void removeDraftAttachment(attachment)}
-                  >
-                    Remover
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {pendingUploads.length ? (
-            <ul className="ticket-conversation-draft-attachments ticket-conversation-pending-uploads">
-              {pendingUploads.map((session) => {
-                const progress = Math.round(
-                  (session.offset / Math.max(1, session.size)) * 100,
-                );
-                const busy = busyUploadId === session.id;
-                return (
-                  <li key={session.id}>
-                    <span>
-                      {session.name} · {progress}% de{" "}
-                      {readableBytes(session.size)}
-                    </span>
-                    <span>
-                      <label className="ticket-secondary-action ticket-file-action">
-                        Retomar
-                        <input
-                          type="file"
-                          disabled={
-                            busy ||
-                            sending ||
-                            uploading ||
-                            uncertainSend ||
-                            conflict
-                          }
-                          onChange={(event) => {
-                            const file = event.currentTarget.files?.[0];
-                            if (file) void resumeDraftUpload(session, file);
-                            event.currentTarget.value = "";
-                          }}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        disabled={
-                          busy ||
-                          sending ||
-                          uploading ||
-                          uncertainSend ||
-                          conflict
-                        }
-                        onClick={() => void cancelDraftUpload(session)}
-                      >
-                        Cancelar envio
-                      </button>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-          <div className="ticket-conversation-actions">
-            <label className="ticket-secondary-action ticket-file-action">
-              {uploading ? "Enviando anexo…" : "Anexar"}
-              <input
-                type="file"
-                multiple
-                disabled={
-                  sending ||
-                  savingDraft ||
-                  uncertainSend ||
-                  conflict ||
-                  uploading ||
-                  attachments.length + pendingUploads.length >=
-                    attachmentLimits.maxFiles
-                }
-                onChange={(event) => {
-                  // Clearing the input also clears its FileList.
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  void attachFiles(files);
-                }}
-              />
-            </label>
-            {activeDraft || body ? (
+            {editing.etag !== message.etag && (
+              <div className="ticket-command-conflict" role="alert">
+                <p>Versão atual da mensagem: {message.body}</p>
+                <button type="button" onClick={() => setEditing(message)}>
+                  Revisei a versão atual. Manter meu texto
+                </button>
+              </div>
+            )}
+            <textarea
+              aria-label="Texto da mensagem editada"
+              disabled={editingSaving}
+              value={editBody}
+              maxLength={20_000}
+              onChange={(event) => setEditBody(event.target.value)}
+            />
+            <input
+              aria-label="Motivo da edição"
+              disabled={editingSaving}
+              value={editReason}
+              maxLength={1_000}
+              placeholder="Motivo da edição"
+              onChange={(event) => setEditReason(event.target.value)}
+            />
+            <div className="ticket-conversation-actions">
               <button
                 type="button"
                 className="ticket-secondary-action"
-                disabled={sending || savingDraft || uploading || uncertainSend}
-                onClick={() => void discardCurrentDraft()}
+                disabled={editingSaving}
+                onClick={() => setEditing(null)}
               >
-                Descartar rascunho
+                Cancelar
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="ticket-primary-action"
-              disabled={
-                conflict ||
-                sending ||
-                savingDraft ||
-                uploading ||
-                pendingUploads.length > 0 ||
-                !body.trim()
-              }
-              onClick={() => void sendMessage()}
-            >
-              {sending
-                ? "Enviando…"
-                : uncertainSend
-                  ? "Verificar envio anterior"
-                  : kind === "internal"
-                    ? "Registrar nota interna"
-                    : "Enviar resposta"}
-            </button>
-          </div>
-          {uncertainSend ? (
-            <p role="status">
-              O resultado do envio ainda não foi confirmado. Use “Verificar
-              envio anterior”; o mesmo conteúdo será consultado sem criar outro
-              envio.
-            </p>
-          ) : null}
-          {conflict ? (
-            <div className="ticket-command-conflict">
-              <p>
-                Versão atual do rascunho:{" "}
-                {serverDraftsRef.current[kind]?.body ||
-                  "Nenhum rascunho disponível."}
-              </p>
-              <button type="button" onClick={reviewConflict}>
-                Revisei a versão atual; salvar meu texto
+              <button
+                type="button"
+                className="ticket-primary-action"
+                disabled={
+                  editingSaving ||
+                  editing.etag !== message.etag ||
+                  !editBody.trim() ||
+                  !editReason.trim()
+                }
+                onClick={() => void saveEdit(editing)}
+              >
+                {editingSaving ? "Salvando…" : "Salvar edição"}
               </button>
             </div>
+          </div>
+        ) : (
+          <>
+            <p className="ticket-conversation-body">{message.body}</p>
+            {message.knowledge && (
+              <small>
+                Base de conhecimento · versão{" "}
+                {message.knowledge.revisionNumber} · texto revisado no
+                envio
+              </small>
+            )}
+          </>
+        )}
+        {message.attachments.length ? (
+          <ul className="ticket-conversation-attachments">
+            {message.attachments.map((attachment) => (
+              <li key={String(attachment.id)}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadTicketAttachment(
+                      organizationId,
+                      ticket.id,
+                      attachment,
+                      downloadControllerRef.current?.signal,
+                    ).catch((requestError) => {
+                      handleRequestFailure(
+                        requestError,
+                        "Não foi possível baixar o anexo.",
+                      );
+                    })
+                  }
+                >
+                  <TicketWorkspaceIcon name="attachment" size={16} /> {attachment.name}{" "}
+                  <small>{readableBytes(attachment.size)}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="ticket-conversation-message-actions">
+          {message.version > 1 ? (
+            <button
+              type="button"
+              onClick={() => void toggleRevisions(message)}
+              disabled={loadingRevisions === message.id}
+            >
+              {history
+                ? "Ocultar revisões"
+                : loadingRevisions === message.id
+                  ? "Carregando…"
+                  : `Ver ${message.version} versões`}
+            </button>
+          ) : null}
+          {!compact && own && !editing && canRespond &&
+          (message.audience !== "internal" || canUseInternal) ? (
+            <button type="button" onClick={() => beginEdit(message)}>
+              Editar
+            </button>
           ) : null}
         </div>
-      ) : (
-        <p className="ticket-conversation-readonly">
-          {closed
-            ? "O chamado está concluído; a conversa permanece disponível somente para leitura."
-            : "Você possui acesso somente para leitura nesta conversa."}
-        </p>
-      )}
-    </section>
+        {history ? (
+          <ol className="ticket-conversation-revisions">
+            {history.map((revision) => (
+              <li key={revision.version}>
+                <strong>v{revision.version}</strong> ·{" "}
+                {formatTicketDateTime(revision.createdAt)}
+                {revision.reason ? (
+                  <small> — {revision.reason}</small>
+                ) : null}
+                <p>{revision.body}</p>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="ticket-conversation-workspace">
+      <TicketTimeline
+        organizationId={organizationId}
+        ticket={ticket}
+        refreshToken={refreshToken}
+        conversationEnabled={enabled}
+        canViewInternal={enabled && permissions?.noteView === true}
+        renderMessage={renderMessage}
+        onAccessChange={onInvalidate}
+        onVerified={onVerified}
+      />
+      <div className="ticket-conversation-footer">
+        {error ? (
+          <p className="ticket-conversation-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {canRespond && (kind !== "internal" || canUseInternal) ? (
+          <div className={`ticket-conversation-composer kind-${kind}`}>
+            <div className="ticket-composer-mode">
+              <div
+                className="ticket-conversation-kind"
+                role="group"
+                aria-label="Tipo da mensagem"
+              >
+                <button
+                  type="button"
+                  className={kind === "response" ? "is-active" : ""}
+                  aria-pressed={kind === "response"}
+                  disabled={frozen}
+                  onClick={() => void changeKind("response")}
+                >
+                  <TicketWorkspaceIcon name="reply" size={22} /> Resposta
+                </button>
+                {canUseInternal ? (
+                  <button
+                    type="button"
+                    className={kind === "internal" ? "is-active" : ""}
+                    aria-pressed={kind === "internal"}
+                    disabled={frozen}
+                    onClick={() => void changeKind("internal")}
+                  >
+                    <TicketWorkspaceIcon name="note" size={22} /> Nota interna
+                  </button>
+                ) : null}
+              </div>
+              <TicketKnowledgeReuse
+                key={`knowledge-reuse:${organizationId}:${ticket.id}:${currentUserId}`}
+                organizationId={organizationId}
+                ticketId={Number(ticket.id)}
+                canUseInternal={canUseInternal}
+                onSent={onReload}
+              />
+            </div>
+            {kind === "internal" ? (
+              <p className="ticket-conversation-private-warning">
+                Visível somente para pessoas com permissão de notas internas. Não
+                é exibida ao solicitante sem essa permissão.
+              </p>
+            ) : null}
+            <textarea
+              aria-label={
+                kind === "internal"
+                  ? "Texto da nota interna"
+                  : "Texto da resposta"
+              }
+              disabled={sending || uploading || removing || uncertainSend}
+              value={body}
+              maxLength={20_000}
+              placeholder={
+                kind === "internal"
+                  ? "Escreva uma nota interna…"
+                  : "Escreva uma resposta…"
+              }
+              onChange={(event) => changeBody(event.target.value)}
+            />
+            {(activeDraft || body || savingDraft) && (
+              <div className="ticket-conversation-draft-meta">
+                <span role="status" aria-atomic="true">
+                  {saveStatus()}
+                </span>
+                <span>{body.length.toLocaleString("pt-BR")}/20.000</span>
+                <button
+                  type="button"
+                  className="ticket-secondary-action"
+                  disabled={busy || uncertainSend}
+                  onClick={() => void discardCurrentDraft()}
+                >
+                  Descartar rascunho
+                </button>
+              </div>
+            )}
+            {attachments.length ? (
+              <ul className="ticket-conversation-draft-attachments">
+                {attachments.map((attachment) => (
+                  <li key={String(attachment.id)}>
+                    <span>
+                      {attachment.name} · {readableBytes(attachment.size)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={frozen}
+                      aria-label={`Remover ${attachment.name}`}
+                      onClick={() => void removeDraftAttachment(attachment)}
+                    >
+                      Remover
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {visibleUploads.length ? (
+              <ul className="ticket-conversation-draft-attachments ticket-conversation-pending-uploads">
+                {visibleUploads.map((session) => {
+                  const progress = Math.round(
+                    (session.offset / Math.max(1, session.size)) * 100,
+                  );
+                  return (
+                    <li key={session.id}>
+                      <span>
+                        {session.name} · {progress}% de{" "}
+                        {readableBytes(session.size)}
+                      </span>
+                      <span>
+                        <label className="ticket-secondary-action ticket-file-action">
+                          Retomar
+                          <input
+                            type="file"
+                            disabled={frozen}
+                            onChange={(event) => {
+                              const file = event.currentTarget.files?.[0];
+                              if (file) void resumeDraftUpload(session, file);
+                              event.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={frozen}
+                          onClick={() => void cancelDraftUpload(session)}
+                        >
+                          Cancelar envio
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            <div className="ticket-conversation-actions">
+              <label className="ticket-secondary-action ticket-file-action">
+                <TicketWorkspaceIcon name="attachment" size={22} />
+                <span>{uploading ? "Enviando anexo…" : "Anexar arquivo"}</span>
+                <input
+                  type="file"
+                  multiple
+                  disabled={
+                    frozen ||
+                    attachments.length + visibleUploads.length >=
+                      attachmentLimits.maxFiles
+                  }
+                  onChange={(event) => {
+                    // Clearing the input also clears its FileList.
+                    const files = Array.from(event.currentTarget.files ?? []);
+                    event.currentTarget.value = "";
+                    void attachFiles(files);
+                  }}
+                />
+              </label>
+              {kind === "response" && (
+                <span className="ticket-conversation-audience">
+                  Visível às pessoas com acesso ao chamado.
+                </span>
+              )}
+              <button
+                type="button"
+                className="ticket-primary-action"
+                disabled={
+                  conflict ||
+                  busy ||
+                  visibleUploads.length > 0 ||
+                  !body.trim()
+                }
+                onClick={() => void sendMessage()}
+              >
+                {sending
+                  ? "Enviando…"
+                  : uncertainSend
+                    ? "Verificar envio anterior"
+                    : kind === "internal"
+                      ? "Registrar nota interna"
+                      : "Enviar resposta"}
+              </button>
+            </div>
+            {uncertainSend ? (
+              <p role="status">
+                O resultado do envio ainda não foi confirmado. Use “Verificar
+                envio anterior”; o mesmo conteúdo será consultado sem criar outro
+                envio.
+              </p>
+            ) : null}
+            {conflict ? (
+              <div className="ticket-command-conflict">
+                <p>
+                  Versão atual do rascunho:{" "}
+                  {serverDraftsRef.current[kind]?.body ||
+                    "Nenhum rascunho disponível."}
+                </p>
+                <button type="button" onClick={reviewConflict}>
+                  Revisei a versão atual; salvar meu texto
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : enabled ? (
+          <p className="ticket-conversation-readonly">
+            {closed
+              ? "O chamado está concluído; a conversa permanece disponível somente para leitura."
+              : "Você possui acesso somente para leitura nesta conversa."}
+          </p>
+        ) : null}
+      </div>
+    </div>
   );
 }

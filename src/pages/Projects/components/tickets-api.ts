@@ -25,6 +25,8 @@ import type {
   TicketConversationMessage,
   TicketConversationRevision,
   TicketDetailResponse,
+  TicketTimelineFilter,
+  TicketTimelinePage,
   TicketFilters,
   TicketListResponse,
   UpdateTicketPayload,
@@ -167,6 +169,21 @@ function ticketConversationPath(
   ticketId: number | string,
 ) {
   return `${ticketsPath(organizationId)}/${pathSegment(ticketId)}`;
+}
+
+export function listTicketTimeline(
+  organizationId: number | string,
+  ticketId: number | string,
+  filter: TicketTimelineFilter,
+  cursor?: string | null,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams({ filter, limit: "50" });
+  if (cursor) params.set("cursor", cursor);
+  return requestJson<TicketTimelinePage>(
+    `${ticketConversationPath(organizationId, ticketId)}/timeline?${params.toString()}`,
+    { signal },
+  );
 }
 
 export function listTicketConversationMessages(
@@ -699,18 +716,21 @@ export async function downloadTicketAttachment(
   organizationId: number | string,
   ticketId: number | string,
   attachment: TicketAttachment,
+  signal?: AbortSignal,
 ) {
   const response = await fetch(
     `${ticketsPath(organizationId)}/${pathSegment(ticketId)}/attachments/${pathSegment(attachment.id)}/download`,
     {
       credentials: "include",
       headers: { Accept: "*/*" },
+      signal,
     },
   );
 
   if (!response.ok) throw await responseError(response);
 
   const blob = await response.blob();
+  signal?.throwIfAborted();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

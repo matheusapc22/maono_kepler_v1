@@ -1,4 +1,9 @@
-import type { Ticket, TicketPerson } from "./ticket-types";
+import type { Ticket, TicketAttachment, TicketPerson } from "./ticket-types";
+
+export function visibleTicketAttachments(attachments: TicketAttachment[], canViewInternal = false) {
+  return attachments.filter(file => file.status === "ACTIVE" && !file.draftId &&
+    (!file.audience || file.audience === "ticket" || (file.audience === "internal" && canViewInternal)));
+}
 
 export function formatTicketDate(value?: string | null) {
   if (!value) return "—";
@@ -13,18 +18,39 @@ export function formatTicketDate(value?: string | null) {
   });
 }
 
-export function formatTicketDateTime(value?: string | null) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+const dateTime = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit",
+});
+const historyDay = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo", day: "numeric", month: "long", year: "numeric",
+});
+const historyTime = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit",
+});
 
-  return date.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function ticketInstant(value?: string | null) {
+  if (!value) return null;
+  // SQLite CURRENT_TIMESTAMP is UTC, even without an explicit offset.
+  const normalized = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(value)
+    ? value.replace(" ", "T") + "Z" : value;
+  const date = new Date(normalized);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+export function formatTicketDateTime(value?: string | null) {
+  const instant = ticketInstant(value);
+  return instant ? dateTime.format(instant) : "—";
+}
+
+export function formatTicketHistoryDay(value?: string | null) {
+  const instant = ticketInstant(value);
+  return instant ? historyDay.format(instant) : "Data indisponível";
+}
+
+export function formatTicketTime(value?: string | null) {
+  const instant = ticketInstant(value);
+  return instant ? historyTime.format(instant) : "—";
 }
 
 export function formatFileSize(bytes?: number | null) {
@@ -43,8 +69,7 @@ export function dateInputValue(value?: string | null) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
 
-  const offset = date.getTimezoneOffset() * 60_000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+  return date.toISOString().slice(0, 10);
 }
 
 export function dateInputToIso(value: string) {

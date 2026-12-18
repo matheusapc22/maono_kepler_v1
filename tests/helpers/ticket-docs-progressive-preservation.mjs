@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { restoreTicketRefreshFocus } from './ticket-refresh-focus-preservation.mjs';
 import {restoreApprovedNoticeIntegration} from './notice-board-preservation.mjs';
 import { restoreDocumentPreview } from "./document-preview-preservation.mjs";
 
@@ -102,16 +101,6 @@ const changes = {
       "after": "      <div className=\"mm-docs-view-mode\" role=\"group\" aria-label=\"Modo de visualização\"><button type=\"button\" className=\"mm-docs-view-mode-button\" aria-label=\"Visualização em lista\" aria-pressed={viewMode === \"list\"} onClick={() => setViewMode(\"list\")}><DocumentIcon name=\"list\" /></button><button type=\"button\" className=\"mm-docs-view-mode-button\" aria-label=\"Visualização em grade\" aria-pressed={viewMode === \"grid\"} onClick={() => setViewMode(\"grid\")}><DocumentIcon name=\"grid\" /></button></div>\n    </div>\n    {sortFailed ? <div className=\"mm-docs-sort-retry\"><button type=\"button\" className=\"mm-docs-button is-outlined\" onClick={() => props.onSort(sort)}>Tentar ordenar novamente</button></div> : null}\n    {!initialLoading && files.length === 0 && !error ? <div className=\"mm-docs-empty\"><DocumentIcon name=\"folder\" /><p>{hasActiveFilters ? \"Nenhum documento encontrado com os filtros atuais.\" : \"Nenhum documento.\"}</p></div> : !initialLoading && files.length === 0 ? null : <>\n      {viewMode === \"list\" ? <div className=\"mm-docs-table-scroll\" role=\"region\" aria-label=\"Tabela de documentos\" tabIndex={0} aria-busy={initialLoading || refreshing || loadingMore || pendingNext}>\n        <table className=\"mm-docs-table\"><thead><tr>{DOCUMENT_SORT_COLUMNS.map((column, index) => <DocumentSortHeading key={column} column={column} label={DOCUMENT_HEADERS[index]} sort={displayedSort} onSort={props.onSort} />)}<th scope=\"col\">Ações</th></tr></thead><tbody>{visibleFiles.map(file => {\n          const busy = String(props.busyFileId) === String(file.id);\n          return <tr key={file.id}><td><DocumentFileIdentity file={file} folderOrigin={props.folderOrigin?.(file)} /></td><td title={file.mimeType || undefined}><span className=\"mm-docs-type-badge\">{file.fileType ? fileTypeLabel(file.fileType) : file.mimeType || \"—\"}</span></td><td>{formatBytes(file.size)}</td><td>{formatDate(file.updatedAt || file.createdAt)}</td><td><ActiveDocumentActions {...props} file={file} busy={busy} /></td></tr>;\n        })}{initialLoading && files.length === 0 || loadingMore ? <LoadingTableRows columns={DOCUMENT_HEADERS.length} count={loadingMore ? expansionCount : skeletonCount} /> : null}</tbody></table>\n      </div> : <div className=\"mm-docs-file-grid\" role=\"list\" aria-label=\"Grade de documentos\" aria-busy={initialLoading || refreshing || loadingMore || pendingNext}>{visibleFiles.map(file => {\n        const busy = String(props.busyFileId) === String(file.id);\n        return <article className=\"mm-docs-file-card\" role=\"listitem\" key={file.id}><DocumentFileIdentity file={file} folderOrigin={props.folderOrigin?.(file)} /><div className=\"mm-docs-file-card-meta\"><span><small>Tipo</small><strong>{file.fileType ? fileTypeLabel(file.fileType) : file.mimeType || \"—\"}</strong></span><span><small>Tamanho</small><strong>{formatBytes(file.size)}</strong></span><span><small>Atualizado em</small><strong>{formatDate(file.updatedAt || file.createdAt)}</strong></span></div><ActiveDocumentActions {...props} file={file} busy={busy} /></article>;\n      })}{initialLoading && files.length === 0 || loadingMore ? <DocumentGridSkeleton count={loadingMore ? expansionCount : skeletonCount} /> : null}</div>}\n      </>}\n      <DocumentsPagination status={initialLoading || refreshing || loadingMore || pendingNext ? <LoadingStatus loading refreshing={files.length > 0} label=\"Carregando documentos.\" refreshingLabel={loadingMore ? \"Carregando mais documentos.\" : \"Atualizando documentos.\"} announce={false} visuallyHidden={false} /> : error && files.length === 0 ? \"A consulta precisa de atenção.\" : `Exibindo ${visibleFiles.length}/${pagination.total}.`} page={safePageIndex + 1} pageSize={pageSize} canGoPrevious={canGoPrevious} canGoNext={canGoNext} disabled={initialLoading || refreshing || loadingMore || pendingNext} onPageSize={size => { setPageSize(size); setPageIndex(0); setPendingNext(false); }} onPrevious={() => setPageIndex(Math.max(0, safePageIndex - 1))} onNext={goNext} />\n  </section>;\n}\n"
     }
   ],
-  "TicketDetailDrawer": [
-    {
-      "before": "import { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport { useTicketDialog } from \"./useTicketDialog\";\nimport {TicketSlaPanel} from './TicketSlaPanel';\n",
-      "after": "import { LoadingStatus } from \"../../../components/loading/Skeleton\";\nimport { TicketDetailSkeleton } from \"./TicketLoadingSkeletons\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport { useTicketDialog } from \"./useTicketDialog\";\nimport {TicketSlaPanel} from './TicketSlaPanel';\n"
-    },
-    {
-      "before": "        </header>\n\n        {closeNotice ? <p role=\"status\">{closeNotice}</p> : null}\n        {loading && !ticket ? (\n          <div className=\"ticket-detail-loading\" aria-busy=\"true\">\n            <span />\n            <span />\n            <span />\n            <span />\n            <p className=\"mm-sr-only\" role=\"status\">\n              Carregando detalhes do chamado.\n            </p>\n          </div>\n        ) : error && !ticket ? (\n          <div className=\"ticket-detail-error\">\n            <TicketErrorNotice error={error} onRetry={onRetry} />\n          </div>\n        ) : ticket && detail ? (\n          <div className=\"ticket-detail-content\" aria-busy={loading || saving}>\n            {loading ? <p role=\"status\">Atualizando versão do chamado. Seus rascunhos serão preservados.</p> : null}\n            {error ? <TicketErrorNotice error={error} onRetry={onRetry} /> : null}\n            <section className=\"ticket-detail-summary\">\n              <div>\n",
-      "after": "        </header>\n\n        {closeNotice ? <p role=\"status\">{closeNotice}</p> : null}\n        <LoadingStatus loading={loading} refreshing={Boolean(ticket)} label=\"Carregando detalhes do chamado.\" refreshingLabel=\"Atualizando versão do chamado. Seus rascunhos serão preservados.\" />\n        {loading && !ticket ? (\n          <TicketDetailSkeleton triageEnabled={triageEnabled} />\n        ) : error && !ticket ? (\n          <div className=\"ticket-detail-error\">\n            <TicketErrorNotice error={error} onRetry={onRetry} />\n          </div>\n        ) : ticket && detail ? (\n          <div className=\"ticket-detail-content\" aria-busy={loading || saving}>\n            {error ? <TicketErrorNotice error={error} onRetry={onRetry} /> : null}\n            <section className=\"ticket-detail-summary\">\n              <div>\n"
-    }
-  ]
 };
 function restore(source, name) {
   for (const {after, before} of changes[name]) {
@@ -121,10 +110,8 @@ function restore(source, name) {
   return source;
 }
 export const restoreDocumentProgressiveLoading = source => restore(restoreTicketDocumentInitialPresentation(source, "DocumentsSection"), "DocumentsSection");
-export const restoreTicketDetailProgressiveLoading = source => restore(restoreTicketDocumentInitialPresentation(source, "TicketDetailDrawer"), "TicketDetailDrawer");
 export function restoreTicketDocumentsProgressiveLoading(path, source) {
   if (path.endsWith("/DocumentsSection.tsx")) return restoreDocumentProgressiveLoading(source);
-  if (path.endsWith("/TicketDetailDrawer.tsx")) return restoreTicketDetailProgressiveLoading(source);
   const name = path.split("/").at(-1).replace(/\.tsx$/, "");
   return initialPresentationChanges[name] ? restoreTicketDocumentInitialPresentation(source, name) : source;
 }
@@ -250,24 +237,6 @@ const initialPresentationChanges = {
     {
       "before": "      </div>\n\n      <aside className=\"ticket-calendar-undated\" aria-busy={loading}>\n        <header>\n          <h4>Sem data</h4>\n          <span>{initialLoading ? <Skeleton width={28} height={14} /> : error && !tickets.length ? \"—\" : withoutDate.length}</span>\n        </header>\n        {initialLoading ? <div className=\"mm-skeleton-stack\" aria-hidden=\"true\"><Skeleton width=\"60%\" height={14} /><Skeleton width=\"42%\" height={12} /></div> : withoutDate.length === 0 && !error ? (\n          <p>Todos os chamados exibidos possuem prazo.</p>\n        ) : (\n",
       "after": "      </div>\n\n      <aside className=\"ticket-calendar-undated\" aria-busy={loading || contentPending}>\n        <header>\n          <h4><StaticLoadingText pending={structurePending}>Sem data</StaticLoadingText></h4>\n          <span>{contentPending ? <Skeleton width={28} height={14} /> : error && !tickets.length ? \"—\" : withoutDate.length}</span>\n        </header>\n        {contentPending ? <div className=\"mm-skeleton-stack\" aria-hidden=\"true\"><Skeleton width=\"60%\" height={14} /><Skeleton width=\"42%\" height={12} /></div> : withoutDate.length === 0 && !error ? (\n          <p>Todos os chamados exibidos possuem prazo.</p>\n        ) : (\n"
-    }
-  ],
-  "TicketDetailDrawer": [
-    {
-      "before": "import { LoadingStatus } from \"../../../components/loading/Skeleton\";\nimport { TicketDetailSkeleton } from \"./TicketLoadingSkeletons\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\n",
-      "after": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { LoadingStatus, Skeleton, StaticLoadingText } from \"../../../components/loading/Skeleton\";\nimport { TicketDetailSkeleton } from \"./TicketLoadingSkeletons\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\n"
-    },
-    {
-      "before": "\n  useTicketDialog(open, drawerRef, requestClose);\n\n  if (!open) return null;\n",
-      "after": "\n  useTicketDialog(open, drawerRef, requestClose);\n  const { structurePending, contentPending } = useInitialLoadingPresentation({\n    pending: loading,\n    hasData: Boolean(detail?.ticket),\n    // The drawer is keyed by organization and selected ticket in its owner.\n    scopeKey: String(organizationId),\n    failed: Boolean(error),\n    cancelled: !open,\n  });\n\n  if (!open) return null;\n"
-    },
-    {
-      "before": "          <div>\n            <span className=\"ticket-center-eyebrow\">\n              {ticket?.code || \"Detalhes do chamado\"}\n            </span>\n            <h3 id=\"ticket-detail-title\">\n              {ticket?.subject || \"Carregando chamado...\"}\n            </h3>\n          </div>\n",
-      "after": "          <div>\n            <span className=\"ticket-center-eyebrow\">\n              {contentPending ? <StaticLoadingText pending={structurePending}>Detalhes do chamado</StaticLoadingText> : ticket?.code || \"Detalhes do chamado\"}\n            </span>\n            <h3 id=\"ticket-detail-title\">\n              {contentPending ? <><span className=\"mm-sr-only\">Carregando chamado...</span><Skeleton width={240} height={24} /></> : ticket?.subject || \"Carregando chamado...\"}\n            </h3>\n          </div>\n"
-    },
-    {
-      "before": "\n        {closeNotice ? <p role=\"status\">{closeNotice}</p> : null}\n        <LoadingStatus loading={loading} refreshing={Boolean(ticket)} label=\"Carregando detalhes do chamado.\" refreshingLabel=\"Atualizando versão do chamado. Seus rascunhos serão preservados.\" />\n        {loading && !ticket ? (\n          <TicketDetailSkeleton triageEnabled={triageEnabled} />\n        ) : error && !ticket ? (\n          <div className=\"ticket-detail-error\">\n            <TicketErrorNotice error={error} onRetry={onRetry} />\n          </div>\n        ) : ticket && detail ? (\n          <div className=\"ticket-detail-content\" aria-busy={loading || saving}>\n            {error ? <TicketErrorNotice error={error} onRetry={onRetry} /> : null}\n            <section className=\"ticket-detail-summary\">\n",
-      "after": "\n        {closeNotice ? <p role=\"status\">{closeNotice}</p> : null}\n        <LoadingStatus loading={loading || contentPending} refreshing={Boolean(ticket) && !contentPending} label=\"Carregando detalhes do chamado.\" refreshingLabel=\"Atualizando versão do chamado. Seus rascunhos serão preservados.\" />\n        {contentPending ? <TicketDetailSkeleton triageEnabled={triageEnabled} structurePending={structurePending} /> : null}\n        {error && !ticket ? (\n          <div className=\"ticket-detail-error\">\n            <TicketErrorNotice error={error} onRetry={onRetry} />\n          </div>\n        ) : ticket && detail ? (\n          <div className=\"ticket-detail-content\" hidden={contentPending} style={contentPending ? { display: \"none\" } : undefined} aria-busy={loading || saving}>\n            {error ? <TicketErrorNotice error={error} onRetry={onRetry} /> : null}\n            <section className=\"ticket-detail-summary\">\n"
     }
   ],
   "TicketKanbanBoard": [
@@ -487,13 +456,37 @@ const initialPresentationChanges = {
     }
   ]
 };
+// Reverse only the workspace exit guard and props. Keep the original list and access baseline.
+const workspaceWiring = [
+  [`  const detailExitCheck = useRef<(() => boolean) | null>(null);
+  const activeUrl = useRef(window.location.href);
+`, ""],
+  [`    const restore = (event: PopStateEvent) => {
+      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));
+      const previous = selectedTicketKeyRef.current;
+      if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== window.location.pathname)
+        && detailExitCheck.current && !detailExitCheck.current()) {
+        event.stopImmediatePropagation();
+        window.history.pushState(window.history.state, "", activeUrl.current);
+        return;
+      }`, "    const restore = () => {"],
+  [`      activeUrl.current = window.location.href;`, "      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));"],
+  [`      if (previous && previous === next.ticketId) return;
+`, ""],
+  [`window.addEventListener('popstate',restore,true)`, "window.addEventListener('popstate',restore)"],
+  [`window.removeEventListener('popstate',restore,true)`, "window.removeEventListener('popstate',restore)"],
+  [`    activeUrl.current = next;
+`, ""],
+  [`        organizationName={organizationName}
+        isSuperAdmin={user?.role === "super_admin"}
+        exitCheck={detailExitCheck}
+`, ""],
+];
+
 // Remove only the intake wiring before checking the original loading baselines.
 const intakeWiring = {
-  TicketDetailDrawer: [
-    ['{ TicketIntakeSummary, TicketTriageSummary }', '{ TicketTriageSummary }'],
-    ['            <TicketIntakeSummary ticket={ticket} />\n', ''],
-  ],
   TicketsSection: [
+    ...workspaceWiring,
     ['  type TicketIntakeCapability,\n', ''],
     ['  const [requestIntake, setRequestIntake] = useState<TicketIntakeCapability>();\n', ''],
     ['        setRequestIntake(response.capabilities?.requestIntake);\n', ''],
@@ -505,10 +498,9 @@ const intakeWiring = {
 };
 export function restoreTicketDocumentInitialPresentation(source, name) {
   for (const [after, before] of intakeWiring[name] ?? []) {
-    assert.equal(source.split(after).length - 1, 1, `exact ${name} intake wiring`);
+    assert.equal(source.split(after).length - 1, 1, `exact ${name} integration wiring`);
     source = source.replace(after, before);
   }
-  if (name === 'TicketDetailDrawer') source = restoreTicketRefreshFocus(source);
   if (name === 'TicketsSection') source = restoreApprovedNoticeIntegration('src/pages/Projects/components/TicketsSection.tsx',source);
   if (name === "DocumentsSection" && source.includes("DocumentPreviewDialog")) source = restoreDocumentPreview(source);
   for (const {after, before} of initialPresentationChanges[name]) {

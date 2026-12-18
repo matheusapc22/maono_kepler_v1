@@ -171,6 +171,15 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       Object.assign(ticket, payload, { version, updatedAt: NOW, etag: `"ticket-${ticket.id}-v${version}"` });
       return route.fulfill({ json: { ok: true, ticket } });
     }
+    const timelineMatch = path.match(/^\/api\/organizations\/(\d+)\/tickets\/(\d+)\/timeline$/);
+    if (timelineMatch && request.method() === "GET") {
+      const ticket = state.find(item => Number(item.organizationId) === Number(timelineMatch[1]) && Number(item.id) === Number(timelineMatch[2]));
+      const items = ticket && record.params.get("filter") !== "messages" ? [{
+        kind: "activity", key: `event:${ticket.id}`, createdAt: ticket.createdAt,
+        actor: ticket.createdBy, eventType: "ticket.created", summary: "Chamado aberto",
+      }] : [];
+      return route.fulfill({ json: { ok: true, conversationEnabled: false, canViewInternal: false, items, hasMore: false, nextCursor: null } });
+    }
     const detailMatch = path.match(/^\/api\/organizations\/(\d+)\/tickets\/(\d+)$/);
     if (detailMatch) {
       const ticket = state.find(item => Number(item.organizationId) === Number(detailMatch[1]) && Number(item.id) === Number(detailMatch[2]));
@@ -196,7 +205,11 @@ async function setup(page: Page, options: FixtureOptions = {}) {
         return route.fulfill({ status, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
       }
       if (request.method() === "GET") {
+        const { user } = session();
+        const canManage = !user.deniedPermissions.includes("ticket.manage") &&
+          (user.role === "super_admin" || user.permissions.includes("ticket.manage"));
         const response = { ok: true, ticket: structuredClone(ticket), attachments: [], events: [], assignees: people, attachmentLimits, lifecycleEnabled: Boolean(options.lifecycleEnabled), triageEnabled: false,
+          capabilities: { canManage, canUpload: canManage },
           conversation: { enabled: false, schemaReady: true, permissions: { comment: false, noteView: false, noteCreate: false }, messages: [], drafts: [], hasMore: false } };
         await options.beforeDetail?.(record);
         return route.fulfill({ json: response });
@@ -221,6 +234,15 @@ test.afterEach(async ({ page }) => {
   expect(diagnostic?.unexpectedWrites ?? [], "All mutations remain bounded to explicitly intercepted local fixtures").toEqual([]);
 });
 const shell = (page: Page) => page.locator(".ticket-center-final");
+function ticketWorkspace(page: Page, subject?: string) {
+  const workspace = page.getByRole("main", { name: "Detalhes do chamado", exact: true });
+  return subject ? workspace.filter({ has: page.getByRole("heading", { name: subject, level: 1, exact: true }) }) : workspace;
+}
+async function openTicketEditor(page: Page) {
+  const actions = ticketWorkspace(page).locator(".ticket-ws-actions");
+  await actions.getByRole("button", { name: "Ações do chamado" }).click();
+  await actions.getByRole("button", { name: "Editar atendimento" }).click();
+}
 const filters = (page: Page) => page.getByRole("region", { name: "Filtros de chamados", exact: true });
 const rows = (page: Page) => page.locator(".ticket-list-table tbody tr");
 const pagination = (page: Page) => shell(page).locator(".mm-docs-pagination");
@@ -575,9 +597,9 @@ test("breadcrumb Back and Forward restore the authorized filter and detail URL h
   await filters(page).getByRole("searchbox", { name: "Buscar", exact: true }).fill("CH-0063");
   await expectCount(page, 1, 1);
   await rows(page).getByRole("button", { name: "Abrir CH-0063", exact: true }).click();
-  const detail = page.getByRole("dialog", { name: tickets[62].subject, exact: true });
+  const detail = ticketWorkspace(page, tickets[62].subject);
   await expect(detail).toBeVisible(); await expect(page).toHaveURL(/cc_ticket=63/);
-  await detail.getByRole("button", { name: "Fechar detalhes" }).click(); await expect(detail).toHaveCount(0);
+  await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click(); await expect(detail).toHaveCount(0);
   await expect.poll(() => new URL(page.url()).searchParams.has("cc_ticket")).toBe(false);
   await shell(page).getByRole("navigation", { name: "Caminho da página" }).getByRole("link", { name: "Início", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
@@ -613,10 +635,11 @@ test("read-only permission hides create, management and exports but preserves au
   await expect(shell(page).getByRole("button", { name: "Exportar", exact: true })).toHaveCount(0);
   expect(requests.some(request => request.path.endsWith("/tickets/exports"))).toBe(false);
   await rows(page).first().locator(".ticket-subject-button").click();
-  const dialog = page.getByRole("dialog", { name: tickets[62].subject, exact: true }); await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Salvar alterações", exact: true })).toHaveCount(0);
-  await expect(dialog.getByText(tickets[62].description, { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Fechar detalhes" }).click(); await expect(dialog).toHaveCount(0);
+  const detail = ticketWorkspace(page, tickets[62].subject); await expect(detail).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Editar atendimento", exact: true })).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Salvar alterações", exact: true })).toHaveCount(0);
+  await expect(detail.getByText(tickets[62].description, { exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click(); await expect(detail).toHaveCount(0);
 });
 
 test("forced Central URL cannot bypass a denied ticket.view permission", async ({ page }) => {
@@ -633,13 +656,14 @@ test("switching organizations clears search, selected rows, detail and prior-org
   await filters(page).getByRole("searchbox", { name: "Buscar", exact: true }).fill("CH-0063"); await expectCount(page, 1, 1);
   await rows(page).first().getByRole("checkbox").check();
   await rows(page).first().locator(".ticket-subject-button").click();
-  await expect(page.getByRole("dialog", { name: tickets[62].subject, exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
+  const detail = ticketWorkspace(page, tickets[62].subject);
+  await expect(detail).toBeVisible();
+  await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click();
   await switchOrganization(page, "Outra organização"); await openCentral(page); await expectCount(page, 1, 1);
   expect(await rowCodes(page)).toEqual([other.code]);
   await expect(filters(page).getByRole("searchbox", { name: "Buscar", exact: true })).toHaveValue("");
   await expect(rows(page).locator('input:checked')).toHaveCount(0);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(ticketWorkspace(page)).toHaveCount(0);
   expect(listRequests(requests).at(-1)?.path).toBe("/api/organizations/2/tickets");
   await switchOrganization(page, "Organização de demonstração"); await openCentral(page); await expectCount(page, 10, 63);
   await expect(rows(page).locator('input:checked')).toHaveCount(0);
@@ -677,15 +701,16 @@ test("create, interrupted draft, detail opening and existing PATCH update remain
   expect(requests.filter(request => request.method === "POST" && /\/tickets$/.test(request.path))).toHaveLength(1);
   const created = state.find(ticket => ticket.subject === "Solicitação criada pela interface compilada")!;
   await rows(page).filter({ hasText: created.code }).getByRole("button", { name: `Abrir ${created.code}`, exact: true }).click();
-  const detail = page.getByRole("dialog", { name: created.subject, exact: true }); await expect(detail).toBeVisible();
+  const detail = ticketWorkspace(page, created.subject); await expect(detail).toBeVisible();
+  await openTicketEditor(page);
   await detail.getByRole("combobox", { name: "Situação", exact: true }).selectOption("in_progress");
   await detail.getByRole("combobox", { name: "Atendente", exact: true }).selectOption("2");
   await detail.getByRole("button", { name: "Salvar alterações", exact: true }).click();
-  await expect(detail.locator(".ticket-detail-summary .ticket-status-badge")).toHaveText("Em andamento");
+  await expect(detail.locator(".ticket-ws-subject .ticket-status-badge")).toHaveText("Em andamento");
   const patch = requests.find(request => request.method === "PATCH" && request.path.endsWith(`/tickets/${created.id}`));
   expect(patch?.headers["if-match"]).toBeUndefined(); // Legacy flow intentionally has no lifecycle ETag requirement.
   expect(JSON.parse(patch?.body || "{}")).toMatchObject({ status: "in_progress", assignedTo: "2" });
-  await detail.getByRole("button", { name: "Fechar detalhes" }).click(); await expect(detail).toHaveCount(0);
+  await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click(); await expect(detail).toHaveCount(0);
   await expect(rows(page).filter({ hasText: created.code }).locator(".ticket-status-badge")).toHaveText("Em andamento");
 });
 
@@ -696,6 +721,7 @@ test("conflict refresh retains keyboard focus and draft while suppressing repeat
   try {
     await openCentral(page); await expectCount(page, 1, 1);
     await rows(page).getByRole("button", { name: "Abrir CH-0001", exact: true }).click();
+    await openTicketEditor(page);
     const content = page.locator(".ticket-detail-content:not(.mm-loading-ticket-detail)");
     const date = content.locator('input[type="date"]').first();
     await date.fill("2099-01-01");
@@ -1029,12 +1055,13 @@ test("Kanban reflects a drawer status save before its background list refresh fi
   try {
     await openKanban(page);
     await kanbanCard(page, "CH-0001").getByRole("button", { name: tickets[0].subject, exact: true }).click();
-    const detail = page.getByRole("dialog", { name: tickets[0].subject, exact: true });
+    const detail = ticketWorkspace(page, tickets[0].subject);
     await expect(detail).toBeVisible();
+    await openTicketEditor(page);
     await detail.getByRole("combobox", { name: "Situação", exact: true }).selectOption("in_progress");
     await detail.getByRole("button", { name: "Salvar alterações", exact: true }).click();
-    await expect(detail.getByRole("button", { name: "Salvar alterações", exact: true })).toBeEnabled();
-    await detail.getByRole("button", { name: "Fechar detalhes", exact: true }).click();
+    await expect(detail.locator(".ticket-ws-subject .ticket-status-badge")).toHaveText("Em andamento");
+    await detail.getByRole("button", { name: "Voltar à Central de Chamados", exact: true }).click();
     await expect(kanbanColumn(page, "in_progress").getByText("CH-0001", { exact: true })).toBeVisible();
     await expectQueueCount(page, "open", 1, 1); await expectQueueCount(page, "in_progress", 2, 2);
     refreshedList.resolve();
@@ -1049,7 +1076,7 @@ test("Kanban lifecycle mode still opens the required detail command without bypa
   try {
     await openKanban(page);
     await dragTicket(page, "CH-0002", "in_progress");
-    const detail = page.getByRole("dialog", { name: tickets[1].subject, exact: true });
+    const detail = ticketWorkspace(page, tickets[1].subject);
     await expect(detail).toBeVisible();
     await expect(detail.getByRole("combobox", { name: "Próxima situação", exact: true })).toHaveValue("in_progress");
     await expectQueueCount(page, "open", 2, 2); await expectQueueCount(page, "in_progress", 1, 1);
@@ -1067,7 +1094,7 @@ test("Kanban lifecycle mode still opens the required detail command without bypa
     await expect(detail.getByRole("button", { name: "Registrando...", exact: true })).toBeDisabled();
     gate.resolve();
     await expect(detail.getByText("Ação registrada no chamado. Nenhuma alteração vinculada foi aprovada ou aplicada.", { exact: true })).toBeVisible();
-    await detail.getByRole("button", { name: "Fechar detalhes", exact: true }).click();
+    await detail.getByRole("button", { name: "Voltar à Central de Chamados", exact: true }).click();
     await expectQueueCount(page, "open", 1, 1); await expectQueueCount(page, "in_progress", 2, 2);
     await expect(kanbanColumn(page, "in_progress").getByText("CH-0002", { exact: true })).toBeVisible();
     expect(patchRequests(requests)).toEqual([]);
@@ -1202,15 +1229,15 @@ test("Kanban rejected access closes a detail opened during the pending move and 
     await kanbanCard(page, "CH-0001").getByRole("combobox").selectOption("in_progress");
     await expect(kanbanColumn(page, "in_progress").getByText("CH-0001", { exact: true })).toBeVisible();
     await kanbanCard(page, "CH-0001").getByRole("button", { name: tickets[0].subject, exact: true }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(ticketWorkspace(page)).toBeVisible();
     await expect.poll(() => requests.some(request => request.method === "GET" && request.path === "/api/organizations/1/tickets/1")).toBe(true);
     hiddenIds.add(1); patch.resolve();
     await expect(shell(page).getByRole("alert")).toContainText("Você não possui permissão para esta ação.");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(ticketWorkspace(page)).toHaveCount(0);
     await expect(kanbanCard(page, "CH-0001")).toHaveCount(0);
     detail.resolve(); await expect.poll(() => detailReleased).toBe(true);
     await expectQueueCount(page, "open", 1, 1); await expectQueueCount(page, "in_progress", 1, 1);
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(ticketWorkspace(page)).toHaveCount(0);
     await expect(kanbanCard(page, "CH-0001")).toHaveCount(0);
     expect(patchRequests(requests)).toHaveLength(1);
   } finally { patch.resolve(); detail.resolve(); }

@@ -122,6 +122,31 @@ export type TicketEvent = {
 export type TicketConversationKind = "response" | "internal";
 export type TicketConversationAudience = "ticket" | "internal";
 
+export type TicketTimelineFilter = "all" | "messages" | "changes";
+
+export type TicketTimelineItem = {
+  key: string;
+  createdAt: string | null;
+} & (
+  | { kind: "message"; message: TicketConversationMessage }
+  | {
+      kind: "activity";
+      eventType: string;
+      summary: string;
+      actor: TicketPerson | null;
+      message?: TicketConversationMessage;
+    }
+);
+
+export type TicketTimelinePage = {
+  ok: boolean;
+  conversationEnabled: boolean;
+  canViewInternal: boolean;
+  items: TicketTimelineItem[];
+  nextCursor: string | null;
+  hasMore: boolean;
+};
+
 export type TicketConversationMessage = {
   knowledge?: {articleId: string; revisionId: string; revisionNumber: number; reviewedAt: string} | null;
   id: string;
@@ -283,7 +308,7 @@ export type TicketListResponse = {
 };
 
 export type TicketDetailResponse = {
-  capabilities?: { requestIntake?: TicketIntakeCapability };
+  capabilities?: { requestIntake?: TicketIntakeCapability; canManage?: boolean; canUpload?: boolean };
   hasPendingChange?: boolean;
   closureHistory?: TicketClosure[];
   triageEnabled?: boolean;

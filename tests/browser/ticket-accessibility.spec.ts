@@ -39,6 +39,21 @@ async function setup(
           hasMore: false,
         },
       });
+    if (path.endsWith("/timeline")) {
+      const filter = new URL(req.url()).searchParams.get("filter");
+      return r.fulfill({
+        json: {
+          ok: true,
+          conversationEnabled: true,
+          canViewInternal: state.permissions.noteView,
+          items: filter === "changes" ? [] : state.messages.map(message => ({
+            kind: "message", key: `message:${message.id}`, createdAt: message.createdAt, message,
+          })),
+          hasMore: false,
+          nextCursor: null,
+        },
+      });
+    }
     if (path.endsWith("/drafts/draft-1") && req.method() === "PATCH") {
       state.patches.push({ headers: req.headers(), body: req.postDataJSON() });
       if (options.conflict && state.patches.length === 1) {
@@ -281,22 +296,29 @@ test("dialog retains focus across parent render, traps Tab and restores trigger;
   ).toBeTruthy();
 });
 
-test("dirty detail close asks before discarding and restores the trigger", async ({
+test("collapsing the panel keeps edits and returning to Central confirms discard and restores focus", async ({
   page,
 }) => {
   await setup(page);
   await page.getByRole("button", { name: "Abrir detalhes" }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Prioridade", { exact: false }).selectOption("high");
+  const workspace = page.getByRole("main", { name: "Detalhes do chamado" });
+  const details = workspace.getByRole("button", { name: "Detalhes do chamado" });
+  const back = workspace.getByRole("button", { name: "Voltar à Central de Chamados" });
+  if (await details.getAttribute("aria-expanded") === "false") await details.click();
+  await workspace.getByRole("button", { name: "Editar atendimento" }).click();
+  const priority = workspace.getByLabel("Prioridade", { exact: true });
+  await priority.selectOption("high");
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await details.click();
+  await expect(priority).toHaveValue("high");
   page.once("dialog", (d) => d.dismiss());
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("Prioridade", { exact: false })).toHaveValue(
-    "high",
-  );
+  await back.click();
+  await expect(workspace).toBeVisible();
+  await expect(priority).toHaveValue("high");
   page.once("dialog", (d) => d.accept());
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
+  await back.click();
+  await expect(workspace).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Abrir detalhes" }),
   ).toBeFocused();

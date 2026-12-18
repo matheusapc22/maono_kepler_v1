@@ -186,6 +186,8 @@ function TicketsSectionContent({
 
   const listRequestSequenceRef = useRef(0);
   const listControllerRef = useRef<AbortController | null>(null);
+  const detailExitCheck = useRef<(() => boolean) | null>(null);
+  const activeUrl = useRef(window.location.href);
   const detailRequestSequenceRef = useRef(0);
   const detailControllerRef = useRef<AbortController | null>(null);
   const organizationKeyRef = useRef(String(organizationId ?? ""));
@@ -639,18 +641,27 @@ function TicketsSectionContent({
   }, []);
 
   useEffect(() => {
-    const restore = () => {
+    const restore = (event: PopStateEvent) => {
+      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));
+      const previous = selectedTicketKeyRef.current;
+      if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== window.location.pathname)
+        && detailExitCheck.current && !detailExitCheck.current()) {
+        event.stopImmediatePropagation();
+        window.history.pushState(window.history.state, "", activeUrl.current);
+        return;
+      }
       // The parent router owns leaving this organization / returning Home.
       if (new URL(window.location.href).searchParams.get("cc_org") !== String(organizationId)) return;
-      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));
+      activeUrl.current = window.location.href;
       setFilters(next.filters); setDebouncedFilters(next.filters); setViewMode(next.view);
+      if (previous && previous === next.ticketId) return;
       setSelectedTicketId(next.ticketId); setDetail(null); setSuggestedStatus(null);
       detailControllerRef.current?.abort(); detailRequestSequenceRef.current += 1;
       if (next.ticketId) void loadDetail(next.ticketId);
     };
     if (navigation.ticketId) void loadDetail(navigation.ticketId);
-    window.addEventListener('popstate',restore);
-    return () => { window.removeEventListener('popstate',restore); detailRequestSequenceRef.current += 1; detailControllerRef.current?.abort(); };
+    window.addEventListener('popstate',restore,true);
+    return () => { window.removeEventListener('popstate',restore,true); detailRequestSequenceRef.current += 1; detailControllerRef.current?.abort(); };
   }, [organizationId, loadDetail, navigation]);
   const navigationInitialized = useRef(false);
   useEffect(() => {
@@ -659,6 +670,7 @@ function TicketsSectionContent({
       if (navigationInitialized.current) window.history.pushState(window.history.state, '', next);
       else window.history.replaceState(window.history.state, '', next);
     }
+    activeUrl.current = next;
     navigationInitialized.current = true;
   }, [debouncedFilters, viewMode, selectedTicketId, organizationId]);
 
@@ -911,6 +923,9 @@ function TicketsSectionContent({
       <TicketDetailDrawer
         key={`detail:${organizationId}:${selectedTicketId ?? "closed"}`}
         open={selectedTicketId !== null}
+        organizationName={organizationName}
+        isSuperAdmin={user?.role === "super_admin"}
+        exitCheck={detailExitCheck}
         organizationId={organizationId}
         detail={detail}
         loading={detailLoading}

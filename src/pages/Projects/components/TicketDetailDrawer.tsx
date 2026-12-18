@@ -1,19 +1,20 @@
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
-import { LoadingStatus, Skeleton, StaticLoadingText } from "../../../components/loading/Skeleton";
+import { LoadingStatus } from "../../../components/loading/Skeleton";
 import { TicketDetailSkeleton } from "./TicketLoadingSkeletons";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
-import { useTicketDialog } from "./useTicketDialog";
+import { Classification, StatusBadge, TicketDetailRail, TicketDetailWorkspace, TicketFacts, type ExitCheck, type PanelState, type TicketPanel } from "./TicketDetailWorkspace";
+import { TicketWorkspaceIcon as Icon } from "./TicketWorkspaceIcon";
 import {TicketSlaPanel} from './TicketSlaPanel';
 import {TicketChanges} from './TicketChanges';
-import { Link } from "react-router";
-import { useEffect, useRef, useState } from "react";
+
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import TicketAttachmentList from "./TicketAttachmentList";
 import TicketConversationPanel from "./TicketConversationPanel";
 import TicketErrorNotice from "./TicketErrorNotice";
 import TicketLifecyclePanel from "./TicketLifecyclePanel";
 import { ticketDraftSnapshot, ticketWriteNeedsReview } from "./ticket-command-form";
-import TicketTriageFields, { TicketIntakeSummary, TicketTriageSummary } from "./TicketTriageFields";
+import TicketTriageFields, { TicketIntakeSummary } from "./TicketTriageFields";
 import {
   buildTicketTriagePayload,
   createTicketTriageForm,
@@ -29,8 +30,10 @@ import {
 import {
   dateInputToIso,
   dateInputValue,
+  formatTicketDate,
   formatTicketDateTime,
   ticketPersonName,
+  visibleTicketAttachments,
 } from "./ticket-format";
 import {
   CATEGORY_LABELS,
@@ -47,6 +50,9 @@ import {
 type TicketDetailDrawerProps = {
   open: boolean;
   organizationId: number | string;
+  organizationName?: string | null;
+  isSuperAdmin?: boolean;
+  exitCheck?: ExitCheck;
   detail: TicketDetailResponse | null;
   loading: boolean;
   error: TicketApiError | null;
@@ -63,38 +69,20 @@ type TicketDetailDrawerProps = {
   suggestedStatus?: TicketStatus | null;
 };
 
-const EVENT_LABELS: Record<string, string> = {
-  "ticket.created": "Chamado criado",
-  "ticket.transitioned": "Etapa do atendimento alterada",
-  "ticket.closed": "Conclusão registrada",
-  "ticket.reopened": "Chamado reaberto em novo ciclo",
-  "ticket.wait.started": "Espera iniciada",
-  "ticket.wait.ended": "Espera encerrada",
-  "ticket.history.corrected": "Correção registrada no histórico",
-  "ticket.status.changed": "Situação alterada",
-  "ticket.assigned": "Atendente alterado",
-  "ticket.due.changed": "Prazo alterado",
-  "ticket.priority.changed": "Prioridade alterada",
-  "ticket.category.changed": "Domínio alterado",
-  "ticket.triage.classified": "Classificação registrada",
-  "ticket.triage.changed": "Classificação alterada",
-  "ticket.attachment.added": "Anexo adicionado",
-  "ticket.attachment.deleted": "Anexo excluído",
-  "ticket.message.created": "Resposta registrada",
-  "ticket.message.edited": "Resposta editada",
-  "ticket.note.created": "Nota interna registrada",
-  "ticket.note.edited": "Nota interna editada",
-};
+const cleanPanel: PanelState = { dirty: false, busy: false, uncertain: false };
 
 export default function TicketDetailDrawer({
   open,
   organizationId,
+  organizationName,
+  isSuperAdmin,
+  exitCheck,
   detail,
   loading,
   error,
   saving,
-  canManage,
-  canUpload,
+  canManage: manager,
+  canUpload: uploader,
   attachmentLimits,
   currentUserId,
   onClose,
@@ -123,7 +111,54 @@ export default function TicketDetailDrawer({
   function markDirty() { dirtyRef.current = true; setAttributeDraftDirty(true); }
   const formTicketKeyRef = useRef("");
   const triageEnabled = detail?.triageEnabled === true;
-  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const canManage = manager && detail?.capabilities?.canManage === true;
+  const canUpload = uploader && detail?.capabilities?.canUpload === true;
+  const canViewInternal = detail?.conversation?.permissions.noteView === true;
+  const [selected, setSelected] = useState<TicketPanel | null>(() =>
+    suggestedStatus || typeof window === "undefined" || window.innerWidth >= 1100 ? "details" : null);
+  const [slaAvailable, setSlaAvailable] = useState(true);
+  const [changesAvailable, setChangesAvailable] = useState(true);
+  const available = {
+    details: true,
+    classification: triageEnabled,
+    attachments: true,
+    sla: slaAvailable,
+    changes: changesAvailable,
+  };
+  const panel = selected && available[selected] ? selected : null;
+  const [editor, setEditor] = useState<"details" | "classification" | null>(null);
+  const [sla, setSla] = useState(cleanPanel);
+  const [changes, setChanges] = useState(cleanPanel);
+  const [attachments, setAttachments] = useState(cleanPanel);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const cycleRef = useRef<HTMLDetailsElement>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  useEffect(() => {
+    if (!canManage) {
+      setEditor(null);
+      setLifecycleDraftDirty(false);
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        setSavedDraftVersion(v => v + 1);
+      }
+    }
+  }, [canManage]);
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (!main || !panel) return;
+    const compact = window.matchMedia("(max-width: 1099px)");
+    const sync = () => { main.inert = compact.matches; };
+    sync();
+    compact.addEventListener("change", sync);
+    return () => { main.inert = false; compact.removeEventListener("change", sync); };
+  }, [panel, detail?.ticket.id]);
+  useEffect(() => {
+    const compact = window.matchMedia("(max-width: 1099px)");
+    function adapt() { if (compact.matches) setSelected(null); }
+    compact.addEventListener("change", adapt);
+    return () => compact.removeEventListener("change", adapt);
+  }, []);
 
   useEffect(() => { if (!lifecycleEnabled) setLifecycleDraftDirty(false); }, [lifecycleEnabled]);
 
@@ -136,7 +171,7 @@ export default function TicketDetailDrawer({
     dirtyRef.current = false;
     setAttributeDraftDirty(false);
     setTriageForm(createTicketTriageForm(detail.ticket));
-    setTriageEditing(false);
+    if (!editor) setTriageEditing(false);
     setTriageError(null);
     setPriorityReason("");
     setStatus(detail.ticket.status);
@@ -149,24 +184,54 @@ export default function TicketDetailDrawer({
         : "",
     );
     setSaveError(null);
-  }, [detail?.ticket, savedDraftVersion]);
+  }, [detail?.ticket, savedDraftVersion, editor]);
 
   const [conversationCloseBlocked, setConversationCloseBlocked] = useState(false);
   const [closeNotice, setCloseNotice] = useState("");
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [conversationDirty, setConversationDirty] = useState(false);
-  function requestClose() {
-    if (saving || conversationCloseBlocked) {
-      setCloseNotice("Aguarde a confirmação da operação. Se o envio ficou incerto, use Verificar envio anterior na conversa antes de fechar.");
-      return;
+  const pendingPanels = [attachments, sla, changes];
+  const busy = saving || conversationCloseBlocked || attachmentBusy || pendingPanels.some(p => p.busy || p.uncertain);
+  const dirty = attributeDraftDirty || lifecycleDraftDirty || conversationDirty || pendingPanels.some(p => p.dirty);
+  useEffect(() => { if (!busy) setCloseNotice(""); }, [busy]);
+
+  function canLeave() {
+    if (busy) {
+      setCloseNotice("Aguarde a conclusão da operação ou verifique o resultado pendente antes de sair.");
+      return false;
     }
-    setCloseNotice("");
-    if ((attributeDraftDirty || lifecycleDraftDirty || conversationDirty || attachmentBusy) &&
-        !window.confirm("Há alterações não confirmadas. Fechar pode perder esse conteúdo. Deseja fechar?")) return;
-    onClose();
+    return !dirty || window.confirm("Há alterações não confirmadas. Sair pode perder esse conteúdo. Deseja voltar à Central?");
+  }
+  function edit(target: "details" | "classification", due = false) {
+    setSelected(target);
+    setEditor(target);
+    setActionsOpen(false);
+    if (target === "classification") setTriageEditing(true);
+    requestAnimationFrame(() => {
+      const container = editorRef.current;
+      container?.scrollIntoView({ block: "start" });
+      const selector = due ? 'input[type="date"]' : target === "classification" ? ".ticket-triage-fields button" : "h3";
+      (container?.querySelector<HTMLElement>(selector) ?? container)?.focus({ preventScroll: true });
+    });
+  }
+  function showCycle() {
+    setSelected("details");
+    setActionsOpen(false);
+    requestAnimationFrame(() => {
+      if (!cycleRef.current) return;
+      cycleRef.current.open = true;
+      cycleRef.current.querySelector("summary")?.focus();
+      cycleRef.current.scrollIntoView({ block: "start" });
+    });
+  }
+  function discard() {
+    if (attributeDraftDirty && !window.confirm("Descartar as alterações dos campos deste chamado?")) return;
+    dirtyRef.current = false;
+    setAttributeDraftDirty(false);
+    setEditor(null);
+    setSavedDraftVersion(v => v + 1);
   }
 
-  useTicketDialog(open, drawerRef, requestClose);
   const { structurePending, contentPending } = useInitialLoadingPresentation({
     pending: loading,
     hasData: Boolean(detail?.ticket),
@@ -224,6 +289,7 @@ export default function TicketDetailDrawer({
       dirtyRef.current = false;
       setAttributeDraftDirty(false);
       setTriageEditing(false);
+      setEditor(null);
       setSavedDraftVersion((current) => current + 1);
     } catch (requestError) {
       setSaveError(
@@ -232,106 +298,81 @@ export default function TicketDetailDrawer({
     }
   }
 
+  const organization = organizationName?.trim() || "Organização " + organizationId;
+  const editingHere = !!editor && panel === editor;
+  const reviewUrl = detail?.changeRequest?.reviewUrl;
   return (
-    <div
-      className="ticket-drawer-overlay"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) requestClose();
-      }}
-    >
-      <aside
-        ref={drawerRef}
-        className="ticket-detail-drawer"
-        role="dialog"
-        aria-modal="true"
-        tabIndex={-1}
-        aria-labelledby="ticket-detail-title"
-      >
-        <header className="ticket-panel-header">
-          <div>
-            <span className="ticket-center-eyebrow">
-              {contentPending ? <StaticLoadingText pending={structurePending}>Detalhes do chamado</StaticLoadingText> : ticket?.code || "Detalhes do chamado"}
-            </span>
-            <h3 id="ticket-detail-title">
-              {contentPending ? <><span className="mm-sr-only">Carregando chamado...</span><Skeleton width={240} height={24} /></> : ticket?.subject || "Carregando chamado..."}
-            </h3>
-          </div>
-          <button
-            type="button"
-            className="ticket-icon-button"
-            aria-label="Fechar detalhes"
-            onClick={requestClose}
-          >
-            ×
-          </button>
-        </header>
-
-        {closeNotice ? <p role="status">{closeNotice}</p> : null}
-        <LoadingStatus loading={loading || contentPending} refreshing={Boolean(ticket) && !contentPending} label="Carregando detalhes do chamado." refreshingLabel="Atualizando versão do chamado. Seus rascunhos serão preservados." />
+    <TicketDetailWorkspace organization={organization} exitCheck={exitCheck} canLeave={canLeave}
+      pending={dirty || busy} onClose={onClose}>
+      {closeNotice && <p className="ticket-ws-warning" role="status">{closeNotice}</p>}
+      <LoadingStatus loading={loading || contentPending} refreshing={Boolean(ticket) && !contentPending} label="Carregando detalhes do chamado." refreshingLabel="Atualizando versão do chamado. Seus rascunhos serão preservados." />
         {contentPending ? <TicketDetailSkeleton triageEnabled={triageEnabled} structurePending={structurePending} /> : null}
-        {error && !ticket ? (
-          <div className="ticket-detail-error">
-            <TicketErrorNotice error={error} onRetry={onRetry} />
-          </div>
-        ) : ticket && detail ? (
-          <div className="ticket-detail-content" hidden={contentPending} style={contentPending ? { display: "none" } : undefined} aria-busy={loading || saving}>
-            {error ? <TicketErrorNotice error={error} onRetry={onRetry} /> : null}
-            <section className="ticket-detail-summary">
+      {error && !ticket ? (
+        <div className="ticket-detail-error"><TicketErrorNotice error={error} onRetry={onRetry} /></div>
+      ) : ticket && detail ? (
+        <div className="ticket-detail-content" hidden={contentPending} style={contentPending ? { display: "none" } : undefined}
+          data-panel={panel ?? "closed"} aria-busy={loading || saving}>
+          <section ref={mainRef} className="ticket-ws-main" aria-labelledby="ticket-detail-title">
+            <header className="ticket-ws-heading">
               <div>
-                <span
-                  className={`ticket-status-badge status-${ticket.status}`}
-                >
-                  {STATUS_LABELS[ticket.status]}
-                </span>
-                <span
-                  className={`ticket-priority priority-${ticket.priority}`}
-                >
-                  {PRIORITY_LABELS[ticket.priority]}
-                </span>
+                <span>{ticket.code}</span>
+                <div className="ticket-ws-subject"><h1 id="ticket-detail-title">{ticket.subject}</h1><StatusBadge ticket={ticket} /></div>
               </div>
-
-              <p>{ticket.description}</p>
-              {detail.changeRequest ? (
-                <Link className="ticket-primary-action" to={detail.changeRequest.reviewUrl}>
-                  Abrir Review
-                </Link>
-              ) : null}
-
-              <dl>
-                <div>
-                  <dt>Solicitante</dt>
-                  <dd>{ticketPersonName(ticket.createdBy)}</dd>
-                </div>
-                <div>
-                  <dt>Atendente</dt>
-                  <dd>{ticketPersonName(ticket.assignedTo)}</dd>
-                </div>
-                <div>
-                  <dt>Criado em</dt>
-                  <dd>{formatTicketDateTime(ticket.createdAt)}</dd>
-                </div>
-                <div>
-                  <dt>Atualizado em</dt>
-                  <dd>{formatTicketDateTime(ticket.updatedAt)}</dd>
-                </div>
-                <div>
-                  <dt>Prazo</dt>
-                  <dd>{formatTicketDateTime(ticket.dueAt)}</dd>
-                </div>
-                <div>
-                  <dt>{triageEnabled ? "Domínio afetado" : "Categoria"}</dt>
-                  <dd>{CATEGORY_LABELS[ticket.category]}</dd>
-                </div>
-              </dl>
-            </section>
-
-            <TicketIntakeSummary ticket={ticket} />
-            {triageEnabled ? <TicketTriageSummary ticket={ticket} people={detail.assignees} /> : null}
-
-            {canManage ? (
+              <div className="ticket-ws-actions" onBlur={e => {
+                if (!e.currentTarget.contains(e.relatedTarget)) setActionsOpen(false);
+              }} onKeyDown={e => {
+                if (e.key === "Escape" && actionsOpen) {
+                  e.preventDefault();
+                  setActionsOpen(false);
+                  e.currentTarget.querySelector("button")?.focus();
+                }
+              }}>
+                <button type="button" aria-label="Ações do chamado" aria-expanded={actionsOpen}
+                  onClick={() => setActionsOpen(!actionsOpen)}><Icon name="more" /></button>
+                {actionsOpen && <div>
+                  {canManage && <button type="button" onClick={() => edit("details")}>Editar atendimento</button>}
+                  {lifecycleEnabled && <button type="button" onClick={showCycle}>Ciclo de atendimento</button>}
+                  {reviewUrl && /^\/(?![\\/])/.test(reviewUrl) && <a href={reviewUrl}>Abrir revisão</a>}
+                  <button type="button" disabled={loading || saving} onClick={() => { setActionsOpen(false); onReload(); }}>
+                    Atualizar chamado
+                  </button>
+                </div>}
+              </div>
+            </header>
+            {error && <div className="ticket-ws-warning"><TicketErrorNotice error={error} onRetry={onRetry} /></div>}
+            <TicketConversationPanel
+              key={JSON.stringify([organizationId, ticket.id, currentUserId])}
+              refreshToken={detail}
+              onDirtyChange={setConversationDirty}
+              onCloseBlockedChange={setConversationCloseBlocked}
+              organizationId={organizationId}
+              ticket={ticket}
+              bundle={detail.conversation}
+              currentUserId={currentUserId}
+              attachmentLimits={attachmentLimits}
+              onReload={onReload}
+            />
+          </section>
+          <TicketDetailRail panel={panel} select={setSelected} available={available}
+            count={visibleTicketAttachments(detail.attachments, canViewInternal).length}>
+            <div hidden={panel !== "details"}>
+              <TicketFacts ticket={ticket} />
+              {canManage && !editingHere && <button type="button" className="ticket-ws-text-action" onClick={() => edit("details")}>
+                <Icon name="edit" />Editar atendimento
+              </button>}
+              {triageEnabled && <Classification detail={detail} compact
+                onEdit={canManage ? () => edit("classification") : undefined} />}
+              {!triageEnabled && <TicketIntakeSummary ticket={ticket} />}
+              <details className="ticket-ws-disclosure">
+                <summary>Descrição do chamado</summary>
+                <p style={{ whiteSpace: "pre-wrap" }}>{ticket.description}</p>
+              </details>
+            </div>
+            {panel === "classification" && !editingHere && <Classification detail={detail}
+              onEdit={canManage ? () => edit("classification") : undefined} />}
+            {canManage && editor && <div hidden={!editingHere} ref={editorRef} tabIndex={-1}>
               <section className="ticket-detail-management">
-                <h4>Gerenciar chamado</h4>
+                <h3 tabIndex={-1}>{editor === "classification" ? "Editar classificação" : "Editar atendimento"}</h3>
                 {lifecycleDraftDirty ? <p role="status">Conclua ou descarte o rascunho da ação de atendimento antes de salvar outros campos.</p> : null}
                 <div>
                   {!lifecycleEnabled ? <label>
@@ -426,7 +467,8 @@ export default function TicketDetailDrawer({
                     <div className="ticket-triage-edit-actions">
                       <button type="button" className="ticket-secondary-action" disabled={saving || loading || lifecycleDraftDirty}
                         onClick={() => {
-                          setTriageForm({ ...createTicketTriageForm(ticket), ...(priority !== ticket.priority || category !== ticket.category ? { priorityReason } : {}) });
+                          if (triageEditing && attributeDraftDirty && !window.confirm("Descartar as alterações de classificação?")) return;
+                          setTriageForm({ ...createTicketTriageForm(writeSnapshotRef.current || ticket), ...(priority !== ticket.priority || category !== ticket.category ? { priorityReason } : {}) });
                           setTriageError(null);
                           setTriageEditing((current) => !current);
                         }}>
@@ -463,7 +505,7 @@ export default function TicketDetailDrawer({
                   <strong>Seu rascunho foi preservado.</strong><p>Consulte a versão atual e revise os campos antes de salvar novamente.</p>
                   <button type="button" className="ticket-secondary-action" aria-disabled={loading || saving} onClick={() => { if (!loading && !saving) onReload(); }}>Consultar versão atual</button>
                   {ticket.etag && ticket !== writeSnapshotRef.current ? <>
-                    <p>Situação atual: {STATUS_LABELS[ticket.status]}. Responsável: {ticketPersonName(ticket.assignedTo)}. Prazo: {formatTicketDateTime(ticket.dueAt)}.</p>
+                    <p>Situação atual: {STATUS_LABELS[ticket.status]}. Responsável: {ticketPersonName(ticket.assignedTo)}. Prazo: {formatTicketDate(ticket.dueAt)}.</p>
                     <button type="button" className="ticket-secondary-action" disabled={loading || saving} onClick={() => { writeSnapshotRef.current = ticket; setSaveError(null); setTriageError(null); }}>Usar versão atual e manter rascunho</button>
                   </> : null}
                 </div> : null}
@@ -475,29 +517,24 @@ export default function TicketDetailDrawer({
                 >
                   {saving ? "Salvando..." : "Salvar alterações"}
                 </button>
-                {lifecycleEnabled && attributeDraftDirty ? <button type="button" className="ticket-secondary-action" disabled={saving || loading || lifecycleDraftDirty} onClick={() => { dirtyRef.current = false; setAttributeDraftDirty(false); setSavedDraftVersion((version) => version + 1); }}>Descartar rascunho dos campos</button> : null}
+                <button type="button" className="ticket-secondary-action" disabled={saving}
+                  onClick={discard}>{attributeDraftDirty ? "Descartar rascunho dos campos" : "Cancelar"}</button>
               </section>
-            ) : null}
-
-            {lifecycleEnabled ? <TicketLifecyclePanel detail={detail} canManage={canManage} saving={saving} refreshing={loading}
-              attributeDraftDirty={attributeDraftDirty} suggestedStatus={suggestedStatus} onDirtyChange={setLifecycleDraftDirty}
-              onReload={onReload} onCommand={onCommand} /> : null}
-
-            <TicketSlaPanel key={`sla:${organizationId}:${ticket.id}`} organizationId={organizationId} ticketId={ticket.id} canManage={canManage} revision={ticket.version} />
-            <TicketChanges key={`${organizationId}:${ticket.id}`} organizationId={organizationId} ticketId={ticket.id} canManage={canManage} />
-
-            <TicketConversationPanel
-              onDirtyChange={setConversationDirty}
-              onCloseBlockedChange={setConversationCloseBlocked}
-              organizationId={organizationId}
-              ticket={ticket}
-              bundle={detail.conversation}
-              currentUserId={currentUserId}
-              attachmentLimits={attachmentLimits}
-              onReload={onReload}
-            />
-
-            <TicketAttachmentList
+            </div>}
+            {lifecycleEnabled && <details hidden={panel !== "details"} className="ticket-ws-disclosure" ref={cycleRef} open={!!suggestedStatus}>
+              <summary>Ciclo de atendimento</summary>
+              <TicketLifecyclePanel detail={detail} canManage={canManage} saving={saving} refreshing={loading}
+                attributeDraftDirty={attributeDraftDirty} suggestedStatus={suggestedStatus} onDirtyChange={setLifecycleDraftDirty}
+                onReload={onReload} onCommand={onCommand} />
+            </details>}
+            {panel === "details" && <div className="ticket-ws-dates">
+              <span>Criado em {formatTicketDateTime(ticket.createdAt)}</span>
+              <span>Atualizado em {formatTicketDateTime(ticket.updatedAt)}</span>
+            </div>}
+            <div hidden={panel !== "attachments"}>
+              <TicketAttachmentList
+                active={panel === "attachments"} canViewInternal={canViewInternal}
+                onPendingChange={setAttachments}
               onBusyChange={setAttachmentBusy}
               organizationId={organizationId}
               ticket={ticket}
@@ -508,38 +545,19 @@ export default function TicketDetailDrawer({
               currentUserId={currentUserId}
               onChanged={onReload}
             />
-
-            <section className="ticket-history" aria-labelledby="ticket-history-title">
-              <header>
-                <h4 id="ticket-history-title">Histórico</h4>
-                <span>{detail.events.length}</span>
-              </header>
-
-              {detail.events.length === 0 ? (
-                <p>Nenhuma movimentação registrada.</p>
-              ) : (
-                <ol>
-                  {detail.events.map((event) => (
-                    <li key={event.id}>
-                      <span aria-hidden="true" />
-                      <div>
-                        <strong>
-                          {EVENT_LABELS[event.type] || event.type}
-                        </strong>
-                        {typeof (event.metadata?.wipException as {reason?: unknown} | undefined)?.reason === 'string' ? <p>Exceção de WIP: {String((event.metadata?.wipException as {reason: string}).reason)}</p> : null}
-                        <small>
-                          {ticketPersonName(event.actor)} ·{" "}
-                          {formatTicketDateTime(event.createdAt)}
-                        </small>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          </div>
-        ) : null}
-      </aside>
-    </div>
+            </div>
+            <div hidden={panel !== "sla"}>
+              <TicketSlaPanel organizationId={organizationId} ticketId={ticket.id} canManage={canManage}
+                revision={ticket.version} dueAt={ticket.dueAt} ticketStatus={ticket.status}
+                onEditDueDate={() => edit("details", true)} onPendingChange={setSla} onAvailabilityChange={setSlaAvailable} />
+            </div>
+            <div hidden={panel !== "changes"}>
+              <TicketChanges organizationId={organizationId} ticketId={ticket.id} canManage={canManage}
+                isSuperAdmin={isSuperAdmin} onPendingChange={setChanges} onAvailabilityChange={setChangesAvailable} />
+            </div>
+          </TicketDetailRail>
+        </div>
+      ) : null}
+    </TicketDetailWorkspace>
   );
 }
