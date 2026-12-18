@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   CF_ACCOUNT_ID, CF_API_ORIGIN, CF_PROJECT_NAME, PRODUCT_BRANCH, PRODUCTION_D1_ID,
 } from '../production-acceptance-lib.mjs';
@@ -178,6 +179,7 @@ function inspectVersion(entries, percentage) {
     new Set(entries.map(e => e.name)).size === entries.length, 'WORKER_BINDINGS');
   const binding = name => entries.find(e => e.name === name);
   const db = binding('DB');
+  check(db && (db.type !== 'd1' || db.database_id != null || db.id != null), 'WORKER_DB_UNCONFIRMED');
   check(db?.type === 'd1' && (db.database_id ?? db.id) === PRODUCTION_D1_ID &&
     (db.id === undefined || db.id === PRODUCTION_D1_ID), 'WORKER_DATABASE');
   const plain = name => binding(name)?.type === 'plain_text' ? binding(name).text : null;
@@ -194,9 +196,17 @@ function inspectVersion(entries, percentage) {
   };
 }
 
-async function readWorker(api) {
-  const active = async () => (await api(worker + '/deployments')).result.deployments?.[0];
-  const current = await active();
+// A failed read contributes a fixed local code. Other sections retain their
+// own evidence. Neither a provider message nor a credential enters the report.
+async function observe(errors, section, read) {
+  try { return await read(); }
+  catch (error) { errors[section] = error instanceof Blocked ? error.message : 'READ_UNCONFIRMED'; }
+}
+
+const fingerprint = value => createHash('sha256').update(value, 'utf8').digest('hex');
+
+async function activeDeployment(api) {
+  const current = (await api(worker + '/deployments')).result.deployments?.[0];
   check(id(current?.id) && Array.isArray(current.versions) && current.versions.length > 0, 'WORKER_DEPLOYMENT');
   const traffic = new Map();
   for (const { version_id: key, percentage } of current.versions) {
@@ -205,24 +215,45 @@ async function readWorker(api) {
     traffic.set(key, percentage);
   }
   check(Math.abs([...traffic.values()].reduce((sum, n) => sum + n, 0) - 100) < 1e-6, 'WORKER_SPLIT');
-  // An upload can be newer than the active deployment. Match the full IDs
-  // locally and never send a returned version identifier in an API path.
-  const matched = new Map();
-  await eachPage(api, 'versions', v => {
-    if (traffic.has(v.id)) matched.set(v.id, inspectVersion(v.bindings, traffic.get(v.id)));
-  }, () => matched.size === traffic.size);
-  check(matched.size === traffic.size, 'WORKER_VERSION_UNCONFIRMED');
-  const versions = [...traffic.keys()].map(key => matched.get(key));
-  const { result: triggers } = await api(worker + '/schedules');
-  check(Array.isArray(triggers.schedules) && triggers.schedules.every(s =>
-    typeof s?.cron === 'string' && s.cron.trim()), 'WORKER_SCHEDULES');
-  const after = await active();
-  check(after?.id === current.id && Array.isArray(after.versions) && after.versions.length === traffic.size &&
-    after.versions.every(v => traffic.has(v.version_id) && traffic.get(v.version_id) === v.percentage) &&
-    new Set(after.versions.map(v => v.version_id)).size === traffic.size, 'WORKER_UNSTABLE');
-  const unverified = ['onlyScheduled','consumer','production','epochFence','admission','versionMetadata'].filter(
-    field => versions.some(v => v[field] == null || v[field] === 'unknown'));
-  return { versions, schedules: triggers.schedules.length, unverified, drainProofRequired: true };
+  return { id: current.id, traffic };
+}
+
+async function readWorker(api, errors) {
+  const result = { startedAt: new Date().toISOString(), stable: null, schedules: null, versions: [], drainProofRequired: true };
+  const first = await observe(errors, 'deployment', () => activeDeployment(api));
+  if (first) {
+    result.deploymentIdSha256 = fingerprint(first.id);
+    // Retain validated traffic even if a later bindings page is unavailable.
+    const matched = new Map();
+    await observe(errors, 'versions', async () => {
+      await eachPage(api, 'versions', v => {
+        if (first.traffic.has(v.id)) matched.set(v.id, inspectVersion(v.bindings, first.traffic.get(v.id)));
+      }, () => matched.size === first.traffic.size);
+      check(matched.size === first.traffic.size, 'WORKER_VERSION_UNCONFIRMED');
+    });
+    for (const [key, percentage] of first.traffic) {
+      result.versions.push({ versionIdSha256: fingerprint(key), percentage, ...matched.get(key) });
+    }
+  }
+  // Schedules do not need a version ID. Never retry a denied endpoint.
+  await observe(errors, 'schedules', async () => {
+    const { result: triggers } = await api(worker + '/schedules');
+    check(Array.isArray(triggers.schedules) && triggers.schedules.every(s =>
+      typeof s?.cron === 'string' && s.cron.trim()), 'WORKER_SCHEDULES');
+    result.schedules = triggers.schedules.length;
+  });
+  if (first) {
+    await observe(errors, 'recheck', async () => {
+      const after = await activeDeployment(api);
+      result.stable = after.id === first.id && after.traffic.size === first.traffic.size &&
+        [...first.traffic].every(([key, pct]) => after.traffic.get(key) === pct);
+      check(result.stable, 'WORKER_UNSTABLE');
+    });
+  }
+  result.unverified = ['onlyScheduled','consumer','production','epochFence','admission','versionMetadata'].filter(
+    field => !result.versions.length || result.versions.some(v => v[field] == null || v[field] === 'unknown'));
+  result.finishedAt = new Date().toISOString();
+  return result;
 }
 
 async function readD1(api) {
@@ -243,27 +274,55 @@ async function readD1(api) {
   return { primary: true, rowsWritten: 0, ...counts };
 }
 
-export async function run(env, fetchImpl) {
-  const report = { complete: false, stage: 'dispatch', status: 'INCONCLUSIVE' };
-  try {
-    scope(env);
-    const api = reader(env, fetchImpl);
-    report.stage = 'pages';
-    report.pages = await readPages(api, env.EXPECTED_PRODUCT_SHA);
-    report.stage = 'worker';
-    report.worker = await readWorker(api);
-    report.stage = 'd1';
-    report.d1 = await readD1(api);
-    // A primary count is independent evidence, never proof of the Worker state.
-    report.queueStatus = report.d1.outstanding === 0 ? 'NO_PENDING' : 'PENDING_REVIEW_ONLY';
-    report.reviewRequired = true;
-    report.stage = 'worker';
-    check(report.worker.unverified.length === 0, 'WORKER_METADATA_INCOMPLETE');
-    report.status = report.queueStatus;
-    report.stage = 'stop';
-    report.complete = true;
-  } catch (error) {
-    report.reason = error instanceof Blocked ? error.message : 'READ_UNCONFIRMED';
+function assessShutdown({pages, worker, collection}) {
+  // No metadata-only observation can establish routing, drain or all handlers.
+  // Queue size is deliberately absent from this assessment.
+  const unverified = ['oldRoutes', 'inFlightInvocations', ...Object.keys(collection.errors)];
+  const conflicts = [];
+  if (!pages) unverified.push('pages');
+  else {
+    const admissions = [pages.configuredAdmission, pages.deployedAdmission];
+    if (admissions.includes('unknown')) unverified.push('pagesAdmission');
+    if (admissions.includes('open')) conflicts.push('PAGES_ACCEPTING');
   }
-  return report;
+  if (!worker) unverified.push('worker');
+  else {
+    unverified.push(...worker.unverified);
+    if (worker.stable !== true) unverified.push('stableDeployment');
+    if (worker.versions.length > 1) conflicts.push('SPLIT_TRAFFIC');
+    if (worker.schedules > 0) conflicts.push('SCHEDULE_PRESENT');
+    if (worker.versions.some(v => v.consumer === 'on')) conflicts.push('CONSUMER_ON');
+    if (worker.versions.some(v => v.admission === 'open')) conflicts.push('WORKER_ACCEPTING');
+  }
+  if (collection.errors.versions === 'WORKER_DATABASE') conflicts.push('WORKER_DATABASE');
+  if (collection.errors.recheck === 'WORKER_UNSTABLE') conflicts.push('WORKER_UNSTABLE');
+  return { status: 'INCONCLUSIVE', unverified: [...new Set(unverified)], conflicts };
+}
+
+export async function run(env, fetchImpl) {
+  const errors = {};
+  const collection = { status:'FAILED', pages:'NOT_READ', worker:'NOT_READ', d1:'NOT_READ', errors };
+  const report = { collection, reviewRequired: true };
+  const finish = () => ({ ...report, shutdown: assessShutdown(report) });
+  await observe(errors, 'dispatch', () => scope(env));
+  if (errors.dispatch) return finish();
+
+  const api = reader(env, fetchImpl);
+  report.pages = await observe(errors, 'pages', () => readPages(api, env.EXPECTED_PRODUCT_SHA));
+  collection.pages = report.pages ? 'COLLECTED' : 'FAILED';
+  if (!report.pages) return finish();
+
+  report.worker = await readWorker(api, errors);
+  const hasWorkerEvidence = report.worker.versions.length > 0 || report.worker.schedules !== null;
+  collection.worker = !Object.keys(errors).length ? 'COLLECTED' : (hasWorkerEvidence ? 'PARTIAL' : 'FAILED');
+
+  // The approved organization, Pages binding and primary identity gates are
+  // independent of Worker visibility. A conflicting DB binding still blocks SQL.
+  if (errors.versions !== 'WORKER_DATABASE') {
+    report.d1 = await observe(errors, 'd1', () => readD1(api));
+    collection.d1 = report.d1 ? 'COLLECTED' : 'FAILED';
+    if (report.d1) report.queueStatus = report.d1.outstanding === 0 ? 'NO_PENDING' : 'PENDING_REVIEW_ONLY';
+  }
+  collection.status = Object.keys(errors).length ? 'PARTIAL' : 'COMPLETE';
+  return finish();
 }

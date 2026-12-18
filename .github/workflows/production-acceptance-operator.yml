@@ -123,8 +123,15 @@ jobs:
           import { appendFileSync } from 'node:fs';
           const report = await getSuite('central-337-diagnostic').run(process.env, fetch);
           appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            '### #337 · Diagnóstico de leitura\n\n```json\n' + JSON.stringify(report, null, 2) + '\n```\n');
-          if (!report.complete) process.exitCode = 1;
+            '### #337 · Diagnóstico de leitura\n\n' +
+            '- Coleta **' + report.collection.status + '**\n' +
+            '- Fila **' + (report.queueStatus ?? 'UNKNOWN') + '**\n' +
+            '- Desligamento **' + report.shutdown.status + '**\n\n' +
+            'A coleta não autoriza ações. Conferir as evidências independentes antes de concluir.\n\n' +
+            '```json\n' + JSON.stringify(report, null, 2) + '\n```\n');
+          if (report.collection.status !== 'COMPLETE') process.exitCode = 1;
+          if (report.shutdown.status === 'INCONCLUSIVE')
+            console.log('::warning::Desligamento sem comprovação. Consulte as lacunas e os conflitos no resumo.');
           NODE
 
   rf20-protected:

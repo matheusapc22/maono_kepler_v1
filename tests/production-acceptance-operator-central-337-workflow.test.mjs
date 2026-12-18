@@ -57,5 +57,10 @@ test('#337 exposes exactly three fixed readers only in the final protected step'
   assert.doesNotMatch(workflow.replace(read, ''), /MAONO_337_WORKER_READ_TOKEN/);
   assert.doesNotMatch(read, /github\.token|GH_TOKEN|CLOUDFLARE_API_TOKEN|CC07_WORKER_TOKEN|BINDING_TOKEN|QA_CREDENTIALS|operator\.mjs|wrangler|^      - /m);
   contains(read, "getSuite('central-337-diagnostic').run(process.env, fetch)");
-  contains(read, 'if (!report.complete) process.exitCode = 1;');
+  contains(read, "if (report.collection.status !== 'COMPLETE') process.exitCode = 1;");
+  contains(read, "if (report.shutdown.status === 'INCONCLUSIVE')");
+  contains(read, "report.queueStatus ?? 'UNKNOWN'");
+  contains(read, '::warning::Desligamento sem comprovação');
+  assert.ok(read.indexOf('appendFileSync(process.env.GITHUB_STEP_SUMMARY') < read.indexOf('process.exitCode'));
+  assert.equal(read.match(/process\.exitCode/g)?.length, 1);
 });

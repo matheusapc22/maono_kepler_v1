@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { CF_ACCOUNT_ID, PRODUCTION_D1_ID } from '../scripts/acceptance/production-acceptance-lib.mjs';
 import { run } from '../scripts/acceptance/suites/central-337-diagnostic.mjs';
@@ -120,10 +121,12 @@ async function simulate({ extra = {}, seed = '', alter = () => {}, deny = '', cr
 test('#337 Metadata Read-Only matches the active ID, uses only approved GETs and keeps an empty queue inconclusive', async () => {
   const {report, paths} = await simulate();
   assert.deepEqual(paths.filter(p => p.startsWith('/workers/')), [W + '/deployments', V, W + '/schedules', W + '/deployments']);
-  assert.equal(report.status, 'INCONCLUSIVE');
-  assert.equal(report.reason, 'WORKER_METADATA_INCOMPLETE');
-  assert.equal(report.complete, false);
-  assert.equal(report.stage, 'worker');
+  assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+  assert.deepEqual(report.collection, {status:'COMPLETE', pages:'COLLECTED', worker:'COLLECTED', d1:'COLLECTED', errors:{}});
+  assert.equal(report.worker.stable, true);
+  assert.equal(report.worker.deploymentIdSha256, createHash('sha256').update('current').digest('hex'));
+  assert.equal(report.worker.versions[0].versionIdSha256, createHash('sha256').update(v1).digest('hex'));
+  assert.ok(report.shutdown.unverified.includes('onlyScheduled'));
   assert.equal(report.queueStatus, 'NO_PENDING');
   assert.equal(report.pages.previous, 24);
   assert.equal(report.pages.previews, 1);
@@ -148,8 +151,8 @@ test('#337 SQLite aggregates expired, live, inconsistent and queued records with
       ('e',7401,55,'delivered',NULL,NULL,datetime('now'),1);
     INSERT INTO ticket_notification_candidates VALUES('a','pending'),('d','pending');
     INSERT INTO ticket_notifications VALUES(7401,'b',52);` });
-  assert.equal(report.status, 'INCONCLUSIVE');
-  assert.equal(report.complete, false);
+  assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+  assert.equal(report.collection.status, 'COMPLETE');
   assert.equal(report.queueStatus, 'PENDING_REVIEW_ONLY');
   assert.deepEqual(report.d1, { primary:true, rowsWritten:0, outstanding:4, processing:3, live:1,
     expired:1, inconsistent:1, pending_candidate:2, with_notice:1 });
@@ -165,36 +168,50 @@ test('#337 refuses reruns, drift, other modes, control organizations and imprope
     ...['6','9','10','19','20','0','7401 OR 1=1'].map(ORG_ID => ({ORG_ID}))]) {
     const requests = [];
     const report = await run({...env,...change}, (...args) => requests.push(args));
-    assert.equal(report.complete, false);
+    assert.equal(report.collection.status, 'FAILED');
+    assert.equal(report.shutdown.status, 'INCONCLUSIVE');
     assert.equal(requests.length, 0);
   }
 });
 
-test('#337 no fallback to Editor or a second credential after 403', async () => {
-  for (const deny of [P, W + '/deployments', V, W + '/schedules', D + '/query']) {
+test('#337 denied Worker metadata retains other evidence without retry or credential fallback', async () => {
+  for (const [deny, section] of [[P,'pages'], [W + '/deployments','deployment'], [V,'versions'],
+    [W + '/schedules','schedules'], [D + '/query','d1']]) {
     const {report,paths} = await simulate({deny});
-    assert.equal(report.reason, 'ACCESS_DENIED');
-    assert.equal(report.status, 'INCONCLUSIVE');
-    assert.equal(report.complete, false);
-    assert.equal(paths.at(-1), deny);
+    assert.equal(report.collection.errors[section], 'ACCESS_DENIED');
+    assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+    assert.equal(report.collection.status, deny === P ? 'FAILED' : 'PARTIAL');
     assert.equal(paths.filter(p => p === deny).length, 1);
+    if (deny.startsWith('/workers/')) {
+      assert.equal(report.pages.previous, 24);
+      assert.equal(report.queueStatus, 'NO_PENDING');
+      assert.equal(report.d1.primary, true);
+      assert.equal(report.collection.worker, 'PARTIAL');
+      assert.equal(report.worker.schedules, section === 'schedules' ? null : 0);
+      if (section === 'schedules') assert.equal(report.worker.versions[0].consumer, 'off');
+      if (section === 'versions') assert.equal(report.worker.versions[0].percentage, 100);
+    } else assert.equal(report.queueStatus, undefined);
   }
   const {report} = await simulate({credentials:{MAONO_337_WORKER_READ_TOKEN:'fake-d1',MAONO_337_D1_READ_TOKEN:'fake-worker'}});
-  assert.equal(report.reason, 'ACCESS_DENIED');
-  assert.equal(report.stage, 'worker');
+  assert.equal(report.collection.errors.deployment, 'ACCESS_DENIED');
+  assert.equal(report.collection.errors.d1, 'ACCESS_DENIED');
+  assert.equal(report.queueStatus, undefined);
 });
 
 test('#337 rejects replicas, unknown metadata, SQL errors, missing organization and database mismatch', async () => {
   for (const extra of [{served_by_primary:false},{served_by_primary:undefined},{changed_db:true},{rows_written:1},{changes:1}]) {
     const {report} = await simulate({extra});
-    assert.equal(report.reason, 'PRIMARY_READ_UNCONFIRMED');
+    assert.equal(report.collection.errors.d1, 'PRIMARY_READ_UNCONFIRMED');
+    assert.equal(report.collection.status, 'PARTIAL');
+    assert.equal(report.worker.stable, true);
+    assert.equal(report.queueStatus, undefined);
     assert.equal(report.d1, undefined);
   }
   const {report} = await simulate({alter(path,body) { if (path === D + '/query') body.result[0].success = false; }});
-  assert.equal(report.reason, 'D1_RESULT');
-  assert.equal((await simulate({seed:'DELETE FROM organizations WHERE id=7401;'})).report.reason, 'ORG_UNCONFIRMED');
+  assert.equal(report.collection.errors.d1, 'D1_RESULT');
+  assert.equal((await simulate({seed:'DELETE FROM organizations WHERE id=7401;'})).report.collection.errors.d1, 'ORG_UNCONFIRMED');
   const mismatch = await simulate({alter(path,body) { if (path === D) body.result.uuid = 'wrong'; }});
-  assert.equal(mismatch.report.reason, 'D1_IDENTITY');
+  assert.equal(mismatch.report.collection.errors.d1, 'D1_IDENTITY');
   assert.ok(!mismatch.paths.includes(D + '/query'));
 });
 
@@ -208,9 +225,9 @@ test('#337 does not follow Pages addresses or trust unstable inventories, split 
     p => { if (p === W + '/schedules') throw new Error('private-error'); },
   ]) {
     const {report,paths} = await simulate({alter});
-    assert.equal(report.complete, false);
-    assert.equal(report.status, 'INCONCLUSIVE');
-    assert.ok(!paths.includes(D + '/query'));
+    assert.notEqual(report.collection.status, 'COMPLETE');
+    assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+    assert.equal(paths.includes(D + '/query'), report.collection.pages === 'COLLECTED');
   }
 });
 
@@ -222,8 +239,10 @@ test('#337 empty counts cannot certify suspension with aliases, opaque configura
     if (path === W + '/schedules') body.result.schedules = [{cron:'* * * * *'}];
     if (path === P + '/deployments?page=2&per_page=25') body.result[0].uses_functions = true;
   }});
-  assert.equal(report.status,'INCONCLUSIVE');
-  assert.equal(report.complete,false);
+  assert.equal(report.shutdown.status,'INCONCLUSIVE');
+  assert.equal(report.collection.status,'COMPLETE');
+  for (const conflict of ['SPLIT_TRAFFIC','SCHEDULE_PRESENT','CONSUMER_ON'])
+    assert.ok(report.shutdown.conflicts.includes(conflict));
   assert.equal(report.queueStatus,'NO_PENDING');
   assert.equal(report.reviewRequired,true);
   assert.equal(report.pages.previewSharesD1,null);
@@ -247,12 +266,12 @@ test('#337 pagination finds an older active upload without assuming handlers fro
     [W + '/deployments', V, nextPage, W + '/schedules', W + '/deployments']);
   assert.equal(report.worker.versions[0].admission, 'closed');
   assert.deepEqual(report.worker.unverified, ['onlyScheduled']);
-  assert.equal(report.status, 'INCONCLUSIVE');
-  assert.equal(report.complete, false);
+  assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+  assert.equal(report.collection.status, 'COMPLETE');
   assert.equal(report.queueStatus, 'NO_PENDING');
 });
 
-test('#337 version missing, ambiguous, wrong D1, schedule unavailable or traffic drift stops before the D1 query', async () => {
+test('#337 metadata gaps preserve independent counts, explicit database conflict blocks the queue', async () => {
   for (const [reason, alter] of [
     ['WORKER_VERSION_UNCONFIRMED', (p,b) => { if (p === V) Object.assign(b, page([newer], 1, 1)); }],
     ['DUPLICATE_OR_MISSING', (p,b) => { if (p === V) b.result[0].id = v1; }],
@@ -267,11 +286,12 @@ test('#337 version missing, ambiguous, wrong D1, schedule unavailable or traffic
     }],
   ]) {
     const {report,paths} = await simulate({alter});
-    assert.equal(report.reason, reason);
-    assert.equal(report.status, 'INCONCLUSIVE');
-    assert.equal(report.complete, false);
-    assert.equal(report.queueStatus, undefined);
-    assert.ok(!paths.includes(D + '/query'));
+    assert.ok(Object.values(report.collection.errors).includes(reason),reason);
+    assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+    assert.equal(report.collection.status, 'PARTIAL');
+    assert.equal(report.worker.stable, reason !== 'WORKER_UNSTABLE');
+    assert.equal(report.queueStatus, reason === 'WORKER_DATABASE' ? undefined : 'NO_PENDING');
+    assert.equal(paths.filter(p => p === D + '/query').length, reason === 'WORKER_DATABASE' ? 0 : 1);
   }
 });
 
@@ -288,6 +308,47 @@ test('#337 opaque and missing Worker bindings are unknown, never evidence of shu
   assert.equal(version.admission, 'unknown');
   assert.equal(version.versionMetadata, null);
   assert.deepEqual(report.worker.unverified, ['onlyScheduled','consumer','production','epochFence','admission','versionMetadata']);
-  assert.equal(report.status, 'INCONCLUSIVE');
-  assert.equal(report.complete, false);
+  assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+  assert.equal(report.collection.status, 'COMPLETE');
+});
+
+test('#337 partial Worker evidence keeps the primary count, never assumes a missing binding matches', async () => {
+  for (const missing of ['DB','deployment','schedules','versions','recheck']) {
+    const {report,paths} = await simulate({
+      seed: "INSERT INTO ticket_command_outbox VALUES('x',7401,99,'processing','private-claim',datetime('now','-1 minute'),NULL,1);",
+      alter(p,b,calls) {
+        if (missing === 'DB' && p === V) b.result[1].bindings.shift();
+        if (missing === 'deployment' && p === W + '/deployments') b.result.deployments = [];
+        if (missing === 'schedules' && p === W + '/schedules') delete b.result.schedules;
+        if (missing === 'versions' && p === V) delete b.result;
+        if (missing === 'recheck' && p === W + '/deployments' && calls.some(c => c.path === V))
+          throw new Error('private-failure');
+      },
+    });
+    assert.equal(report.collection.status, 'PARTIAL');
+    assert.equal(report.collection.pages, 'COLLECTED');
+    assert.equal(report.collection.worker, 'PARTIAL');
+    assert.equal(report.collection.d1, 'COLLECTED');
+    assert.equal(report.d1.expired, 1);
+    assert.equal(report.queueStatus, 'PENDING_REVIEW_ONLY');
+    assert.equal(paths.filter(p => p === D + '/query').length, 1);
+    assert.equal(report.shutdown.status, 'INCONCLUSIVE');
+    assert.ok(Date.parse(report.worker.startedAt) <= Date.parse(report.worker.finishedAt));
+    if (missing === 'DB') assert.equal(report.collection.errors.versions, 'WORKER_DB_UNCONFIRMED');
+    if (missing === 'recheck') {
+      assert.equal(report.worker.stable, null);
+      assert.equal(report.worker.versions[0].consumer, 'off');
+      assert.ok(report.shutdown.unverified.includes('stableDeployment'));
+    }
+  }
+});
+
+test('#337 a deployment change prevents correlation with a release record even with an empty queue', async () => {
+  const {report} = await simulate({alter(p,b,calls) {
+    if (p === W + '/deployments' && calls.some(c => c.path === V)) b.result.deployments[0].id = 'other';
+  }});
+  assert.equal(report.worker.stable, false);
+  assert.ok(report.shutdown.conflicts.includes('WORKER_UNSTABLE'));
+  assert.equal(report.queueStatus, 'NO_PENDING');
+  assert.equal(report.shutdown.status, 'INCONCLUSIVE');
 });
