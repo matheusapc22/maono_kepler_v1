@@ -27,7 +27,7 @@ Proteções recomendadas:
 
 ### Secrets
 
-O Environment usa dois secrets próprios, separados do operador de migrations:
+O fluxo genérico usa dois secrets próprios, separados do operador de migrations. A Central #337 usa os três leitores descritos na seção de diagnóstico.
 
 1. `MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN`
    - token Cloudflare dedicado;
@@ -50,7 +50,114 @@ O Environment usa dois secrets próprios, separados do operador de migrations:
 
 As contas precisam ser distintas. Cada suite valida as permissões mínimas antes de ativar feature flags.
 
-## Modos
+## Central #337 — diagnóstico somente leitura
+
+A suíte `central-337-diagnostic` fica no registro de controle da `main` e usa o
+job `central-337-inspect` do mesmo workflow. Não requer publicação de código
+do produto. A aprovação humana em `production-acceptance` cobre a leitura de
+uma organização fictícia identificada no pedido. Conferir o ID contra o
+cadastro do piloto, o SHA de controle e o do produto antes de aprovar. A
+existência da organização no D1, por si só, não comprova essa identidade.
+
+Usar somente após autorização de leitura da fila. O proprietário escolhe
+`main`, `preflight`, `PREPARE_PRODUCTION_ACCEPTANCE`, a suíte acima,
+`organization_id` e `expected_product_sha` completo de `mano_kepler_v1`.
+Deixar os demais campos vazios. Recusar se o escopo for incerto, se houver
+outra janela reservada ou se os SHAs mudarem. A aprovação é por despacho.
+Não são admitidos `run`, `closure`, debug nem reexecução.
+
+| Secret do ambiente | Alcance necessário |
+| --- | --- |
+| `MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN` | Pages Read para `maono-kepler-v1` |
+| `MAONO_337_WORKER_READ_TOKEN` | Individual Workers Metadata Read-Only para `maono-ticket-notifications` |
+| `MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN` | D1 Read para `maono_maps` |
+
+A etapa recebe só esses leitores. Sem credencial de publicação, de QA ou
+de escrita, sem fallback. Verificar as permissões efetivas na Cloudflare
+independentemente do nome de cada secret. O resumo contém apenas dados
+selecionados, sem domínios, política privada, conteúdo de chamados ou tokens.
+Não há chamada à aplicação, rota nova, execução do consumidor ou artefato bruto.
+
+- **Pages** confere a revisão canônica, o vínculo D1, o histórico paginado de
+  produção e previews, aliases e domínios. Versões anteriores com Functions
+  exigem revisão de alcance. Dados ausentes não provam isolamento.
+- **Worker** cruza os IDs completos das versões que recebem tráfego com a lista
+  paginada de versões. Confere os vínculos de cada versão ativa, a agenda e a
+  estabilidade da implantação e da divisão de tráfego. Preserva os dados
+  observados antes de uma falha e indica quais verificações ficaram pendentes.
+- **D1** valida UUID e nome. O POST em `/query` transporta um único `SELECT` fixo,
+  limitado à organização aprovada. O banco calcula o vencimento. Só aceitar o
+  primário com zero escrita. A ausência de prova do primário encerra a coleta.
+
+### Limite da leitura do Worker
+
+O leitor individual usa somente três operações GET da [especificação da Cloudflare](https://github.com/cloudflare/api-schemas/blob/main/openapi.json).
+Os caminhos são relativos a `/accounts/{account_id}` e usam o nome fixo do Worker.
+
+| Caminho | Evidência |
+| --- | --- |
+| `/workers/scripts/{nome}/deployments` | Implantação ativa e percentuais antes e depois da leitura |
+| `/workers/workers/{nome}/versions` | Lista paginada com IDs e vínculos, sem pedir módulos |
+| `/workers/scripts/{nome}/schedules` | Quantidade de agendamentos |
+
+O perfil não permite consultar o detalhe por ID. A versão mais recente pode
+estar fora de tráfego. Em caso de acesso negado, registrar a lacuna sem
+repetir a requisição ou trocar de credencial. A agenda pode ser lida mesmo
+se a consulta às versões falhar. `null` indica informação desconhecida.
+
+### Como interpretar o resumo
+
+| Campo | Interpretação |
+| --- | --- |
+| `collection.status` | `COMPLETE` se as leituras previstas retornaram dados válidos. `PARTIAL` preserva o inventário disponível e indica falhas em `collection.errors`. `FAILED` indica bloqueio no despacho ou na validação inicial do Pages. |
+| `queueStatus` | Resultado exclusivo do D1 primário. Ausência de resultado significa fila desconhecida. |
+| `shutdown.status` | `INCONCLUSIVE` enquanto faltar prova do desligamento. `shutdown.unverified` lista lacunas e `shutdown.conflicts` aponta sinais contrários, como consumidor ativo ou cron presente. |
+
+O job grava o resumo antes de sinalizar falhas de coleta. Uma coleta completa
+pode terminar com sucesso e aviso de desligamento inconclusivo. Ausência de
+handlers nos metadados e política opaca são limites da evidência disponível.
+Uma falha técnica ou resposta inconsistente torna a coleta incompleta.
+
+O diagnóstico exige despacho válido e identificação canônica do Pages.
+Com essas condições satisfeitas, uma leitura indisponível do Worker não
+impede a consulta independente ao D1 fixado. Um vínculo observado para outro
+banco bloqueia a consulta à fila. O D1 exige nome, UUID, organização aprovada,
+prova de leitura primária e zero escrita.
+
+Quando houver leitura confirmada do primário, `queueStatus` descreve apenas
+a organização consultada naquele instante. `NO_PENDING` indica fila sem
+pendências e `PENDING_REVIEW_ONLY` indica saldo a revisar. O total inclui
+reservas residuais e itens pendentes ou falhos com candidato. As demais
+contagens se sobrepõem.
+
+### Conferência do registro de publicação
+
+O leitor de metadados não consegue provar que a única entrada da versão é
+`scheduled`. `onlyScheduled` permanece nulo. Para conferir essa propriedade
+sem ampliar o token, usar um registro autêntico de uma execução protegida
+bem-sucedida que validou os handlers da versão imutável após o envio.
+
+1. Exigir a mesma conta e o mesmo Worker. Conferir a revisão do publicador
+   e o vínculo entre SHA do produto, bundle, ID da versão e validação de
+   `handlers = ["scheduled"]` com ausência de outras entradas nomeadas.
+2. Exigir `worker.stable = true`. Calcular SHA-256 sobre cada ID literal
+   em UTF-8, sem quebra de linha. Comparar com `versionIdSha256` para
+   **cada** versão em tráfego. Para um recibo da implantação atual, conferir
+   também `deploymentIdSha256` e percentuais. Uma nova implantação da mesma
+   versão pode preservar a prova dos handlers, mas exige nova leitura de tráfego.
+3. Se houver divergência ou falta de evidência, manter a conclusão inconclusiva.
+   O resumo não recebe declarações manuais de sucesso.
+
+O [armazenamento CC07](../../scripts/acceptance/cc07-store-worker-versions.mjs)
+ilustra a validação. O registro final atesta os IDs `offVersion` e `onVersion`
+verificados, não o `activeVersion` anterior nem um ID emitido antes da validação.
+O [procedimento CC07](cc07-store-worker-versions.md) pertence a outro lote.
+Um upload, um cron vazio ou um único disparo observado não comprovam exclusividade.
+Mesmo comprovada a entrada `scheduled`, conferir separadamente a remoção da
+agenda, o consumidor, o bloqueio das rotas antigas e a drenagem das invocações.
+Nenhum resultado autoriza recuperação, envio ou ativação.
+
+## Modos do fluxo genérico
 
 ### preflight
 
