@@ -8,7 +8,7 @@ import { DropboxMapConfigRepository } from '../functions/_lib/dropbox-map-config
 import { readPublishedProjectConfig } from '../functions/_lib/project-config-service.js';
 import { isSegmentedMapConfigRef } from '../functions/_lib/map-config-storage-ref.js';
 import { dropboxContentHashHex } from '../functions/_lib/dropbox-content-hash.js';
-import { openSegmentedMapConfig } from '../functions/_lib/map-config-parts.js';
+import { openSegmentedMapConfig, readMapConfigIndex, segmentedResponse } from '../functions/_lib/map-config-parts.js';
 import { openLinkedConfig } from '../functions/api/organizations/[id]/files/[fileId]/download.js';
 
 const text = new TextEncoder();
@@ -35,6 +35,10 @@ const operation = async (bytes, id, extra={}) => ({
   serialization_version:1, schema_name:'legacy-kepler', schema_version:1, config_version:'v1',
   stage:'UPLOAD_PARTS_V1', ...extra
 });
+async function readUnpublished(f, ref) {
+  const index = await readMapConfigIndex(f.env, ref);
+  return new Uint8Array(await segmentedResponse(f.env, ref.project, index).arrayBuffer());
+}
 async function upload(f, doc, id, step=65536, scope=project) {
   const bytes=text.encode(typeof doc==='string' ? doc : JSON.stringify(doc));
   const op=await operation(bytes,id,{organization_id:scope.organization_id,project_id:scope.id});
@@ -49,8 +53,8 @@ async function upload(f, doc, id, step=65536, scope=project) {
   assert.equal(verified.storageRef,artifact.storageRef);
   const repo=new DropboxMapConfigRepository(f.env);
   const ref={project:scope, storageRef:artifact.storageRef, revision:1};
-  const actual=await repo.getRevision(ref);
-  assert.deepEqual(actual.bytes,bytes);
+  assert.deepEqual(await readUnpublished(f,ref),bytes);
+  await assert.rejects(repo.getRevision(ref),{code:'MAP_CONFIG_STORAGE_INTEGRITY_MISMATCH'});
   assert.equal((await repo.getMetadata(ref)).providerHash,op.checksum);
   return { bytes, op, ref, artifact };
 }
@@ -72,7 +76,7 @@ test('zoom, metadata, changing one table and reordering tables reuse unchanged o
   assert.equal(f.calls.filter(c=>c.op==='upload').length,7);
   assert.ok(f.calls.filter(c=>c.op==='upload').every(c=>c.args.mode==='add' && c.args.strict_conflict));
   assert.equal(f.calls.filter(c=>c.op==='delete_v2').length,0);
-  assert.deepEqual((await new DropboxMapConfigRepository(f.env).getRevision(first.ref)).bytes,first.bytes);
+  assert.deepEqual(await readUnpublished(f,first.ref),first.bytes);
 });
 
 test('same root across projects or organizations cannot share objects or read other references',async t=>{
@@ -203,6 +207,25 @@ test('mixed legacy and segmented revisions, reader rollback and organization dow
   await assert.rejects(openLinkedConfig(f.env,{id:4,role:'viewer'},1,file),{status:404});
   await publish(map(12),'legacy-save-00003');
   assert.deepEqual((await repo.getRevision({project:f.project(),revision:2,storageRef:current.storage_ref})).bytes,text.encode(JSON.stringify(large)));
+});
+
+test('historical reads require the exact published revision even with no caller checksum',async t=>{
+  const f=localStorage(fixture(t));
+  f.env.PROJECT_CONFIG_PARTS_V1='true';
+  const first=map(1,'X'.repeat(5000));
+  const op=await storeConfig(f,first,'history-first-001');
+  assert.equal((await processProjectSaveOperation(f.env,{operation:op})).state,'PUBLISHED');
+  const second=await storeConfig(f,map(2,'X'.repeat(5000)),'history-second-002');
+  assert.equal((await processProjectSaveOperation(f.env,{operation:second})).state,'PUBLISHED');
+  f.env.PROJECT_CONFIG_PARTS_V1='false';
+  const repo=new DropboxMapConfigRepository(f.env);
+  const ref={project:f.project(),revision:1,storageRef:op.storage_ref};
+  assert.deepEqual((await repo.getRevision(ref)).bytes,text.encode(JSON.stringify(first)));
+  for (const overrides of [{revision:2},{revision:null},{revision:3},{checksum:second.checksum},{sizeBytes:op.size_bytes+1}]) {
+    await assert.rejects(repo.getRevision({...ref,...overrides}),{code:'MAP_CONFIG_STORAGE_INTEGRITY_MISMATCH'});
+  }
+  f.env.STORAGE_DRIVER='dropbox';
+  await assert.rejects(repo.getRevision(ref),{code:'MAP_CONFIG_STORAGE_INTEGRITY_MISMATCH'});
 });
 
 test('avoid overhead on small maps and maps without tables',async t=>{

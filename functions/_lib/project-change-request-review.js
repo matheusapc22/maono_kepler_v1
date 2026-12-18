@@ -542,7 +542,7 @@ export async function authorizeReviewBaseStream(env, request, slug, requestId) {
     throw reviewError("A revisão-base da solicitação mudou.", 409, "CHANGE_REQUEST_BASE_REVISION_CHANGED");
   }
   const ledger = await baseRevisionLedger(env, project, revision);
-  const descriptor = assembledReviewDescriptor({ project, ledger, revision, correlationId: correlationId(request) });
+  const descriptor = assembledReviewDescriptor(env, { project, ledger, revision, correlationId: correlationId(request) });
   return { ...descriptor, project, storageRef: ledger.storage_ref, checksum: ledger.checksum };
 }
 

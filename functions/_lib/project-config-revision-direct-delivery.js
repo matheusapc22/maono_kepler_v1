@@ -1,5 +1,6 @@
 import { getDropboxClient } from "./dropbox-client.js";
 import { joinDropboxPath } from "./dropbox.js";
+import { isLocalStorageMode } from "./local-storage.js";
 import {
   assertMapConfigStorageRef,
   isSegmentedMapConfigRef,
@@ -26,7 +27,7 @@ function normalizedHash(value) {
   return String(value || "").trim().toLowerCase();
 }
 
-function assertLedger(project, ledger, revision) {
+function assertLedger(project, ledger, revision, provider = "dropbox") {
   const projectId = positiveInteger(project?.id);
   const expectedRevision = positiveInteger(revision);
   if (!projectId || !expectedRevision) {
@@ -44,9 +45,9 @@ function assertLedger(project, ledger, revision) {
       { baseRevision: expectedRevision },
     );
   }
-  if (String(ledger.storage_provider || "").trim().toLowerCase() !== "dropbox") {
+  if (String(ledger.storage_provider || "").trim().toLowerCase() !== provider) {
     throw deliveryError(
-      "O storage da revisão não suporta entrega direta.",
+      "O armazenamento da revisão não corresponde ao provedor de entrega.",
       409,
       "PROJECT_CONFIG_DIRECT_PROVIDER_UNSUPPORTED",
     );
@@ -57,8 +58,8 @@ function assertLedger(project, ledger, revision) {
 
 // Never issue a provider link to a manifest. The workspace receives only the
 // logical descriptor. Its authenticated byte request rechecks this same ledger.
-export function assembledReviewDescriptor({ project, ledger, revision, correlationId }) {
-  const identity = assertLedger(project, ledger, revision);
+export function assembledReviewDescriptor(env, { project, ledger, revision, correlationId }) {
+  const identity = assertLedger(project, ledger, revision, isLocalStorageMode(env) ? "local-d1" : "dropbox");
   if (!isSegmentedMapConfigRef(ledger.storage_ref) ||
       assertMapConfigStorageRef(ledger.storage_ref, project.id, revision, project.organization_id).operationId !== ledger.save_operation_id ||
       Number(ledger.project_id) !== identity.projectId || Number(ledger.revision) !== identity.revision ||
@@ -81,7 +82,7 @@ export async function createProjectConfigRevisionDirectDescriptor(
   { project, ledger, revision, correlationId = null },
 ) {
   if (isSegmentedMapConfigRef(ledger?.storage_ref)) {
-    return assembledReviewDescriptor({ project, ledger, revision, correlationId });
+    return assembledReviewDescriptor(env, { project, ledger, revision, correlationId });
   }
   const identity = assertLedger(project, ledger, revision);
   const rootPath = String(project?.dropbox_root_path || "").trim();

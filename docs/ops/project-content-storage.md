@@ -30,6 +30,12 @@ O índice, de no máximo 64 KiB, é gravado por último e vinculado à operaçã
 - Não se compartilha conteúdo entre projetos ou organizações. O número de objetos pode crescer mesmo com menos bytes. As primeiras gravações têm o custo adicional do índice. Vários conjuntos diferentes aumentam as consultas ao Dropbox. A leitura segmentada passa pelo servidor, com impactos de tráfego, latência e subrequisições que precisam ser medidos no ambiente alvo.
 - Conferir a versão recebida por dispositivos antigos, os custos para conjuntos numerosos e as leituras de mapas grandes antes de habilitar. O caso DS-LARGE da suíte protegida usa um mapa sem conjuntos e continua esperando o descritor direto. Para testar a entrega segmentada, incluir um caso adicional com dados e validar a abertura autenticada na mesma revisão.
 
+### Custo de mapas grandes
+
+Em um ensaio local de 94 MiB com um conjunto sintético e publicação imediata, o provedor simulado recebeu 101 chamadas na criação, 55 na atualização de zoom e 25 por abertura. A segunda gravação acrescentou 3.697 bytes de índice. São contagens do ensaio, sem incluir o banco, a renovação de credenciais ou o efeito de falhas reais. Não equivalem à medição de consumo de uma conta Cloudflare.
+
+Antes de habilitar a escrita segmentada, conferir o plano e os limites efetivos de cada função. A [Cloudflare documenta](https://developers.cloudflare.com/workers/platform/limits/#subrequests) 50 subrequisições externas por execução no plano Free e 10.000 por padrão no Paid. As [Pages Functions seguem o plano de Workers](https://developers.cloudflare.com/pages/functions/pricing/). O cenário grande em uma única execução excede o orçamento do plano Free. Se o orçamento for insuficiente ou desconhecido, manter a opção desligada. Verificar também o caso com vários conjuntos, repetições após falha e os limites dos workers de recuperação.
+
 ## Validação, implantação e reversão
 
 1. Rodar `npm run test:project-storage`, testes de regressão do salvamento, prévias, acesso e documentos, lint e build. Conferir consumo com os dados sintéticos. Testar retomada após perda do recibo, falha do provedor e mudança das opções em andamento.

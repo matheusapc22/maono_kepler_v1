@@ -1,6 +1,7 @@
 import {errorResponseFromError,jsonResponse,methodNotAllowed} from "../../../../_lib/http.js";
 import {requireSession} from "../../../../_lib/auth.js";
 import {requirePermission} from "../../../../_lib/permissions.js";
+import {isInternalOrganizationFile} from "../../../../_lib/project-internal-files.js";
 import {publicProject} from "../../../../_lib/projects.js";
 import {reserveProjectCreation,authorizeProjectCreation} from "../../../../_lib/project-creation-reservation.js";
 import {resolveMapConfigRepository} from "../../../../_lib/map-config-repository-factory.js";
@@ -41,7 +42,7 @@ export async function onRequest(context) {
     const file=await env.DB.prepare(`SELECT f.*,o.dropbox_root_path AS organization_root,o.active AS organization_active
       FROM organization_files f JOIN organizations o ON o.id=f.organization_id
       WHERE f.id=? AND f.organization_id=?`).bind(Number(params.id),orgId).first();
-    if(!file)throw fail("Arquivo não encontrado.",404,"ORGANIZATION_FILE_NOT_FOUND");
+    if(!file || isInternalOrganizationFile(file))throw fail("Arquivo não encontrado.",404,"ORGANIZATION_FILE_NOT_FOUND");
     if(!file.active || !file.organization_active || file.deleted_at)throw fail("Arquivo ou organização inativa.",409,"ORGANIZATION_FILE_INACTIVE");
     if(!/\.json$/i.test(file.file_name))throw fail("Somente mapas JSON podem virar projetos.",400,"ORGANIZATION_FILE_NOT_JSON");
     const sourcePath=String(file.dropbox_path),root=String(file.organization_root).replace(/\/+$/g,"");

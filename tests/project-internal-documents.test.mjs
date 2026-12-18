@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { persistenceFixture } from "./helpers/project-persistence-fixture.mjs";
+import { documents } from "../functions/_lib/organization-management-service.js";
 import { onRequest as files } from "../functions/api/organizations/[id]/files.js";
 import { onRequest as edit } from "../functions/api/organizations/[id]/files/[fileId].js";
 import { onRequest as download } from "../functions/api/organizations/[id]/files/[fileId]/download.js";
@@ -67,6 +68,23 @@ test("document pagination, search, trash and facets only count non-reserved phys
     const search = await (await call(f, files, "", url + "&search=alias")).json();
     assert.equal(search.pagination.total, 0);
   }
+});
+
+test("organization management excludes private aliases before pagination", async t => {
+  const f = fixture(t);
+  const insert = f.db.prepare("INSERT INTO organization_files(organization_id,name,file_name,dropbox_path) VALUES(1,?,?,?)");
+  for (let i = 0; i < 19; i++) insert.run("report-" + i, "report.pdf", root + i + ".pdf");
+  const first = await documents(f.env, 1, "https://local.invalid/?page=1");
+  const last = await documents(f.env, 1, "https://local.invalid/?page=2");
+  assert.equal(first.hasMore, true);
+  assert.equal(first.files.length, 20);
+  assert.equal(last.hasMore, false);
+  assert.equal(last.files.length, 1);
+  for (const file of [...first.files, ...last.files]) {
+    assert.ok(file.id === 4 || file.id === 5 || file.id > 15);
+    assert.ok(!("dropbox_path" in file) && !("file_name" in file));
+  }
+  assert.equal(f.calls.length, 0);
 });
 
 test("existing document IDs cannot expose or change internal storage even for the owner", async t => {

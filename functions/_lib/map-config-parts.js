@@ -249,18 +249,19 @@ export function segmentedResponse(env, project, index) {
   } });
 }
 
-export async function openSegmentedMapConfig(env, options) {
+export async function openSegmentedMapConfig(env, { project, revision, storageRef, checksum, sizeBytes }) {
   // An operation URI is deliberately independent of its revision number.
-  // Published routes must check that mapping in the immutable revision ledger.
-  if (options.revision != null) {
-    const { project, revision, storageRef, checksum, sizeBytes } = options;
-    const ref = assertMapConfigStorageRef(storageRef, project.id, revision, project.organization_id);
-    const row = await getProjectConfigRevision(env, project.id, revision);
-    if (!row?.published_at || row.status !== "READY" || row.storage_ref !== storageRef ||
-        row.save_operation_id !== ref.operationId || row.storage_provider !== (isLocalStorageMode(env) ? "local-d1" : "dropbox") ||
-        row.checksum_algorithm !== "dropbox-content-hash" || row.checksum !== checksum ||
-        row.size_bytes !== Number(sizeBytes)) throw integrity();
-  }
-  const index = await readMapConfigIndex(env, options);
-  return segmentedResponse(env, options.project, index);
+  // The ledger binds every published read, even when an older caller has only
+  // a historical reference. Unpublished recovery uses readMapConfigIndex.
+  const ref = assertMapConfigStorageRef(storageRef, project.id, revision, project.organization_id);
+  if (!ref.manifestHash || revision == null) throw integrity();
+  const row = await getProjectConfigRevision(env, project.id, revision);
+  if (!row?.published_at || row.status !== "READY" || row.storage_ref !== storageRef ||
+      row.save_operation_id !== ref.operationId || row.storage_provider !== (isLocalStorageMode(env) ? "local-d1" : "dropbox") ||
+      row.checksum_algorithm !== "dropbox-content-hash" || !SHA.test(row.checksum) ||
+      !Number.isSafeInteger(row.size_bytes) || row.size_bytes < 1 ||
+      (checksum != null && row.checksum !== checksum) ||
+      (sizeBytes != null && row.size_bytes !== Number(sizeBytes))) throw integrity();
+  const index = await readMapConfigIndex(env, { project, storageRef, checksum: row.checksum, sizeBytes: row.size_bytes });
+  return segmentedResponse(env, project, index);
 }

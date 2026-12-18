@@ -7,7 +7,9 @@ const reserved = [
 ];
 
 export function isProjectInternalFile(path) {
-  const name = String(path ?? "").split(/[\\/]/).pop().trim().normalize("NFC");
+  // The Dropbox deletion adapter removes trailing slashes from stored paths.
+  // Apply the same normalization before checking a legacy alias.
+  const name = String(path ?? "").trim().replace(/\/+$/g, "").split(/[\\/]/).pop().trim().normalize("NFC");
   return reserved.some(pattern => pattern.test(name));
 }
 

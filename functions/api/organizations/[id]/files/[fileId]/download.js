@@ -72,7 +72,9 @@ function verifiedJsonBody(source, size, checksum) {
 
 async function openRevision(env, project, ref) {
   const storageRef = project.config_storage_ref, checksum = project.config_checksum, sizeBytes = project.config_size_bytes;
-  if (ref.manifestHash) return openSegmentedMapConfig(env, { project, storageRef, checksum, sizeBytes });
+  if (ref.manifestHash) return openSegmentedMapConfig(env, {
+    project, revision: project.config_revision, storageRef, checksum, sizeBytes,
+  });
   const name = resolveMapConfigStorageFileName({ project, storageRef, revision: project.config_revision });
   const upstream = await downloadDropboxBinaryFile(env, project.dropbox_root_path, name);
   if (!isLocalStorageMode(env)) {
@@ -108,14 +110,17 @@ export async function openLinkedConfig(env, user, organizationId, file) {
   const provider = isLocalStorageMode(env) ? "local-d1" : "dropbox";
   if (project.config_storage_provider !== provider || project.config_checksum_algorithm !== "dropbox-content-hash" ||
       project.config_storage_provider_hash !== project.config_checksum) throw integrityError();
-  const published = await getDb(env).prepare(
-    `SELECT 1 FROM project_config_revisions
-     WHERE project_id=? AND revision=? AND status='READY' AND published_at IS NOT NULL
-       AND save_operation_id=? AND storage_ref=? AND storage_provider=?
-       AND checksum_algorithm='dropbox-content-hash' AND checksum=? AND size_bytes=?`,
-  ).bind(project.id, project.config_revision, ref.operationId, project.config_storage_ref, provider,
-    project.config_checksum, project.config_size_bytes).first();
-  if (!published) throw integrityError();
+  // The assembled reader checks its own revision ledger before fetching parts.
+  if (!ref.manifestHash) {
+    const published = await getDb(env).prepare(
+      `SELECT 1 FROM project_config_revisions
+       WHERE project_id=? AND revision=? AND status='READY' AND published_at IS NOT NULL
+         AND save_operation_id=? AND storage_ref=? AND storage_provider=?
+         AND checksum_algorithm='dropbox-content-hash' AND checksum=? AND size_bytes=?`,
+    ).bind(project.id, project.config_revision, ref.operationId, project.config_storage_ref, provider,
+      project.config_checksum, project.config_size_bytes).first();
+    if (!published) throw integrityError();
+  }
   try { return await openRevision(env, project, ref); }
   catch (error) {
     if (error.code === "MAP_CONFIG_STORAGE_INTEGRITY_MISMATCH") throw integrityError();

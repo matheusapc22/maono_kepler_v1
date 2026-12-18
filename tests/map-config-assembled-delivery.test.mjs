@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { persistenceFixture } from "./helpers/project-persistence-fixture.mjs";
+import { localStorage } from "./helpers/project-save-operation-fixture.mjs";
 import { config, create, request, update } from "./helpers/durable-project-http.mjs";
 import { onRequest as projectStream } from "../functions/api/projects/[slug]/config-stream.js";
 import { onRequest as review } from "../functions/api/projects/[slug]/change-requests/[id]/review.js";
@@ -12,8 +13,9 @@ const negotiate = { "X-Maono-Accept-Config-Transport": "assembled" };
 const pin = { "X-Maono-Expected-Project-Id": "1", "X-Maono-Expected-Config-Revision": "1" };
 const noPrivateData = /parts-v1|project-config:|\.maono-part-|\/offline\/a|[a-f0-9]{64}|downloadUrl/;
 
-async function fixture(t, segmented = true) {
+async function fixture(t, segmented = true, local = false) {
   const f = persistenceFixture(t);
+  if (local) localStorage({ env: f.env, sqlite: f.db });
   f.env.PROJECT_CONFIG_PARTS_V1 = String(segmented);
   f.map = config("área 🗺️");
   // Use the same non-trivial table with either writer. Tiny JSON is allowed
@@ -96,6 +98,26 @@ test("assembled: a project pointer with a different revision cannot expose the o
   const before = f.calls.length;
   assert.equal((await f.read(f.url, negotiate)).status, 409);
   assert.equal(f.calls.length, before);
+});
+
+test("assembled: local-d1 review reads a historical base and rejects a different provider before any download", async t => {
+  const f = await fixture(t, true, true);
+  f.env.PROJECT_CONFIG_PARTS_V1 = "false";
+  assert.equal((await update(f, config("second"))).data.operation.state, "PUBLISHED");
+  const workspace = await f.read(f.reviewUrl);
+  assert.equal(workspace.status, 200);
+  const { review } = await workspace.json();
+  assert.equal(review.base.delivery.transport, "assembled");
+  assert.equal(review.base.delivery.revision, 1);
+  assert.equal(review.project.currentRevision, 2);
+  const url = f.reviewUrl + "?delivery=assembled";
+  const response = await f.read(url, pin);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), f.map);
+  f.env.STORAGE_DRIVER = "dropbox";
+  assert.equal((await f.read(f.reviewUrl)).status, 409);
+  assert.equal((await f.read(url, pin)).status, 409);
+  assert.equal(f.calls.length, 0);
 });
 
 test("assembled: a damaged part cannot become a successful map or an external URL", async t => {

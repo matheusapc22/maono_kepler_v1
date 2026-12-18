@@ -191,8 +191,7 @@ export class DropboxMapConfigRepository {
       const current = project.config_storage_ref === storageRef;
       const response = isSegmentedMapConfigRef(storageRef)
         ? await openSegmentedMapConfig(this.env, {
-            project, storageRef,
-            revision: current || checksum != null ? revision : null,
+            project, storageRef, revision,
             checksum: checksum ?? (current ? project.config_checksum : null),
             sizeBytes: sizeBytes ?? (current ? project.config_size_bytes : null),
           })
