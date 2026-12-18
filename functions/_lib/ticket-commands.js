@@ -73,15 +73,15 @@ export function isTicketCommandsEnabled(env) {
 export async function getTicketCommandCapability(env, organizationId) {
   if (!isTicketCommandsEnabled(env) || !isTicketTriageEnabled(env)) return false;
   try {
-    const columns = await getTableColumns(env, "organization_tickets");
+    const tables = Object.entries(COMMAND_TABLE_COLUMNS);
+    const [columns, eventColumns, ...commandColumns] = await Promise.all([
+      getTableColumns(env, "organization_tickets"),
+      getTableColumns(env, "ticket_events"),
+      ...tables.map(([table]) => getTableColumns(env, table)),
+    ]);
     if (![...TICKET_TRIAGE_COLUMNS, ...COMMAND_COLUMNS].every((column) => columns.has(column))) return false;
-    const eventColumns = await getTableColumns(env, "ticket_events");
     if (!["command_id", "entity_version", "corrects_event_id"].every((column) => eventColumns.has(column))) return false;
-    for (const [table, expected] of Object.entries(COMMAND_TABLE_COLUMNS)) {
-      if (!(await tableExists(env, table))) return false;
-      const actual = await getTableColumns(env, table);
-      if (!expected.every((column) => actual.has(column))) return false;
-    }
+    if (!tables.every(([, expected], i) => expected.every(column => commandColumns[i].has(column)))) return false;
     const schemaObjects = await getDb(env).prepare("SELECT type, name FROM sqlite_master WHERE type IN ('trigger','index')").all();
     const present = new Set((schemaObjects?.results || []).map((row) => `${row.type}:${row.name}`));
     if (!REQUIRED_TRIGGERS.every((name) => present.has(`trigger:${name}`)) ||
@@ -151,14 +151,16 @@ async function pendingChange(env, organizationId, ticketId) {
       AND status NOT IN ('applied','rejected','superseded') LIMIT 1`).bind(organizationId, ticketId).first();
   return Boolean(found);
 }
-export async function readTicketLifecycleDetails(env, organizationId, ticketId) {
-  if (!(await getTicketCommandCapability(env, organizationId))) return { lifecycleEnabled: false };
-  await getTicketOrThrow(env, organizationId, ticketId);
-  const rows = await getDb(env).prepare(`SELECT cycle_number, origin, opened_at, closed_at, closure_json
-    FROM ticket_cycles WHERE organization_id = ? AND ticket_id = ? ORDER BY cycle_number DESC`).bind(organizationId, ticketId).all();
+// The caller has already loaded the active ticket and verified command readiness.
+export async function readTicketLifecycleDetails(env, { organization_id: organizationId, id: ticketId }) {
+  const [rows, hasPendingChange] = await Promise.all([
+    getDb(env).prepare(`SELECT cycle_number, origin, opened_at, closed_at, closure_json
+      FROM ticket_cycles WHERE organization_id = ? AND ticket_id = ? ORDER BY cycle_number DESC`).bind(organizationId, ticketId).all(),
+    pendingChange(env, organizationId, ticketId),
+  ]);
   return {
     lifecycleEnabled: true,
-    hasPendingChange: await pendingChange(env, organizationId, ticketId),
+    hasPendingChange,
     closureHistory: (rows?.results || []).filter((row) => row.closure_json).map((row) => ({
       cycleNumber: row.cycle_number, origin: row.origin, openedAt: row.opened_at,
       ...parseJson(row.closure_json, {}),

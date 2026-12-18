@@ -452,6 +452,7 @@ function TicketsSectionContent({
           organizationId,
           ticketId,
           controller.signal,
+          "workspace",
         );
 
         if (

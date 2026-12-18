@@ -284,7 +284,8 @@ function Conversation({
     draftId?: string | null,
     signal?: AbortSignal,
   ) => {
-    if (!enabled || !canRespond) {
+    const target = draftId ?? draftsRef.current[kindRef.current]?.id;
+    if (!enabled || !canRespond || !target) {
       setPendingUploads([]);
       return [];
     }
@@ -294,10 +295,7 @@ function Conversation({
         ticket.id,
         signal,
       );
-      const target = draftId ?? draftsRef.current[kindRef.current]?.id ?? null;
-      const filtered = target
-        ? sessions.filter((session) => session.draftId === target)
-        : [];
+      const filtered = sessions.filter((session) => session.draftId === target);
       if (!signal?.aborted && mountedRef.current) setPendingUploads(filtered);
       return filtered;
     } catch (requestError) {

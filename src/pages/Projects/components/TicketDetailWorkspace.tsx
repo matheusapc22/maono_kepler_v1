@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import Logo from "../../../assets/images/Logo_Maono.png";
 import { TicketWorkspaceIcon as Icon } from "./TicketWorkspaceIcon";
 import { formatTicketDate, formatTicketDateTime, ticketPersonName } from "./ticket-format";
 import { CATEGORY_LABELS, PRIORITY_LABELS, STATUS_LABELS, type Ticket, type TicketDetailResponse } from "./ticket-types";
@@ -68,13 +69,11 @@ export function TicketDetailWorkspace({ organization, exitCheck, canLeave, pendi
       }}>
       <header className="ticket-ws-bar">
         <span className="ticket-ws-brand">
-          <svg width="28" height="33" viewBox="0 0 28 33" fill="currentColor" aria-hidden="true">
-            <path fillRule="evenodd" d="M14 1C4 1 0 11 5 19l9 13 9-13C28 11 24 1 14 1Zm0 6a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z" />
-          </svg>Maõno
+          <img src={Logo} alt="Maõno" width="110" height="44" />
         </span>
         <button ref={back} type="button" className="ticket-ws-back" aria-label="Voltar à Central de Chamados"
           onClick={() => { if (canLeave()) onClose(); }}>
-          <Icon name="back" /> Central de Chamados
+          <Icon name="back" /><span>Central<span className="ticket-ws-back-suffix"> de Chamados</span></span>
         </button>
         <span className="ticket-ws-org" title={organization}><Icon name="building" /><span>{organization}</span></span>
       </header>

@@ -190,7 +190,7 @@ export type TicketConversationRevision = {
 
 export type TicketConversationBundle = {
   enabled: boolean;
-  schemaReady: boolean;
+  schemaReady?: boolean;
   permissions: {
     comment: boolean;
     noteView: boolean;
@@ -308,7 +308,14 @@ export type TicketListResponse = {
 };
 
 export type TicketDetailResponse = {
-  capabilities?: { requestIntake?: TicketIntakeCapability; canManage?: boolean; canUpload?: boolean };
+  capabilities?: {
+    requestIntake?: TicketIntakeCapability;
+    canManage?: boolean;
+    canUpload?: boolean;
+    slaEnabled?: boolean;
+    changesEnabled?: boolean;
+  };
+  timeline?: TicketTimelinePage;
   hasPendingChange?: boolean;
   closureHistory?: TicketClosure[];
   triageEnabled?: boolean;

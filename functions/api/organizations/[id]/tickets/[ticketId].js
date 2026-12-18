@@ -4,6 +4,9 @@ import {
   isTicketTriageEnabled,
 } from "../../../../_lib/ticket-triage.js";
 import { getTicketReviewLink } from "../../../../_lib/project-change-request-inbox.js";
+import { cc08Enabled } from "../../../../_lib/project-change-request-lifecycle.js";
+import { isTicketSlaEnabled } from "../../../../_lib/ticket-sla.js";
+import { listTicketTimeline } from "../../../../_lib/ticket-timeline.js";
 import {
   assertTicketCommandReady, executeTicketUpdate, isTicketCommandsEnabled,
 } from "../../../../_lib/ticket-commands.js";
@@ -72,6 +75,16 @@ async function detailActions(env, user, context, visibility) {
   };
 }
 
+async function initialTimeline(env, context) {
+  try {
+    return await listTicketTimeline(env, context, new URLSearchParams());
+  } catch (error) {
+    // If only the history read fails, the workspace can retry its dedicated GET.
+    if (error?.status && error.status < 500) throw error;
+    return null;
+  }
+}
+
 export async function onRequestGet({ env, request, params }) {
   env = withRequestSchema(env);
   try {
@@ -92,10 +105,10 @@ export async function onRequestGet({ env, request, params }) {
       },
     );
 
-    await getOrganizationOrThrow(env, organizationId);
-    await ensureTicketCenterSchema(env);
+    await Promise.all([getOrganizationOrThrow(env, organizationId), ensureTicketCenterSchema(env)]);
     const access = await requireTicketAccess(env, organizationId, ticketId, user, "ticket.view");
-    if (isTicketCommandsEnabled(env)) {
+    const commandsReady = isTicketCommandsEnabled(env);
+    if (commandsReady) {
       await assertTicketCommandReady(env, organizationId);
     } else if (!isTicketTriageEnabled(env) || await getTicketTriageCapability(env)) {
       await migrateLegacyTickets(env, organizationId, user.id);
@@ -104,16 +117,26 @@ export async function onRequestGet({ env, request, params }) {
     const conversationContext = await resolveTicketConversationContext(
       env, organizationId, ticketId, user, { ticketView: true },
     );
-    const [changeRequest, conversation, actions] = await Promise.all([
-      getTicketReviewLink(env, request, organizationId, ticketId),
-      readTicketConversationBundle(env, conversationContext),
-      detailActions(env, user, conversationContext, access.ticket.visibility),
-    ]);
-    const detail = await getTicketDetails(env, organizationId, ticketId, {
-      canViewInternal: conversationContext.noteView, conversationEnabled: conversation.enabled, user,
+    // Only this view replaces the legacy event and message lists with one authorized page.
+    const workspace = new URL(request.url).searchParams.get("view") === "workspace";
+    const bundle = readTicketConversationBundle(env, conversationContext, { workspace });
+    const readDetail = conversationEnabled => getTicketDetails(env, organizationId, ticketId, {
+      canViewInternal: conversationContext.noteView, user, commandsReady, workspace, conversationEnabled,
     });
+    const [changeRequest, conversation, actions, detail, timeline] = await Promise.all([
+      getTicketReviewLink(env, request, organizationId, ticketId),
+      bundle,
+      detailActions(env, user, conversationContext, access.ticket.visibility),
+      workspace ? readDetail(false) : bundle.then(({ enabled }) => readDetail(enabled)),
+      workspace ? initialTimeline(env, conversationContext) : null,
+    ]);
+    if (workspace) {
+      actions.slaEnabled = isTicketSlaEnabled(env, organizationId);
+      actions.changesEnabled = cc08Enabled(env);
+    }
     const response = jsonResponse({
       ok: true, ...detail, capabilities: { ...detail.capabilities, ...actions }, changeRequest, conversation,
+      ...(timeline && { timeline: { ok: true, ...timeline } }),
     });
     response.headers.set("Cache-Control", "private, no-store");
     if (detail.lifecycleEnabled) {

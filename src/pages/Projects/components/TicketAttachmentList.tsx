@@ -190,9 +190,11 @@ export default function TicketAttachmentList({
   }, [canAttach, organizationId, ticket.id]);
 
   useEffect(() => {
+    if (!active || operation.current) return;
     void refreshPendingUploads();
-    return () => sessionRead.current?.abort();
-  }, [refreshPendingUploads, currentUserId]);
+    const read = sessionRead.current;
+    return () => read?.abort();
+  }, [active, refreshPendingUploads, currentUserId]);
   useEffect(() => () => {
     operation.current?.abort();
     operation.current = null;

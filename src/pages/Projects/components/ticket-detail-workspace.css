@@ -64,17 +64,11 @@
   background: #09121b;
 }
 .ticket-ws-brand {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 25px;
-  color: var(--ws-gold);
-  line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -.04em;
-  padding-right: 32px;
+  flex: none;
+  padding-right: 22px;
   border-right: 1px solid var(--ws-line);
 }
+.ticket-ws-brand img { display: block; object-fit: contain; }
 .ticket-ws-org {
   display: flex;
   gap: 10px;
@@ -265,8 +259,8 @@
 @media (max-width: 679px) {
   .ticket-workspace { --ticket-main-padding: 14px; --ticket-rail: 56px; font-size: 15px; }
   .ticket-ws-bar { height: 52px; gap: 6px; padding: 0 10px; }
-  .ticket-ws-brand { font-size: 0; padding-right: 6px; gap: 0; }
-  .ticket-ws-brand svg { width: 22px; }
+  .ticket-ws-brand { padding-right: 6px; }
+  .ticket-ws-brand img { width: clamp(70px, 22vw, 90px); height: auto; }
   .ticket-workspace .ticket-ws-back { padding: 4px; font-size: 14px; gap: 5px; flex-shrink: 0; }
   .ticket-ws-org { max-width: 34%; padding: 6px; font-size: 12px; gap: 4px; }
   .ticket-ws-org svg { width: 16px; }
@@ -284,6 +278,10 @@
   .ticket-ws-class-list svg { left: 0; }
   .ticket-ws-class-list dd { font-size: 16px; }
   .ticket-workspace:not(:has([data-panel="closed"])) .ticket-ws-main { visibility: hidden; }
+}
+@media (max-width: 419px) {
+  .ticket-ws-back-suffix { display: none; }
+  .ticket-ws-org { max-width: 44%; }
 }
 @media (max-height: 460px) {
   .ticket-ws-rail { overflow-y: auto; padding-block: 4px; gap: 2px; }

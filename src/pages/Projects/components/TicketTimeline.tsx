@@ -31,7 +31,9 @@ const filters = [
 ] as const;
 
 export function TicketTimeline(props: TimelineProps) {
-  const [filter, setFilter] = useState<TicketTimelineFilter>("all");
+  // An explicit filter change must fetch fresh data, even when returning to “Tudo”.
+  const [selection, setFilter] = useState<TicketTimelineFilter>();
+  const filter = selection ?? "all";
   return (
     <section className="ticket-timeline" aria-labelledby="ticket-history-title">
       <div className="ticket-timeline-heading">
@@ -42,14 +44,15 @@ export function TicketTimeline(props: TimelineProps) {
               type="button"
               key={value}
               aria-pressed={filter === value}
-              onClick={() => setFilter(value)}
+              onClick={() => { if (filter !== value) setFilter(value); }}
             >
               {label}
             </button>
           ))}
         </div>
       </div>
-      <TimelineFeed key={filter} {...props} filter={filter} />
+      <TimelineFeed key={filter} {...props} filter={filter}
+        initialPage={selection === undefined ? props.refreshToken?.timeline : undefined} />
     </section>
   );
 }
@@ -69,9 +72,9 @@ function readingPosition(view: HTMLElement, older: boolean): Anchor | null {
 }
 
 function TimelineFeed({
-  organizationId, ticket, filter, refreshToken, renderMessage,
+  organizationId, ticket, filter, refreshToken, renderMessage, initialPage,
   conversationEnabled, canViewInternal, onAccessChange, onVerified,
-}: TimelineProps & { filter: TicketTimelineFilter }) {
+}: TimelineProps & { filter: TicketTimelineFilter; initialPage?: TicketTimelinePage }) {
   const view = useRef<HTMLDivElement>(null);
   const anchor = useRef<Anchor | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -79,7 +82,7 @@ function TimelineFeed({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  async function load(older = false) {
+  async function load(older = false, included?: TicketTimelinePage) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -101,7 +104,7 @@ function TimelineFeed({
           !conversationEnabled || (!canViewInternal &&
             (message.kind === "internal" || message.audience === "internal"))
         ));
-      let incoming = await fetchPage(older ? page?.nextCursor : null);
+      let incoming = included ?? await fetchPage(older ? page?.nextCursor : null);
       if (signal.aborted) return;
       if (accessChanged(incoming)) return invalidate();
 
@@ -133,9 +136,9 @@ function TimelineFeed({
   const refresh = useRef(load);
   refresh.current = load;
   useEffect(() => {
-    void refresh.current();
+    void refresh.current(false, initialPage);
     return () => request.current?.abort();
-  }, [organizationId, ticket.id, refreshToken, conversationEnabled, canViewInternal]);
+  }, [organizationId, ticket.id, refreshToken, conversationEnabled, canViewInternal, initialPage]);
 
   useLayoutEffect(() => {
     const viewport = view.current;

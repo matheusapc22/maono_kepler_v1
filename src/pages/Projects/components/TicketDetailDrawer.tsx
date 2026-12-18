@@ -118,12 +118,14 @@ export default function TicketDetailDrawer({
     suggestedStatus || typeof window === "undefined" || window.innerWidth >= 1100 ? "details" : null);
   const [slaAvailable, setSlaAvailable] = useState(true);
   const [changesAvailable, setChangesAvailable] = useState(true);
+  const slaEnabled = detail?.capabilities?.slaEnabled !== false;
+  const changesEnabled = detail?.capabilities?.changesEnabled !== false;
   const available = {
     details: true,
     classification: triageEnabled,
     attachments: true,
-    sla: slaAvailable,
-    changes: changesAvailable,
+    sla: slaEnabled && slaAvailable,
+    changes: changesEnabled && changesAvailable,
   };
   const panel = selected && available[selected] ? selected : null;
   const [editor, setEditor] = useState<"details" | "classification" | null>(null);
@@ -235,6 +237,7 @@ export default function TicketDetailDrawer({
   const { structurePending, contentPending } = useInitialLoadingPresentation({
     pending: loading,
     hasData: Boolean(detail?.ticket),
+    contentDelayMs: 0,
     // The drawer is keyed by organization and selected ticket in its owner.
     scopeKey: String(organizationId),
     failed: Boolean(error),
@@ -546,15 +549,15 @@ export default function TicketDetailDrawer({
               onChanged={onReload}
             />
             </div>
-            <div hidden={panel !== "sla"}>
+            {slaEnabled && <div hidden={panel !== "sla"}>
               <TicketSlaPanel organizationId={organizationId} ticketId={ticket.id} canManage={canManage}
                 revision={ticket.version} dueAt={ticket.dueAt} ticketStatus={ticket.status}
                 onEditDueDate={() => edit("details", true)} onPendingChange={setSla} onAvailabilityChange={setSlaAvailable} />
-            </div>
-            <div hidden={panel !== "changes"}>
+            </div>}
+            {changesEnabled && <div hidden={panel !== "changes"}>
               <TicketChanges organizationId={organizationId} ticketId={ticket.id} canManage={canManage}
                 isSuperAdmin={isSuperAdmin} onPendingChange={setChanges} onAvailabilityChange={setChangesAvailable} />
-            </div>
+            </div>}
           </TicketDetailRail>
         </div>
       ) : null}

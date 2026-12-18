@@ -396,8 +396,10 @@ export async function listTicketDrafts(env, context) {
   return output;
 }
 
-export async function readTicketConversationBundle(env, context, { limit = 30 } = {}) {
-  const capability = await getTicketConversationCapability(env, context.organizationId);
+export async function readTicketConversationBundle(env, context, { limit = 30, workspace = false } = {}) {
+  const capability = workspace && !isTicketConversationsEnabled(env, context.organizationId)
+    ? { enabled: false }
+    : await getTicketConversationCapability(env, context.organizationId);
   const permissions = {
     comment: Boolean(context.ticketComment),
     noteView: Boolean(context.noteView),
@@ -415,7 +417,7 @@ export async function readTicketConversationBundle(env, context, { limit = 30 } 
     };
   }
   const [page, drafts] = await Promise.all([
-    listTicketMessages(env, context, { limit }),
+    workspace ? { messages: [], nextCursor: null, hasMore: false } : listTicketMessages(env, context, { limit }),
     listTicketDrafts(env, context),
   ]);
   return { enabled: true, schemaReady: true, permissions, ...page, drafts };

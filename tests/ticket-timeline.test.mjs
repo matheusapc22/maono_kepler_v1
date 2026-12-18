@@ -21,7 +21,8 @@ async function fixture(t, conversations = true) {
   `);
   const cookies = { owner: db.sessionCookie(1), viewer: db.sessionCookie(3) };
   async function get(query = "", role = "viewer", route = timeline, status = 200) {
-    const request = new Request("https://local.test/api/organizations/1/tickets/1/timeline?" + query, {
+    const path = route === timeline ? "/timeline" : "";
+    const request = new Request("https://local.test/api/organizations/1/tickets/1" + path + "?" + query, {
       headers: { Cookie: cookies[role] },
     });
     const response = await route({ env: db.env, params: { id: "1", ticketId: "1" }, request });
@@ -86,6 +87,12 @@ test("Timeline protege notas, anexos e cadeias de correções antes do limite e 
   const publicPage = await get("limit=4");
   assert.deepEqual(publicPage.items.map(x => x.key), ["event:1", "message:7", "message:antiga", "event:3"]);
   assert.equal(publicPage.hasMore, false);
+  const workspace = await get("view=workspace", "viewer", detail);
+  assert.deepEqual(workspace.timeline, publicPage);
+  assert.deepEqual(workspace.events, []);
+  assert.deepEqual(workspace.conversation.messages, []);
+  assert.equal(workspace.capabilities.slaEnabled, false);
+  assert.equal(workspace.capabilities.changesEnabled, false);
   assert.doesNotMatch(JSON.stringify([publicPage, await get("", "viewer", detail)]), /Segredo|reservado|ticket.note|ticket.event.corrected/);
   const internal = await get("filter=messages", "owner");
   assert.equal(internal.items.at(-1).message.attachments[0].name, "reservado.txt");
@@ -95,6 +102,7 @@ test("Timeline protege notas, anexos e cadeias de correções antes do limite e 
   env.MAONO_TICKET_CONVERSATIONS_ENABLED = "false";
   await get("cursor=" + page.nextCursor, "viewer", timeline, 409);
   assert.deepEqual((await get()).items.map(i => i.key), ["event:1"]);
+  assert.deepEqual((await get("view=workspace", "viewer", detail)).timeline, await get());
 });
 
 test("O acesso do chamado é revalidado a cada página e as ações respeitam a ACL privada", async t => {
@@ -109,5 +117,6 @@ test("O acesso do chamado é revalidado a cada página e as ações respeitam a 
   const first = await get("limit=1", "owner");
   assert.ok(first.nextCursor);
   sqlite.exec("DELETE FROM ticket_acl_entries");
+  await get("view=workspace", "owner", detail, 404);
   await get("cursor=" + first.nextCursor, "owner", timeline, 404);
 });

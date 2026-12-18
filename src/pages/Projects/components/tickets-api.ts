@@ -157,9 +157,10 @@ export function getTicketDetails(
   organizationId: number | string,
   ticketId: number | string,
   signal?: AbortSignal,
+  view?: "workspace",
 ) {
   return requestJson<TicketDetailResponse>(
-    `${ticketsPath(organizationId)}/${pathSegment(ticketId)}`,
+    `${ticketsPath(organizationId)}/${pathSegment(ticketId)}${view === "workspace" ? "?view=workspace" : ""}`,
     { signal },
   );
 }

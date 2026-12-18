@@ -404,14 +404,13 @@ export async function ensureTicketCenterSchema(env) {
     "ticket_events",
   ];
 
-  for (const table of required) {
-    if (!(await tableExists(env, table))) {
-      throw apiError(
-        "A migration 0010_ticket_center.sql ainda não foi aplicada.",
-        503,
-        "TICKET_CENTER_SCHEMA_OUTDATED",
-      );
-    }
+  const tables = await Promise.all(required.map(table => tableExists(env, table)));
+  if (!tables.every(Boolean)) {
+    throw apiError(
+      "A migration 0010_ticket_center.sql ainda não foi aplicada.",
+      503,
+      "TICKET_CENTER_SCHEMA_OUTDATED",
+    );
   }
 }
 
@@ -994,21 +993,30 @@ export async function getTicketDetails(
   env,
   organizationId,
   ticketId,
-  { canViewInternal = false, conversationEnabled = false, user = null } = {},
+  { canViewInternal = false, conversationEnabled = false, user = null, commandsReady, workspace = false } = {},
 ) {
-  const triageEnabled = await getTicketTriageCapability(env);
-  const row = await getTicketOrThrow(env, organizationId, ticketId);
-  const lifecycle = await readTicketLifecycleDetails(env, organizationId, ticketId);
-  const attachments = await listTicketAttachments(env, organizationId, ticketId, { canViewInternal });
+  const [row, triageEnabled, lifecycleEnabled] = await Promise.all([
+    getTicketOrThrow(env, organizationId, ticketId),
+    getTicketTriageCapability(env),
+    commandsReady ?? getTicketCommandCapability(env, organizationId),
+  ]);
+  const [lifecycle, projection, attachments, assignees, requestIntake, events] = await Promise.all([
+    lifecycleEnabled ? readTicketLifecycleDetails(env, row) : { lifecycleEnabled: false },
+    lifecycleEnabled ? ticketLifecycleProjection(row) : {},
+    listTicketAttachments(env, organizationId, ticketId, { canViewInternal }),
+    listTicketAssignees(env, organizationId),
+    getTicketIntakeCapability(env, organizationId, user, lifecycleEnabled),
+    workspace ? [] : listTicketEvents(env, organizationId, ticketId, { canViewInternal, conversationEnabled }),
+  ]);
 
   return {
-    ticket: { ...publicTicket({ ...row, attachments_count: attachments.length }, { triageEnabled }), ...(lifecycle.lifecycleEnabled ? await ticketLifecycleProjection(row) : {}) },
+    ticket: { ...publicTicket({ ...row, attachments_count: attachments.length }, { triageEnabled }), ...projection },
     triageEnabled,
     ...lifecycle,
-    capabilities: { requestIntake: await getTicketIntakeCapability(env, organizationId, user, lifecycle.lifecycleEnabled) },
+    capabilities: { requestIntake },
     attachments,
-    events: await listTicketEvents(env, organizationId, ticketId, { canViewInternal, conversationEnabled }),
-    assignees: await listTicketAssignees(env, organizationId),
+    events,
+    assignees,
     attachmentLimits: TICKET_ATTACHMENT_LIMITS,
   };
 }
