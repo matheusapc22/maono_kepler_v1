@@ -46,9 +46,12 @@ export function resolvePreviewPresentation({
     Boolean(previousReadyUrl) && previousReadyUrl !== currentUrl;
 
   if (normalizedStatus === "PENDING") {
-    if (["WAITING_CAPTURE", "FAILED_FINAL", "SUPERSEDED"].includes(jobState)) {
-      return previousReadyUrl ? "failed-previous-image" : jobState === "WAITING_CAPTURE" ? "missing-neutral" : "failed-neutral";
+    if (["FAILED_FINAL", "SUPERSEDED"].includes(jobState)) {
+      return previousReadyUrl ? "failed-previous-image" : "failed-neutral";
     }
+    // A save retains the old PNG while its replacement is being captured.
+    if (previousReadyUrl) return "creating-neutral";
+    if (jobState === "WAITING_CAPTURE") return "missing-neutral";
     return "generation-svg";
   }
 
@@ -66,7 +69,7 @@ export function resolvePreviewPresentation({
     if (
       sameRevision(currentRevision, generationRevision)
     ) {
-      return "generation-svg";
+      return hasUsablePreviousImage ? "creating-neutral" : "generation-svg";
     }
 
     return "loading-neutral";

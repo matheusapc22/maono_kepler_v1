@@ -243,7 +243,7 @@ test('thumbnail loading is scoped to preview, with decode/error guards and ready
   assert.match(card, /className="mm-project-card__preview"\s+aria-busy=\{previewBusy\}/);
   assert.match(card, /if \(displayedSourceRef.current !== failedUrl\) return/);
   assert.match(card, /return \(\) => \{ displayedSourceRef.current = null; \}/);
-  assert.match(card, /presentation === "loading-neutral" \? <Skeleton/);
+  assert.match(card, /presentation === "loading-neutral" && creation !== "waiting" \? <Skeleton/);
   assert.match(card, /<LoadingStatus loading=\{previewBusy\}/);
 });
 

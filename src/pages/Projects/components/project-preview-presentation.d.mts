@@ -4,6 +4,7 @@ export type PreviewPresentation =
   | "generation-svg"
   | "current-image"
   | "loading-neutral"
+  | "creating-neutral"
   | "missing-neutral"
   | "failed-previous-image"
   | "failed-neutral";

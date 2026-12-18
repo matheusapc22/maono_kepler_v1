@@ -64,6 +64,88 @@ test('immutable artifact changes decode new PNG in all tabs and preserve a previ
   await expect(page.locator('.mm-project-card__preview img.is-loaded')).toHaveAttribute('src',/artifactId=artifact-two/);
 });
 
+test('saved revision keeps the creation skeleton until the new preview decodes in all three lists', async ({ page }) => {
+  await page.addStyleTag({ content: readFileSync('src/components/loading/Skeleton.css', 'utf8') });
+  const png = await page.evaluate(async () => {
+    const record = await (window as any).previewFixture.makeRecord();
+    return Array.from(new Uint8Array(await record.blob.arrayBuffer()));
+  });
+  const requests: string[] = [];
+  let releaseImage!: () => void;
+  const imageGate = new Promise<void>(resolve => { releaseImage = resolve; });
+  await page.route('**/api/projects/synthetic/thumbnail?*', async route => {
+    const query = new URL(route.request().url()).search;
+    requests.push(query);
+    if (query.includes('artifactId=new-preview')) await imageGate;
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(png) });
+  });
+  const original = {
+    id: 19, slug: 'synthetic', name: 'Mapa sintético', organizationId: 7, favorite: true,
+    thumbnailStatus: 'READY', jobState: 'READY', configRevision: 0, thumbnailRevision: 0,
+  };
+  await page.evaluate(p => (window as any).previewFixture.renderCards([p]), original);
+  const preview = page.locator('.mm-project-card__preview');
+  await expect(preview.locator('img.is-loaded')).toHaveAttribute('src', /thumbnail\?v=0$/);
+  expect(requests).toEqual(['?v=0']);
+
+  // A completed GET must not reveal the new image before the browser decodes it.
+  const decoding = await page.evaluateHandle(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let waiting = false;
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this);
+      if (this.src.includes('artifactId=new-preview')) {
+        waiting = true;
+        await gate;
+      }
+    };
+    return {
+      waiting: () => waiting,
+      finish() { HTMLImageElement.prototype.decode = decode; release(); },
+    };
+  });
+  const pending = { ...original, thumbnailStatus: 'PENDING', jobState: 'WAITING_CAPTURE', configRevision: 1 };
+  const creating = preview.getByText('Criando nova prévia…', { exact: true });
+  const expectCreating = async () => {
+    await expect(creating).toBeVisible();
+    await expect(preview.locator('.mm-skeleton.mm-skeleton-fill')).toBeVisible();
+    await expect(preview).toHaveAttribute('aria-busy', 'true');
+    await expect(preview.locator('img.is-loaded, img[src*="?v=0"], .mm-project-card__preview-notice.is-failed')).toHaveCount(0);
+  };
+  try {
+    await page.evaluate(p => (window as any).updatePreviewFixture([p]), pending);
+    for (const tab of ['Todos os Projetos', 'Recentes', 'Favoritos']) {
+      await page.getByRole('button', { name: tab, exact: true }).click();
+      await expectCreating();
+      await expect(preview.locator('img')).toHaveCount(0);
+    }
+    await page.evaluate(p => (window as any).updatePreviewFixture([{ ...p, jobState: 'PROCESSING' }]), pending);
+    await expectCreating();
+    await expect(preview.locator('img')).toHaveCount(0);
+    expect(requests).toEqual(['?v=0']);
+    await page.evaluate(p => (window as any).updatePreviewFixture([{
+      ...p, configRevision: 1, thumbnailRevision: 1, artifactId: 'new-preview',
+    }]), original);
+    await expect(preview.locator('img.is-loading')).toHaveAttribute('src', /artifactId=new-preview$/);
+    await expectCreating();
+    releaseImage();
+    await expect.poll(() => decoding.evaluate(gate => gate.waiting())).toBe(true);
+    await expectCreating();
+    await expect(preview.locator('img')).toHaveCSS('opacity', '0');
+  } finally {
+    releaseImage();
+    await decoding.evaluate(gate => gate.finish());
+    await decoding.dispose();
+  }
+  await expect(preview.locator('img.is-loaded')).toHaveAttribute('src', /artifactId=new-preview$/);
+  await expect(preview).toHaveAttribute('aria-busy', 'false');
+  await expect(creating).toHaveCount(0);
+  await expect(preview.locator('.mm-skeleton')).toHaveCount(0);
+  expect(requests).toEqual(['?v=0', '?v=1&artifactId=new-preview']);
+});
+
 test('full 32MiB spool promotes its staged PNG atomically without charging duplicate quota',async({page})=>{
   const result=await page.evaluate(async()=>{
     const f=(window as any).previewFixture, store=f.spool.defaultPreviewSpool;
@@ -87,6 +169,71 @@ test('regular recovery sweeps an expired staged PNG even if its JSON never confi
     await f.spool.defaultPreviewSpool.list('3','7');return new Promise<number>((resolve,reject)=>{const open=indexedDB.open(f.spool.PREVIEW_SPOOL_DATABASE);open.onsuccess=()=>{const db=open.result,tx=db.transaction('staged'),request=tx.objectStore('staged').count();tx.oncomplete=()=>{db.close();resolve(request.result)};tx.onerror=()=>reject(tx.error)}});
   });expect(count).toBe(0);
 });
+test('a long capture wait stays static and lost access never reveals the retained image', async ({ page }) => {
+  await page.clock.install();
+  const project = {
+    id: 19, slug: 'synthetic', name: 'Mapa sintético', organizationId: 7,
+    configRevision: 7, thumbnailRevision: 6, artifactId: 'retained',
+    thumbnailStatus: 'PENDING', jobState: 'WAITING_CAPTURE',
+  };
+  let checks = 0;
+  const images: string[] = [];
+  await page.route('**/api/projects/synthetic/thumbnail?*', route => {
+    images.push(route.request().url());
+    return route.abort();
+  });
+  await page.route('**/api/projects/synthetic/thumbnail/status', route => {
+    checks++;
+    return checks === 1 ? route.fulfill({ json: { ok: true, ...project } })
+      : route.fulfill({ status: 403, json: { ok: false, error: { code: 'FORBIDDEN' } } });
+  });
+  await page.evaluate(p => (window as any).previewFixture.renderCards([p]), project);
+  const preview = page.locator('.mm-project-card__preview');
+  await expect(preview.getByText('Criando nova prévia…')).toBeVisible();
+  await page.clock.fastForward(8500);
+  await expect(preview.getByText('Aguardando nova prévia')).toBeVisible();
+  await expect(preview.locator('.mm-skeleton, img, .is-failed')).toHaveCount(0);
+  await expect.poll(() => checks).toBe(1);
+  await page.clock.fastForward(5000);
+  await expect(preview.getByText('Prévia indisponível')).toBeVisible();
+  await expect(preview).toHaveAttribute('aria-busy', 'false');
+  await page.clock.fastForward(60000);
+  expect(checks).toBe(2);
+  expect(images).toEqual([]);
+});
+
+test('older status responses cannot reveal the retained image or end polling after save', async ({ page }) => {
+  const project = {
+    id: 19, slug: 'synthetic', name: 'Mapa sintético', organizationId: 7,
+    configRevision: 7, thumbnailRevision: 6, artifactId: 'retained',
+    thumbnailStatus: 'PENDING', jobState: 'WAITING_CAPTURE',
+  };
+  const ready = { ...project, ok: true, thumbnailStatus: 'READY', jobState: 'READY' };
+  const responses = [
+    { ...ready, configRevision: 6 },
+    ready,
+    { ...ready, thumbnailRevision: 7, artifactId: 'current' },
+  ];
+  const images: string[] = [];
+  await page.route('**/api/projects/synthetic/thumbnail/status', route => route.fulfill({ json: responses.shift() }));
+  await page.route('**/api/projects/synthetic/thumbnail?*', route => {
+    images.push(new URL(route.request().url()).search);
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="54"/>' });
+  });
+  await page.clock.install();
+  await page.evaluate(p => (window as any).previewFixture.renderCards([p]), project);
+  const preview = page.locator('.mm-project-card__preview');
+  for (const interval of [2100, 4100, 8100]) {
+    await expect(preview.getByText('Criando nova prévia…')).toBeVisible();
+    await expect(preview.locator('img, .is-failed')).toHaveCount(0);
+    const response = page.waitForResponse('**/api/projects/synthetic/thumbnail/status');
+    await page.clock.fastForward(interval);
+    await (await response).finished();
+  }
+  await expect(preview.locator('img.is-loaded')).toHaveAttribute('src', /artifactId=current$/);
+  expect(images).toEqual(['?v=7&artifactId=current']);
+});
+
 test('neutral WAITING_CAPTURE cards discover a later READY operation without remounting',async({page})=>{
   const png=await page.evaluate(async()=>Array.from(new Uint8Array(await(await (window as any).previewFixture.makeRecord()).blob.arrayBuffer())));
   let queries=0;

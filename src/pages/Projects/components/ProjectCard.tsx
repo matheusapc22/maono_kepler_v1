@@ -1,4 +1,5 @@
 import React from "react";
+import { DEFAULT_PROLONGED_LOADING_MS } from "../../../components/loading/region-loading-policy";
 import { inspectPreviewImageFailure, type PreviewImageErrorCause } from "./preview-image-error";
 import { recordPreviewMetric } from "../../Kepler/thumbnail/preview-metrics";
 import { LoadingStatus, Skeleton } from "../../../components/loading/Skeleton";
@@ -31,6 +32,7 @@ type ProjectCardProps = {
   favoriteBusy?: boolean;
   opening?: boolean;
   initialPresentationPending?: boolean;
+  previewUnavailable?: boolean;
   onOpen?: (project: ProjectListItem) => void | Promise<void>;
   onActionsOpenChange?: (open: boolean) => void;
   onEditMetadata?: (project: ProjectListItem) => void;
@@ -78,21 +80,25 @@ function logPreviewTransition(
   });
 }
 
+const creationLabels = { creating: "Criando nova prévia", waiting: "Aguardando nova prévia" };
+
 function ProjectPreviewNeutralState({
   presentation,
   projectName,
+  creation,
 }: {
   presentation:
     | "loading-neutral"
     | "missing-neutral"
     | "failed-neutral";
   projectName: string;
+  creation: keyof typeof creationLabels | null;
 }) {
   const copy = {
     "loading-neutral": {
       icon: "▧",
-      title: "Carregando prévia",
-      description: "Preparando a imagem existente.",
+      title: creation ? creationLabels[creation] : "Carregando prévia",
+      description: creation ? "Ela aparecerá aqui assim que estiver pronta." : "Preparando a imagem existente.",
     },
     "missing-neutral": {
       icon: "◇",
@@ -113,9 +119,9 @@ function ProjectPreviewNeutralState({
       aria-label={`${copy.title} do projeto ${projectName}. ${copy.description}`}
       data-preview-state={presentation}
     >
-      {presentation === "loading-neutral" ? <Skeleton className="mm-skeleton-fill" radius={0} /> : null}
+      {presentation === "loading-neutral" && creation !== "waiting" ? <Skeleton className="mm-skeleton-fill" radius={0} /> : null}
       <span aria-hidden="true">{copy.icon}</span>
-      <strong>{copy.title}</strong>
+      <strong>{copy.title}{creation === "creating" ? "…" : ""}</strong>
       <small>{copy.description}</small>
     </div>
   );
@@ -197,6 +203,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
   favoriteBusy = false,
   opening = false,
   initialPresentationPending = false,
+  previewUnavailable = false,
   onOpen,
   onActionsOpenChange,
   onEditMetadata,
@@ -417,8 +424,9 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
     !currentImageFailed
       ? "current-image"
       : "generation-svg";
-  const previewPresentation =
-    PROJECT_PREVIEW_TRANSITION_V2_ENABLED
+  const previewPresentation = previewUnavailable
+    ? "failed-neutral"
+    : PROJECT_PREVIEW_TRANSITION_V2_ENABLED
       ? resolvedPresentation
       : legacyPresentation;
   const displayImageUrl =
@@ -441,6 +449,18 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
   }, [displayImageUrl]);
   const showGenerationSvg =
     previewPresentation === "generation-svg";
+  const creatingPreview = previewPresentation === "creating-neutral";
+  const awaitingCapture = creatingPreview && thumbnailStatus === "PENDING" && project.jobState === "WAITING_CAPTURE";
+  const [waitingForCapture, setWaitingForCapture] = React.useState(false);
+  React.useEffect(() => {
+    setWaitingForCapture(false);
+    if (!awaitingCapture) return;
+    const timer = window.setTimeout(() => setWaitingForCapture(true), DEFAULT_PROLONGED_LOADING_MS);
+    return () => window.clearTimeout(timer);
+  }, [awaitingCapture, configRevision]);
+  const creation = creatingPreview
+    ? awaitingCapture && waitingForCapture ? "waiting" : "creating"
+    : null;
   const neutralPresentation:
     | "loading-neutral"
     | "missing-neutral"
@@ -450,12 +470,11 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
     previewPresentation === "missing-neutral" ||
     previewPresentation === "failed-neutral"
       ? previewPresentation
-      : previewPresentation === "failed-previous-image" &&
-          !displayImageDecoded
+      : creatingPreview || (previewPresentation === "failed-previous-image" && !displayImageDecoded)
         ? "loading-neutral"
         : null;
   const previewBusy =
-    (thumbnailStatus === "PENDING" && isPreviewGenerationActive(project.jobState)) ||
+    (!previewUnavailable && thumbnailStatus === "PENDING" && isPreviewGenerationActive(project.jobState)) ||
     (PROJECT_PREVIEW_TRANSITION_V2_ENABLED &&
       thumbnailStatus === "READY" &&
       showGenerationSvg) || neutralPresentation === "loading-neutral";
@@ -690,6 +709,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
           <ProjectPreviewNeutralState
             presentation={neutralPresentation}
             projectName={project.name}
+            creation={creation}
           />
         ) : null}
 
@@ -785,7 +805,13 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
         ) : null}
       </div>
 
-      <LoadingStatus loading={previewBusy} label={`Carregando prévia do projeto ${project.name}.`} prolongedLabel={`A prévia do projeto ${project.name} continua em preparação.`} />
+      {creation ? (
+        <span className="mm-sr-only" role="status">
+          {creationLabels[creation]} do projeto {project.name}.
+        </span>
+      ) : (
+        <LoadingStatus loading={previewBusy} label={`Carregando prévia do projeto ${project.name}.`} prolongedLabel={`A prévia do projeto ${project.name} continua em preparação.`} />
+      )}
       </div>
       <div className="mm-project-card__content">
         <header className="mm-project-card__header">
