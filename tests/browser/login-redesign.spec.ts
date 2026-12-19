@@ -11,6 +11,8 @@ function deferred() {
 async function setup(page: Page, options: { authenticated?: boolean; fail?: boolean; wait?: Promise<void> } = {}) {
   let authenticated = options.authenticated ?? false;
   const logins: { method: string; body: unknown }[] = [];
+  // The URL is checked via computed CSS. Exercise the local background fallback offline.
+  await page.route("https://*.r2.dev/**", route => route.abort());
   await page.route("**/api/**", async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -153,6 +155,79 @@ for (const next of ["//example.test", "https://example.test"]) test(`unsafe next
   await setup(page, { authenticated: true });
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
   await expect(page).toHaveURL(/\/projects$/);
+});
+
+// Check the first complete layout before any click or scroll can reveal a clipped action.
+async function expectLoginToFit(page: Page, withError: boolean) {
+  const layout = await page.locator(".maono-login-page").evaluate(async login => {
+    await Promise.all([document.fonts.ready, login.querySelector("img")!.decode()]);
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const overflow = (element: Element) => ({
+      x: element.scrollWidth - element.clientWidth,
+      y: element.scrollHeight - element.clientHeight,
+      top: element.scrollTop,
+    });
+    const controls = Array.from(login.querySelectorAll("input, button, [role=alert]"));
+    const clipped = controls.filter(control => {
+      const rect = control.getBoundingClientRect();
+      return !rect.width || !rect.height || getComputedStyle(control).visibility !== "visible" ||
+        rect.top < 0 || rect.left < 0 || rect.bottom > innerHeight || rect.right > innerWidth;
+    }).map(control => control.id || control.textContent || control.className);
+    const targets = login.querySelectorAll(".maono-login-page__field, .maono-login-page__submit");
+    return {
+      document: overflow(document.scrollingElement!),
+      root: overflow(document.getElementById("root")!),
+      login: overflow(login),
+      count: controls.length,
+      clipped,
+      targetHeights: Array.from(targets, target => (target as HTMLElement).offsetHeight),
+      toggleHeight: login.querySelector<HTMLElement>(".maono-login-page__password-toggle")!.offsetHeight,
+    };
+  });
+  const { width, height } = page.viewportSize()!;
+  const context = `${width}x${height} ${withError ? "with error" : "initial"}`;
+  const noOverflow = { x: 0, y: 0, top: 0 };
+  expect.soft(layout, context).toMatchObject({
+    document: noOverflow, root: noOverflow, login: noOverflow, count: withError ? 7 : 6, clipped: [],
+  });
+  expect.soft(layout.targetHeights, context).toHaveLength(3);
+  for (const size of layout.targetHeights) expect.soft(size, context).toBeGreaterThanOrEqual(58);
+  expect.soft(layout.toggleHeight, context).toBeGreaterThanOrEqual(44);
+}
+
+for (const withError of [false, true]) {
+  test(`login fits without scrolling ${withError ? "after invalid credentials" : "on first display"}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 600 });
+    await setup(page, { fail: true });
+    await open(page);
+    if (withError) {
+      await fill(page);
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("alert")).toContainText("E-mail ou senha incorretos.");
+    }
+    await expectLoginToFit(page, withError);
+    for (const [width, height] of [
+      [1280, 630], [1366, 650], [1280, 720], [1366, 759], [1366, 760], [1366, 761], [1366, 768],
+      [1440, 900], [1920, 1080], [1920, 760], [1920, 768], [390, 844], [375, 667], [360, 640],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expectLoginToFit(page, withError);
+    }
+  });
+}
+
+test("resizing and rotating the login keeps typed credentials and keyboard focus", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { logins } = await setup(page);
+  await open(page); await fill(page);
+  const password = page.getByLabel("Senha", { exact: true });
+  for (const [width, height] of [[844, 390], [390, 844], [1366, 768], [1024, 600]]) {
+    await page.setViewportSize({ width, height });
+    await expect(password).toBeFocused();
+    await expect(password).toHaveValue("synthetic-only-value");
+    await expect(page.getByLabel("E-mail", { exact: true })).toHaveValue("QA@example.test");
+  }
+  expect(logins).toHaveLength(0);
 });
 
 for (const viewport of [{ width: 1672, height: 941 }, { width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 820, height: 768 }, { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 844, height: 390 }]) {

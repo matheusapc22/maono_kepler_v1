@@ -53,7 +53,9 @@ test('readable responsive controls grow with text and scope overrides only to lo
   assert.match(css, /width: min\(100%, 500px\)/);
   assert.match(css, /min-height: 58px/);
   assert.match(css, /@media \(max-width: 768px\)/);
-  assert.match(css, /@media \(max-height: 760px\)/);
+  assert.match(css, /--login-height: var\(--maono-app-viewport-height, 100vh\)/);
+  assert.match(css, /--login-trim: clamp\([^;]*var\(--login-height\)/);
+  assert.doesNotMatch(css, /(?:overflow-y:\s*hidden|zoom:|transform:\s*scale\()/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
   assert.doesNotMatch(css, /--maono-density-\w+\s*:/);
 });

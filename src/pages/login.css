@@ -12,13 +12,22 @@
 /* Scope the approved login composition above the older compact-login rules.
    The shared density tokens and every other application route are unchanged. */
 :root .maono-login-page.maono-login-page--redesigned {
+  /* Keep the 720px composition, then restore the full header gradually by
+     768px. On shorter screens share the reduction across the vertical gaps.
+     The minimums leave room for focus rings and allow tall text to scroll. */
+  --login-height: var(--maono-app-viewport-height, 100vh);
+  --login-room: max(0px, (var(--login-height) - 720px) * 0.375);
+  --login-trim: clamp(0px, (700px - var(--login-height)) / 8, 12px);
+  --login-gap: calc(28px - var(--login-trim));
+  --login-brand-gap: min(44px, var(--login-gap) + var(--login-room));
+
   position: relative;
   isolation: isolate;
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: var(--maono-app-viewport-height, 100vh);
-  padding: clamp(24px, 3.6vh, 40px) clamp(24px, 4vw, 72px);
+  min-height: var(--login-height);
+  padding: 8px clamp(24px, 4vw, 72px);
   color: #e9eaec;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -43,7 +52,7 @@
   width: 100%;
   min-height: 0;
   margin: 0;
-  padding: 42px;
+  padding: min(42px, var(--login-brand-gap)) 42px;
   border: 1px solid #272c34;
   border-radius: 28px;
   background: linear-gradient(180deg, #111318 0%, #0b0d11 100%);
@@ -51,15 +60,15 @@
 }
 
 :root .maono-login-page.maono-login-page--redesigned .maono-login-page__brand {
-  margin-bottom: 44px;
+  margin-bottom: var(--login-brand-gap);
 }
 
 :root .maono-login-page.maono-login-page--redesigned .maono-login-page__logo {
   display: block;
-  width: min(100%, 260px);
+  width: min(100%, 260px, 230px + 2 * var(--login-room));
   max-width: 100%;
   height: auto;
-  margin: 0 0 44px;
+  margin: 0 0 min(44px, 26px + var(--login-room) - var(--login-trim));
   object-fit: contain;
 }
 
@@ -92,7 +101,7 @@
   margin: 0;
 }
 
-.maono-login-page__fields { display: flex; flex-direction: column; gap: 22px; }
+.maono-login-page__fields { display: flex; flex-direction: column; gap: calc(22px - var(--login-trim) / 2); }
 
 .maono-login-page__field {
   position: relative;
@@ -182,7 +191,7 @@
   transition: color 140ms ease, opacity 140ms ease;
 }
 
-.maono-login-page__link-row { display: flex; justify-content: flex-end; margin-top: 16px; }
+.maono-login-page__link-row { display: flex; justify-content: flex-end; margin-top: calc(16px - var(--login-trim) / 2); }
 .maono-login-page__link-center { text-align: center; }
 
 .maono-login-page__link-button {
@@ -201,7 +210,7 @@
 }
 
 .maono-login-page__error {
-  margin-top: 16px;
+  margin-top: calc(16px - var(--login-trim) / 2);
   font-size: 0.8125rem;
   line-height: 1.5;
 }
@@ -214,7 +223,7 @@
   width: 100%;
   min-width: 0;
   min-height: 58px;
-  margin: 28px 0 0;
+  margin: var(--login-gap) 0 0;
   padding: 14px 20px;
   border-width: 1px;
   border-style: solid;
@@ -237,7 +246,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  margin: 28px 0 24px;
+  margin: var(--login-gap) 0 calc(var(--login-gap) - 4px);
   color: #9197a1;
   font-size: 0.875rem;
   line-height: 1.5;
@@ -247,17 +256,11 @@
 .maono-login-page__separator::after { content: ""; flex: 1; height: 1px; background: #32363d; }
 
 @media (max-width: 768px) {
-  :root .maono-login-page.maono-login-page--redesigned { justify-content: center; padding: 20px 16px; }
+  :root .maono-login-page.maono-login-page--redesigned { justify-content: center; padding-inline: 16px; }
   :root .maono-login-page--redesigned .maono-login-page__card { max-width: 460px; }
-  :root .maono-login-page.maono-login-page--redesigned .maono-login-page__content { padding: 30px 24px; }
+  :root .maono-login-page.maono-login-page--redesigned .maono-login-page__content { padding: min(30px, var(--login-brand-gap)) 24px; }
   .maono-login-page__input-icon { flex-basis: 44px; }
   :root .maono-login-page.maono-login-page--redesigned .maono-login-page__input { padding-inline: 10px; }
-}
-
-@media (max-height: 760px) {
-  :root .maono-login-page.maono-login-page--redesigned .maono-login-page__content { padding-block: 28px; }
-  :root .maono-login-page.maono-login-page--redesigned .maono-login-page__logo { width: min(100%, 230px); margin-bottom: 26px; }
-  :root .maono-login-page.maono-login-page--redesigned .maono-login-page__brand { margin-bottom: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
