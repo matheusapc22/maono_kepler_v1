@@ -54,7 +54,11 @@ test('no-capturer status is stable in all three actual project sections; focus r
 });
 test('immutable artifact changes decode new PNG in all tabs and preserve a previous image on failed generation',async({page})=>{
   const png=await page.evaluate(async()=>{const r=await (window as any).previewFixture.makeRecord();return Array.from(new Uint8Array(await r.blob.arrayBuffer()))});
-  await page.route('**/api/projects/synthetic/thumbnail?*',route=>route.fulfill({contentType:'image/png',body:Buffer.from(png)}));
+  const requested: string[] = [];
+  await page.route('**/api/projects/synthetic/thumbnail?*', route => {
+    requested.push(new URL(route.request().url()).search);
+    return route.fulfill({contentType:'image/png',headers:{'Cache-Control':'private, no-cache'},body:Buffer.from(png)});
+  });
   const project={id:19,slug:'synthetic',name:'Mapa sintético',organizationId:7,thumbnailStatus:'READY',artifactId:'artifact-one',jobState:'READY',configRevision:2,thumbnailRevision:2,description:'Fixture',favorite:true};
   await page.evaluate(p=>(window as any).previewFixture.renderCards([p]),project);
   for(const tab of ['Todos os Projetos','Recentes','Favoritos']){await page.getByRole('button',{name:tab,exact:true}).click();await expect(page.locator('.mm-project-card__preview img.is-loaded')).toHaveCount(1)}
@@ -62,6 +66,31 @@ test('immutable artifact changes decode new PNG in all tabs and preserve a previ
   await expect(page.locator('.mm-project-card__preview img.is-loaded')).toHaveAttribute('src',/artifactId=artifact-two/);
   await page.evaluate(p=>(window as any).updatePreviewFixture([{...p,artifactId:'artifact-two',thumbnailStatus:'FAILED',jobState:'FAILED_FINAL',configRevision:3}]),project);
   await expect(page.locator('.mm-project-card__preview img.is-loaded')).toHaveAttribute('src',/artifactId=artifact-two/);
+  expect(requested).toEqual(['?v=2&artifactId=artifact-one', '?v=2&artifactId=artifact-two']);
+});
+
+test('organization switches discard the old thumbnail even when the image URL is identical', async ({ page }) => {
+  const project = { id: 19, slug: 'synthetic', organizationId: 7, name: 'Mapa de teste', thumbnailStatus: 'READY', thumbnailRevision: 1 };
+  // Use PNGs like the application. WebKit reports the layout width for SVG.
+  const images = await page.evaluate(() => [101, 102, 103].map(width => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = 60;
+    return canvas.toDataURL('image/png').split(',')[1];
+  }));
+  let requests = 0;
+  await page.route('**/api/projects/synthetic/thumbnail?*', route => route.fulfill({
+    contentType: 'image/png', headers: { 'Cache-Control': 'private, no-cache' },
+    body: Buffer.from(images[requests++], 'base64'),
+  }));
+  await page.evaluate(value => (window as any).previewFixture.renderCards([value]), project);
+  const image = page.locator('.mm-project-card__preview img.is-loaded');
+  await expect(image).toHaveJSProperty('naturalWidth', 101);
+  for (const [organizationId, width] of [[8, 102], [7, 103]]) {
+    await page.evaluate(value => (window as any).updatePreviewFixture([value]), { ...project, organizationId });
+    await expect(image).toHaveJSProperty('naturalWidth', width);
+  }
+  expect(requests).toBe(3);
 });
 
 test('saved revision keeps the creation skeleton until the new preview decodes in all three lists', async ({ page }) => {

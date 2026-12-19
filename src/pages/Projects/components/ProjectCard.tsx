@@ -16,7 +16,9 @@ import {
   isProjectThumbnailDecoded,
   normalizeProjectThumbnailStatus,
   projectPreviousReadyThumbnailUrl,
-  rememberProjectThumbnailDecoded,
+  mountProjectThumbnail,
+  projectThumbnailIdentity,
+  projectOrganizationCacheKey,
   resolvePreviewPresentation,
   type PreviewPresentation,
   projectThumbnailRevision,
@@ -193,6 +195,56 @@ function FavoriteIcon({ active }: { active: boolean }) {
       />
     </svg>
   );
+}
+
+async function decodeThumbnail(image: HTMLImageElement) {
+  const decodeStarted = performance.now();
+  if (typeof image.decode === "function") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([image.decode(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("PREVIEW_DECODE_TIMEOUT")), 15_000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  recordPreviewMetric("decode", performance.now() - decodeStarted);
+}
+
+function SessionThumbnail({ project, src, alt, loading, displayImageDecoded, onLoad, onError }: {
+  project: ProjectListItem;
+  src: string;
+  alt: string;
+  loading: HTMLImageElement["loading"];
+  displayImageDecoded: boolean;
+  onLoad: (src: string) => void;
+  onError: (src: string, cause: "decode" | "network") => void;
+}) {
+  const host = React.useRef<HTMLSpanElement>(null);
+  const identity = projectThumbnailIdentity(project, src);
+  const organization = projectOrganizationCacheKey(project);
+  const callbacks = React.useRef({ onLoad, onError, displayImageDecoded });
+  React.useLayoutEffect(() => { callbacks.current = { onLoad, onError, displayImageDecoded }; });
+
+  // React owns the slot. Reattach its original image before the first paint.
+  React.useLayoutEffect(() => {
+    if (!host.current) return;
+    return mountProjectThumbnail(host.current, organization, identity, src, loading, decodeThumbnail, failure => {
+      if (failure) callbacks.current.onError(src, failure);
+      else if (!callbacks.current.displayImageDecoded) callbacks.current.onLoad(src);
+    });
+  }, [organization, identity, src, loading]);
+
+  React.useLayoutEffect(() => {
+    const image = host.current?.firstElementChild;
+    if (image instanceof HTMLImageElement) {
+      image.alt = alt;
+      image.className = displayImageDecoded ? "is-loaded" : "is-loading";
+    }
+  }, [alt, displayImageDecoded, identity]);
+
+  return <span ref={host} style={{ display: "contents" }} />;
 }
 
 const ProjectCard: React.FC<ProjectCardProps> = ({
@@ -414,13 +466,13 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
     currentUrl: thumbnailUrl,
     currentRevision: thumbnailRevision,
     generationRevision: previewState.generationRevision,
-    decodedUrl: previewState.decodedUrl,
+    decodedUrl: thumbnailDecodedInSession ? thumbnailUrl : null,
     imageError: currentImageFailed,
     previousReadyUrl,
   });
   const legacyPresentation: PreviewPresentation =
     thumbnailUrl &&
-    previewState.decodedUrl === thumbnailUrl &&
+    thumbnailDecodedInSession &&
     !currentImageFailed
       ? "current-image"
       : "generation-svg";
@@ -439,9 +491,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
           : thumbnailUrl
         : null;
   const displayImageDecoded =
-    Boolean(displayImageUrl) &&
-    (previewState.decodedUrl === displayImageUrl ||
-      isProjectThumbnailDecoded(project, displayImageUrl));
+    isProjectThumbnailDecoded(project, displayImageUrl);
   displayedSourceRef.current = displayImageUrl;
   React.useEffect(() => {
     displayedSourceRef.current = displayImageUrl;
@@ -512,35 +562,8 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
   );
 
   const handleDisplayedImageLoad = React.useCallback(
-    async (event: React.SyntheticEvent<HTMLImageElement>) => {
-      const image = event.currentTarget;
-      const expectedSource = displayImageUrl;
-
-      if (!expectedSource) {
-        return;
-      }
-
-      const decodeStarted = performance.now();
-      if (typeof image.decode === "function") {
-        try {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try { await Promise.race([image.decode(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("PREVIEW_DECODE_TIMEOUT")), 15_000); })]); }
-          finally { clearTimeout(timer); }
-        } catch {
-          markDisplayedImageFailed(expectedSource, "decode");
-          return;
-        }
-      }
-
-      if (
-        displayedSourceRef.current !== expectedSource ||
-        image.getAttribute("src") !== expectedSource
-      ) {
-        return;
-      }
-
-      recordPreviewMetric("decode", performance.now() - decodeStarted);
-      rememberProjectThumbnailDecoded(project, expectedSource);
+    (expectedSource: string) => {
+      if (displayedSourceRef.current !== expectedSource) return;
       const decodedCurrentImage =
         expectedSource === thumbnailUrl;
 
@@ -582,9 +605,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
       }));
     },
     [
-      displayImageUrl,
-      markDisplayedImageFailed,
-      project,
+      project.slug,
       previousReadyRevision,
       thumbnailRevision,
       thumbnailUrl,
@@ -592,13 +613,12 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
   );
 
   const handleDisplayedImageError = React.useCallback(
-    (event: React.SyntheticEvent<HTMLImageElement>) => {
-      const failedSource = event.currentTarget.getAttribute("src");
-
-      if (!failedSource || failedSource !== displayImageUrl) {
+    (failedSource: string, cause: "decode" | "network") => {
+      if (failedSource !== displayImageUrl || displayedSourceRef.current !== failedSource) return;
+      if (cause === "decode") {
+        markDisplayedImageFailed(failedSource, cause);
         return;
       }
-
       markDisplayedImageFailed(failedSource);
       imageProbe.current?.abort();
       const controller = new AbortController(); imageProbe.current = controller;
@@ -714,7 +734,8 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
         ) : null}
 
         {displayImageUrl ? (
-          <img
+          <SessionThumbnail
+            project={project}
             src={displayImageUrl}
             alt={
               previewPresentation === "failed-previous-image"
@@ -722,10 +743,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({
                 : `Prévia do projeto ${project.name}`
             }
             loading={initialPresentationPending || showGenerationSvg ? "eager" : "lazy"}
-            decoding="async"
-            className={
-              displayImageDecoded ? "is-loaded" : "is-loading"
-            }
+            displayImageDecoded={displayImageDecoded}
             onLoad={handleDisplayedImageLoad}
             onError={handleDisplayedImageError}
           />

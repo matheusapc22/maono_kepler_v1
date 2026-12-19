@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { restoreProjectInstants } from './project-instant-preservation.mjs';
 
 // Exact inverse of the separately authorized thumbnail reliability fix. The
@@ -411,7 +412,14 @@ const pipelineChanges = {
 ]
 };
 
+// Isolate the session image change before checking the earlier preview baselines.
+const sessionImages = JSON.parse(readFileSync(new URL('../fixtures/project-thumbnail-session.json', import.meta.url), 'utf8'));
+assert.equal(sessionImages.base, '2a43dbc8bdd1ab1607ac2661b0e7d1b95d749409');
 export function restoreApprovedPreviewPipeline(path, source) {
+  for (const { before, after } of [...(sessionImages.changes[path] ?? [])].reverse()) {
+    assert.equal(source.split(after).length - 1, 1, `exact session image change: ${path}`);
+    source = source.replace(after, () => before);
+  }
   for (const { before, after, count } of pipelineChanges[path] ?? []) {
     assert.equal(source.split(after).length - 1, count, `exact approved preview pipeline edit: ${path}`);
     source = source.replaceAll(after, before);

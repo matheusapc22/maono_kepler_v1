@@ -26,7 +26,6 @@ import {
 } from "./project-page-query";
 import ProjectMetadataPanel from "./ProjectMetadataPanel";
 import {
-  activateProjectThumbnailCacheContext,
   normalizeProjectThumbnailStatus,
   projectCardKey,
   projectOrganizationCacheKey,
@@ -93,13 +92,6 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
     setCurrentPage(pagination.page);
   }, [pagination.page]);
   const visibleProjects = pagination.items;
-  const thumbnailOrganizationKey = useMemo(
-    () =>
-      projects.length > 0
-        ? projectOrganizationCacheKey(projects[0])
-        : null,
-    [projects],
-  );
   // Scope an unavailable status to the exact list snapshot, never the project record.
   const [unavailablePreviews, setUnavailablePreviews] = useState<ReadonlySet<ProjectListItem>>(() => new Set());
   const [openingSlug, setOpeningSlug] = useState<string | null>(null);
@@ -197,12 +189,6 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
     setActionsOpenSlug(null);
     setEditingProject(null);
   }, [section]);
-
-  useEffect(() => {
-    activateProjectThumbnailCacheContext(
-      thumbnailOrganizationKey,
-    );
-  }, [thumbnailOrganizationKey]);
 
   useEffect(() => {
     const releases = projects

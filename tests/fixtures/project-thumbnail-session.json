@@ -1,0 +1,71 @@
+{
+  "base": "2a43dbc8bdd1ab1607ac2661b0e7d1b95d749409",
+  "changes": {
+    "src/pages/Projects/components/ProjectCard.tsx": [
+      {
+        "before": "  projectPreviousReadyThumbnailUrl,\n  rememberProjectThumbnailDecoded,\n  resolvePreviewPresentation,\n",
+        "after": "  projectPreviousReadyThumbnailUrl,\n  mountProjectThumbnail,\n  projectThumbnailIdentity,\n  projectOrganizationCacheKey,\n  resolvePreviewPresentation,\n"
+      },
+      {
+        "before": "  );\n}\n",
+        "after": "  );\n}\n\nasync function decodeThumbnail(image: HTMLImageElement) {\n  const decodeStarted = performance.now();\n  if (typeof image.decode === \"function\") {\n    let timer: ReturnType<typeof setTimeout> | undefined;\n    try {\n      await Promise.race([image.decode(), new Promise<never>((_, reject) => {\n        timer = setTimeout(() => reject(new Error(\"PREVIEW_DECODE_TIMEOUT\")), 15_000);\n      })]);\n    } finally {\n      clearTimeout(timer);\n    }\n  }\n  recordPreviewMetric(\"decode\", performance.now() - decodeStarted);\n}\n\nfunction SessionThumbnail({ project, src, alt, loading, displayImageDecoded, onLoad, onError }: {\n  project: ProjectListItem;\n  src: string;\n  alt: string;\n  loading: HTMLImageElement[\"loading\"];\n  displayImageDecoded: boolean;\n  onLoad: (src: string) => void;\n  onError: (src: string, cause: \"decode\" | \"network\") => void;\n}) {\n  const host = React.useRef<HTMLSpanElement>(null);\n  const identity = projectThumbnailIdentity(project, src);\n  const organization = projectOrganizationCacheKey(project);\n  const callbacks = React.useRef({ onLoad, onError, displayImageDecoded });\n  React.useLayoutEffect(() => { callbacks.current = { onLoad, onError, displayImageDecoded }; });\n\n  // React owns the slot. Reattach its original image before the first paint.\n  React.useLayoutEffect(() => {\n    if (!host.current) return;\n    return mountProjectThumbnail(host.current, organization, identity, src, loading, decodeThumbnail, failure => {\n      if (failure) callbacks.current.onError(src, failure);\n      else if (!callbacks.current.displayImageDecoded) callbacks.current.onLoad(src);\n    });\n  }, [organization, identity, src, loading]);\n\n  React.useLayoutEffect(() => {\n    const image = host.current?.firstElementChild;\n    if (image instanceof HTMLImageElement) {\n      image.alt = alt;\n      image.className = displayImageDecoded ? \"is-loaded\" : \"is-loading\";\n    }\n  }, [alt, displayImageDecoded, identity]);\n\n  return <span ref={host} style={{ display: \"contents\" }} />;\n}\n"
+      },
+      {
+        "before": "    generationRevision: previewState.generationRevision,\n    decodedUrl: previewState.decodedUrl,\n    imageError: currentImageFailed,\n",
+        "after": "    generationRevision: previewState.generationRevision,\n    decodedUrl: thumbnailDecodedInSession ? thumbnailUrl : null,\n    imageError: currentImageFailed,\n"
+      },
+      {
+        "before": "    thumbnailUrl &&\n    previewState.decodedUrl === thumbnailUrl &&\n    !currentImageFailed\n",
+        "after": "    thumbnailUrl &&\n    thumbnailDecodedInSession &&\n    !currentImageFailed\n"
+      },
+      {
+        "before": "  const displayImageDecoded =\n    Boolean(displayImageUrl) &&\n    (previewState.decodedUrl === displayImageUrl ||\n      isProjectThumbnailDecoded(project, displayImageUrl));\n  displayedSourceRef.current = displayImageUrl;\n",
+        "after": "  const displayImageDecoded =\n    isProjectThumbnailDecoded(project, displayImageUrl);\n  displayedSourceRef.current = displayImageUrl;\n"
+      },
+      {
+        "before": "  const handleDisplayedImageLoad = React.useCallback(\n    async (event: React.SyntheticEvent<HTMLImageElement>) => {\n      const image = event.currentTarget;\n      const expectedSource = displayImageUrl;\n\n      if (!expectedSource) {\n        return;\n      }\n\n      const decodeStarted = performance.now();\n      if (typeof image.decode === \"function\") {\n        try {\n          let timer: ReturnType<typeof setTimeout> | undefined;\n          try { await Promise.race([image.decode(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(\"PREVIEW_DECODE_TIMEOUT\")), 15_000); })]); }\n          finally { clearTimeout(timer); }\n        } catch {\n          markDisplayedImageFailed(expectedSource, \"decode\");\n          return;\n        }\n      }\n\n      if (\n        displayedSourceRef.current !== expectedSource ||\n        image.getAttribute(\"src\") !== expectedSource\n      ) {\n        return;\n      }\n\n      recordPreviewMetric(\"decode\", performance.now() - decodeStarted);\n      rememberProjectThumbnailDecoded(project, expectedSource);\n      const decodedCurrentImage =\n",
+        "after": "  const handleDisplayedImageLoad = React.useCallback(\n    (expectedSource: string) => {\n      if (displayedSourceRef.current !== expectedSource) return;\n      const decodedCurrentImage =\n"
+      },
+      {
+        "before": "    [\n      displayImageUrl,\n      markDisplayedImageFailed,\n      project,\n      previousReadyRevision,\n",
+        "after": "    [\n      project.slug,\n      previousReadyRevision,\n"
+      },
+      {
+        "before": "  const handleDisplayedImageError = React.useCallback(\n    (event: React.SyntheticEvent<HTMLImageElement>) => {\n      const failedSource = event.currentTarget.getAttribute(\"src\");\n\n      if (!failedSource || failedSource !== displayImageUrl) {\n        return;\n      }\n\n      markDisplayedImageFailed(failedSource);\n",
+        "after": "  const handleDisplayedImageError = React.useCallback(\n    (failedSource: string, cause: \"decode\" | \"network\") => {\n      if (failedSource !== displayImageUrl || displayedSourceRef.current !== failedSource) return;\n      if (cause === \"decode\") {\n        markDisplayedImageFailed(failedSource, cause);\n        return;\n      }\n      markDisplayedImageFailed(failedSource);\n"
+      },
+      {
+        "before": "        {displayImageUrl ? (\n          <img\n            src={displayImageUrl}\n",
+        "after": "        {displayImageUrl ? (\n          <SessionThumbnail\n            project={project}\n            src={displayImageUrl}\n"
+      },
+      {
+        "before": "            loading={initialPresentationPending || showGenerationSvg ? \"eager\" : \"lazy\"}\n            decoding=\"async\"\n            className={\n              displayImageDecoded ? \"is-loaded\" : \"is-loading\"\n            }\n            onLoad={handleDisplayedImageLoad}\n",
+        "after": "            loading={initialPresentationPending || showGenerationSvg ? \"eager\" : \"lazy\"}\n            displayImageDecoded={displayImageDecoded}\n            onLoad={handleDisplayedImageLoad}\n"
+      }
+    ],
+    "src/pages/Projects/components/ProjectsSection.tsx": [
+      {
+        "before": "import {\n  activateProjectThumbnailCacheContext,\n  normalizeProjectThumbnailStatus,\n",
+        "after": "import {\n  normalizeProjectThumbnailStatus,\n"
+      },
+      {
+        "before": "  const visibleProjects = pagination.items;\n  const thumbnailOrganizationKey = useMemo(\n    () =>\n      projects.length > 0\n        ? projectOrganizationCacheKey(projects[0])\n        : null,\n    [projects],\n  );\n  // Scope an unavailable status to the exact list snapshot, never the project record.\n",
+        "after": "  const visibleProjects = pagination.items;\n  // Scope an unavailable status to the exact list snapshot, never the project record.\n"
+      },
+      {
+        "before": "  }, [section]);\n\n  useEffect(() => {\n    activateProjectThumbnailCacheContext(\n      thumbnailOrganizationKey,\n    );\n  }, [thumbnailOrganizationKey]);\n\n",
+        "after": "  }, [section]);\n\n"
+      }
+    ],
+    "src/pages/Projects/components/project-card-utils.ts": [
+      {
+        "before": "\nconst MAX_DECODED_THUMBNAIL_URLS = 256;\nconst decodedThumbnailUrls = new Set<string>();\nlet activeThumbnailOrganization: string | null = null;\n\n",
+        "after": "\n// Retain the browser's actual image, including an in-flight request. Assigning\n// the same src to a fresh element would revalidate the private URL on every tab.\nconst MAX_SESSION_THUMBNAILS = 256;\ntype Thumbnail = {\n  image: HTMLImageElement;\n  decoded: boolean;\n  notify?: (failure?: \"decode\" | \"network\") => void;\n};\nconst thumbnails = new Map<string, Thumbnail>();\nlet activeThumbnailOrganization: string | null = null;\nlet thumbnailSession = 0;\n\n"
+      },
+      {
+        "before": "\nexport function activateProjectThumbnailCacheContext(\n  organizationKey?: string | null,\n) {\n  const value = String(organizationKey || \"\").trim();\n  const normalized = value || null;\n\n  if (normalized === activeThumbnailOrganization) {\n    return;\n  }\n\n  decodedThumbnailUrls.clear();\n  activeThumbnailOrganization = normalized;\n}\n\nexport function isProjectThumbnailDecoded(\n  project: ProjectListItem,\n  url?: string | null,\n) {\n  if (!url) {\n    return false;\n  }\n\n  return (\n    activeThumbnailOrganization ===\n      projectOrganizationCacheKey(project) &&\n    decodedThumbnailUrls.has(url)\n  );\n}\n\nexport function rememberProjectThumbnailDecoded(\n  project: ProjectListItem,\n  url?: string | null,\n) {\n  if (!url) {\n    return;\n  }\n\n  activateProjectThumbnailCacheContext(\n    projectOrganizationCacheKey(project),\n  );\n  decodedThumbnailUrls.add(url);\n\n  if (decodedThumbnailUrls.size > MAX_DECODED_THUMBNAIL_URLS) {\n    const oldestUrl = decodedThumbnailUrls.values().next().value;\n\n    if (typeof oldestUrl === \"string\") {\n      decodedThumbnailUrls.delete(oldestUrl);\n    }\n  }\n}\n",
+        "after": "\n// The first render in a new context and its layout effect must agree on the key.\nfunction thumbnailGeneration(organizationKey: string | null) {\n  return activeThumbnailOrganization && activeThumbnailOrganization !== organizationKey\n    ? thumbnailSession + 1\n    : thumbnailSession;\n}\n\nexport function activateProjectThumbnailCacheContext(organizationKey: string | null) {\n  // Session publication passes null on logout, expiry or a change of account.\n  const next = thumbnailGeneration(organizationKey);\n  if (!organizationKey || next !== thumbnailSession) thumbnails.clear();\n  thumbnailSession = next;\n  activeThumbnailOrganization = organizationKey;\n}\n\nfunction thumbnailRequestUrl(url: string) {\n  // Browsers may reuse a previous document image even with private, no-cache.\n  // Separate authenticated requests after a context change without exposing IDs.\n  if (!thumbnailSession || !url.startsWith(\"/api/\")) return url;\n  const path = url.split(\"#\", 1)[0];\n  return `${path}${path.includes(\"?\") ? \"&\" : \"?\"}_preview=${thumbnailSession}`;\n}\n\nexport function projectThumbnailIdentity(project: ProjectListItem, url: string) {\n  return JSON.stringify([\n    thumbnailGeneration(projectOrganizationCacheKey(project)),\n    projectCardKey(project),\n    project.slug,\n    url,\n    project.artifactId ?? null,\n    project.thumbnailRevision ?? null,\n    normalizeProjectThumbnailStatus(project.thumbnailStatus) === \"UNKNOWN\" ||\n      project.thumbnailRevision == null ? project.configRevision ?? null : null,\n  ]);\n}\n\nexport function isProjectThumbnailDecoded(project: ProjectListItem, url?: string | null) {\n  return Boolean(url && thumbnails.get(projectThumbnailIdentity(project, url))?.decoded);\n}\n\nexport function mountProjectThumbnail(\n  host: HTMLElement,\n  organizationKey: string,\n  key: string,\n  url: string,\n  loading: HTMLImageElement[\"loading\"],\n  decode: (image: HTMLImageElement) => Promise<void>,\n  notify: NonNullable<Thumbnail[\"notify\"]>,\n) {\n  // Empty lists do not imply logout. Switch before inserting the first image\n  // of the next organization, even if the parent has not run its effects yet.\n  activateProjectThumbnailCacheContext(organizationKey);\n  let entry = thumbnails.get(key);\n  if (!entry) {\n    const image = new Image();\n    image.loading = loading;\n    image.decoding = \"async\";\n    const resource: Thumbnail = { image, decoded: false };\n    entry = resource;\n    const finish = (failure?: \"decode\" | \"network\") => {\n      image.onload = image.onerror = null;\n      // Never put a late response back into a cleared or replaced session.\n      if (thumbnails.get(key) !== resource) return;\n      if (failure) thumbnails.delete(key);\n      else resource.decoded = true;\n      resource.notify?.(failure);\n    };\n    image.onerror = () => finish(\"network\");\n    image.onload = () => { void decode(image).then(() => finish(), () => finish(\"decode\")); };\n    image.src = thumbnailRequestUrl(url);\n  }\n  // Refresh recency only on a real mount. Keep visible cards intact.\n  thumbnails.delete(key);\n  thumbnails.set(key, entry);\n  if (thumbnails.size > MAX_SESSION_THUMBNAILS) {\n    for (const [oldestKey, oldest] of thumbnails) {\n      if (!oldest.notify && oldest !== entry) {\n        thumbnails.delete(oldestKey);\n        break;\n      }\n    }\n  }\n  if (loading === \"eager\" && !entry.decoded) entry.image.loading = loading;\n  host.appendChild(entry.image);\n  entry.notify = notify;\n  // A pending decode can finish between render and the layout effect.\n  if (entry.decoded) notify();\n  return () => {\n    if (entry.notify !== notify) return;\n    entry.notify = undefined;\n    entry.image.remove();\n  };\n}\n"
+      }
+    ]
+  }
+}

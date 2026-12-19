@@ -10,9 +10,17 @@ export type {
   PreviewPresentationInput,
 } from "./project-preview-presentation.mjs";
 
-const MAX_DECODED_THUMBNAIL_URLS = 256;
-const decodedThumbnailUrls = new Set<string>();
+// Retain the browser's actual image, including an in-flight request. Assigning
+// the same src to a fresh element would revalidate the private URL on every tab.
+const MAX_SESSION_THUMBNAILS = 256;
+type Thumbnail = {
+  image: HTMLImageElement;
+  decoded: boolean;
+  notify?: (failure?: "decode" | "network") => void;
+};
+const thumbnails = new Map<string, Thumbnail>();
 let activeThumbnailOrganization: string | null = null;
+let thumbnailSession = 0;
 
 export type NormalizedProjectAccessLevel =
   | "owner"
@@ -202,55 +210,98 @@ export function projectOrganizationCacheKey(
   );
 }
 
-export function activateProjectThumbnailCacheContext(
-  organizationKey?: string | null,
-) {
-  const value = String(organizationKey || "").trim();
-  const normalized = value || null;
-
-  if (normalized === activeThumbnailOrganization) {
-    return;
-  }
-
-  decodedThumbnailUrls.clear();
-  activeThumbnailOrganization = normalized;
+// The first render in a new context and its layout effect must agree on the key.
+function thumbnailGeneration(organizationKey: string | null) {
+  return activeThumbnailOrganization && activeThumbnailOrganization !== organizationKey
+    ? thumbnailSession + 1
+    : thumbnailSession;
 }
 
-export function isProjectThumbnailDecoded(
-  project: ProjectListItem,
-  url?: string | null,
-) {
-  if (!url) {
-    return false;
-  }
-
-  return (
-    activeThumbnailOrganization ===
-      projectOrganizationCacheKey(project) &&
-    decodedThumbnailUrls.has(url)
-  );
+export function activateProjectThumbnailCacheContext(organizationKey: string | null) {
+  // Session publication passes null on logout, expiry or a change of account.
+  const next = thumbnailGeneration(organizationKey);
+  if (!organizationKey || next !== thumbnailSession) thumbnails.clear();
+  thumbnailSession = next;
+  activeThumbnailOrganization = organizationKey;
 }
 
-export function rememberProjectThumbnailDecoded(
-  project: ProjectListItem,
-  url?: string | null,
+function thumbnailRequestUrl(url: string) {
+  // Browsers may reuse a previous document image even with private, no-cache.
+  // Separate authenticated requests after a context change without exposing IDs.
+  if (!thumbnailSession || !url.startsWith("/api/")) return url;
+  const path = url.split("#", 1)[0];
+  return `${path}${path.includes("?") ? "&" : "?"}_preview=${thumbnailSession}`;
+}
+
+export function projectThumbnailIdentity(project: ProjectListItem, url: string) {
+  return JSON.stringify([
+    thumbnailGeneration(projectOrganizationCacheKey(project)),
+    projectCardKey(project),
+    project.slug,
+    url,
+    project.artifactId ?? null,
+    project.thumbnailRevision ?? null,
+    normalizeProjectThumbnailStatus(project.thumbnailStatus) === "UNKNOWN" ||
+      project.thumbnailRevision == null ? project.configRevision ?? null : null,
+  ]);
+}
+
+export function isProjectThumbnailDecoded(project: ProjectListItem, url?: string | null) {
+  return Boolean(url && thumbnails.get(projectThumbnailIdentity(project, url))?.decoded);
+}
+
+export function mountProjectThumbnail(
+  host: HTMLElement,
+  organizationKey: string,
+  key: string,
+  url: string,
+  loading: HTMLImageElement["loading"],
+  decode: (image: HTMLImageElement) => Promise<void>,
+  notify: NonNullable<Thumbnail["notify"]>,
 ) {
-  if (!url) {
-    return;
+  // Empty lists do not imply logout. Switch before inserting the first image
+  // of the next organization, even if the parent has not run its effects yet.
+  activateProjectThumbnailCacheContext(organizationKey);
+  let entry = thumbnails.get(key);
+  if (!entry) {
+    const image = new Image();
+    image.loading = loading;
+    image.decoding = "async";
+    const resource: Thumbnail = { image, decoded: false };
+    entry = resource;
+    const finish = (failure?: "decode" | "network") => {
+      image.onload = image.onerror = null;
+      // Never put a late response back into a cleared or replaced session.
+      if (thumbnails.get(key) !== resource) return;
+      if (failure) thumbnails.delete(key);
+      else resource.decoded = true;
+      resource.notify?.(failure);
+    };
+    image.onerror = () => finish("network");
+    image.onload = () => { void decode(image).then(() => finish(), () => finish("decode")); };
+    image.src = thumbnailRequestUrl(url);
   }
-
-  activateProjectThumbnailCacheContext(
-    projectOrganizationCacheKey(project),
-  );
-  decodedThumbnailUrls.add(url);
-
-  if (decodedThumbnailUrls.size > MAX_DECODED_THUMBNAIL_URLS) {
-    const oldestUrl = decodedThumbnailUrls.values().next().value;
-
-    if (typeof oldestUrl === "string") {
-      decodedThumbnailUrls.delete(oldestUrl);
+  // Refresh recency only on a real mount. Keep visible cards intact.
+  thumbnails.delete(key);
+  thumbnails.set(key, entry);
+  if (thumbnails.size > MAX_SESSION_THUMBNAILS) {
+    for (const [oldestKey, oldest] of thumbnails) {
+      if (!oldest.notify && oldest !== entry) {
+        thumbnails.delete(oldestKey);
+        break;
+      }
     }
   }
+  if (loading === "eager" && !entry.decoded) entry.image.loading = loading;
+  host.appendChild(entry.image);
+  entry.notify = notify;
+  // A pending decode can finish between render and the layout effect.
+  if (entry.decoded) notify();
+  return () => {
+    if (entry.notify !== notify) return;
+    entry.notify = undefined;
+    entry.image.remove();
+  };
 }
 
 export function projectCardKey(project: ProjectListItem) {

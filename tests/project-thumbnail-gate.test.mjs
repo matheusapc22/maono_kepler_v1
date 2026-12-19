@@ -173,21 +173,73 @@ test("transição não causa flash e respeita redução de movimento", () => {
 });
 
 test("cache de decode é contextual e a key não depende da revisão", () => {
-  assert.match(utils, /const decodedThumbnailUrls = new Set<string>\(\)/);
   assert.match(utils, /activateProjectThumbnailCacheContext/);
-  assert.match(utils, /rememberProjectThumbnailDecoded/);
+  assert.match(card, /mountProjectThumbnail\(/);
   assert.match(utils, /projectCardKey/);
   assert.match(section, /key=\{projectCardKey\(project\)\}/);
-  assert.match(
-    section,
-    /activateProjectThumbnailCacheContext\(/,
-  );
+  assert.doesNotMatch(section, /activateProjectThumbnailCacheContext\(/);
+  assert.match(utils, /activateProjectThumbnailCacheContext\(organizationKey\);/);
   assert.doesNotMatch(
     utils.match(
       /export function projectCardKey[\s\S]*?\n\}/,
     )?.[0] || "",
     /projectThumbnailUrl/,
   );
+});
+
+test("uma prévia decodificada acompanha a versão, nunca uma sessão encerrada", async t => {
+  const originalImage = globalThis.Image;
+  const api = thumbnailIdentity;
+  const project = { id: 73, organizationId: 7, slug: "amostra", thumbnailRevision: 3, artifactId: "png-3" };
+  const src = "/api/preview-fixa";
+  const cached = changes => api.isProjectThumbnailDecoded({ ...project, ...changes }, src);
+  const host = { appendChild(image) { this.image = image; } };
+  let notified = 0;
+  globalThis.Image = class { remove() {} };
+  t.after(() => {
+    if (originalImage) globalThis.Image = originalImage;
+    else delete globalThis.Image;
+    api.activateProjectThumbnailCacheContext(null);
+  });
+  api.activateProjectThumbnailCacheContext("7");
+  const mount = () => api.mountProjectThumbnail(host, "7", api.projectThumbnailIdentity(project, src), src, "lazy", async () => {}, () => { notified++; });
+  const detach = mount();
+  const first = host.image;
+  assert.equal(cached(), false);
+  first.onload();
+  await Promise.resolve();
+  assert.equal(cached(), true);
+  assert.equal(notified, 1);
+  for (const changes of [{ organizationId: 8 }, { id: 74 }, { slug: "novo" }, { thumbnailRevision: 4 }, { artifactId: "png-4" }]) {
+    assert.equal(cached(changes), false);
+  }
+  const unknown = { ...project, thumbnailRevision: null, artifactId: null };
+  assert.notEqual(api.projectThumbnailIdentity({ ...unknown, configRevision: 4 }, src),
+    api.projectThumbnailIdentity({ ...unknown, configRevision: 5 }, src));
+  detach();
+  const unmount = mount();
+  assert.equal(host.image, first);
+  unmount();
+  api.activateProjectThumbnailCacheContext("8");
+  assert.equal(cached(), false);
+  api.activateProjectThumbnailCacheContext("7");
+  mount();
+  const pending = host.image;
+  assert.notEqual(pending, first);
+  assert.notEqual(pending.src, first.src);
+  const beforeLogout = notified;
+  pending.onload();
+  api.activateProjectThumbnailCacheContext(null);
+  mount();
+  await Promise.resolve();
+  assert.notEqual(host.image, pending);
+  assert.notEqual(host.image.src, pending.src);
+  assert.equal(notified, beforeLogout);
+  assert.equal(cached(), false);
+  host.image.onerror();
+  const failed = host.image;
+  mount();
+  assert.notEqual(host.image, failed);
 });
 
 test("aria-busy acompanha geração real, não o carregamento inicial", () => {

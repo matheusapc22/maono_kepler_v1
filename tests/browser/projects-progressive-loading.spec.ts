@@ -30,7 +30,7 @@ async function setup(page: Page, options: {
       // real failed thumbnail delivers a non-image error body, not a valid SVG.
       if (options.imageStatus && options.imageStatus !== 200) return route.fulfill({ status: options.imageStatus, json: { ok: false, error: 'Synthetic thumbnail unavailable' } });
       if (options.invalidImage) return route.fulfill({ status: 200, contentType: 'image/png', body: 'Invalid synthetic image bytes' });
-      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#183124"/></svg>' });
+      return route.fulfill({ headers: { 'Cache-Control': 'private, no-cache' }, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#183124"/></svg>' });
     }
     if (['/api/projects', '/api/projects/recent', '/api/projects/favorites'].includes(path)) {
       const status = options.status?.(path, attempt) ?? 200;
@@ -162,6 +162,68 @@ for (const imageStatus of [200, 503]) test(`Project image ${imageStatus}: only m
     await expect(cards(page).locator('img.is-loaded')).toBeVisible();
     await expect(cards(page).locator('.mm-skeleton')).toHaveCount(0);
   } else await expect(card).toContainText('Prévia indisponível');
+});
+
+test('Project preview reuses one GET and decode with no loading frame across lists and other screens', async ({ page }) => {
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      if (this.src.includes('/thumbnail?')) performance.mark('project-thumbnail-decode');
+      return decode.call(this);
+    };
+  });
+  const fixture = await setup(page, { count: 1, image: true, favorite: true });
+  const image = cards(page).locator('.mm-project-card__preview img.is-loaded');
+  await expect(image).toHaveCSS('opacity', '1');
+
+  // A final-state assertion alone would miss a blank first frame on remount.
+  const watch = await page.evaluateHandle(() => {
+    let flash: string | null = null;
+    const sample = () => {
+      const preview = document.querySelector('.mm-project-card:not(.mm-project-skeleton) .mm-project-card__preview');
+      if (preview?.getClientRects().length) {
+        const img = preview.querySelector<HTMLImageElement>('img.is-loaded');
+        if (!img?.complete || !img.naturalWidth || getComputedStyle(img).opacity !== '1' ||
+            preview.getAttribute('aria-busy') !== 'false' || preview.querySelector('.mm-skeleton')) {
+          flash = document.querySelector('.mm-project-pages__heading h1')?.textContent ?? 'preview';
+          return;
+        }
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    let frame = requestAnimationFrame(sample);
+    return () => { cancelAnimationFrame(frame); return flash; };
+  });
+  const nav = page.locator('.mm-sidebar-nav');
+  for (const name of ['Recentes', 'Favoritos', 'Todos os Projetos', 'Auditoria', 'Todos os Projetos']) {
+    await nav.getByRole('button', { name, exact: true }).click();
+    if (name === 'Auditoria') { await expect(cards(page)).toHaveCount(0); continue; }
+    await expect(page.locator('.mm-project-pages__heading h1')).toHaveText(name);
+    await expect(image).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  }
+  expect(await watch.evaluate(stop => stop())).toBeNull();
+  expect(fixture.thumbnailQueries).toEqual(['?v=1']);
+  expect(await page.evaluate(() => performance.getEntriesByName('project-thumbnail-decode').length)).toBe(1);
+});
+
+test('Project preview shares a pending GET across an empty list and a new card', async ({ page }) => {
+  const gate = deferred(), path = '/api/projects/mapa-1/thumbnail';
+  const fixture = await setup(page, { count: 1, image: true, beforeRead: async url => { if (url === path) await gate.promise; } });
+  const nav = page.locator('.mm-sidebar-nav');
+  try {
+    await expect.poll(() => fixture.attempts.get(path)).toBe(1);
+    await nav.getByRole('button', { name: 'Favoritos', exact: true }).click();
+    await expect(page.locator('.mm-project-pages__empty')).toBeVisible();
+    await nav.getByRole('button', { name: 'Recentes', exact: true }).click();
+    await expect(cards(page).locator('.mm-project-card__preview')).toHaveAttribute('aria-busy', 'true');
+    expect(fixture.attempts.get(path)).toBe(1);
+  } finally { gate.release(); }
+  await expect(cards(page).locator('img.is-loaded')).toBeVisible();
+  await nav.getByRole('button', { name: 'Todos os Projetos', exact: true }).click();
+  await expect(cards(page).locator('img.is-loaded')).toBeVisible();
+  expect(fixture.attempts.get(path)).toBe(1);
+  expect(fixture.thumbnailQueries).toEqual(['?v=1']);
 });
 
 test('Project pending media honors reduced motion', async ({ page }) => {
