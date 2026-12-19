@@ -237,10 +237,19 @@ for (const viewport of [{ width: 1672, height: 941 }, { width: 1440, height: 900
     expect(panel!.x).toBeGreaterThanOrEqual(15); expect(panel!.x + panel!.width).toBeLessThanOrEqual(viewport.width - 15);
     // Layout-unit rounding can yield 500.00003px in Firefox.
     if (viewport.width > 768) expect(panel!.width).toBeCloseTo(500, 1);
-    for (const locator of [page.getByLabel("E-mail", { exact: true }), page.getByLabel("Senha", { exact: true }), page.getByRole("button", { name: "Ainda não tenho uma conta" })]) {
+    for (const locator of [page.getByLabel("E-mail", { exact: true }), page.getByLabel("Senha", { exact: true })]) {
       await locator.scrollIntoViewIfNeeded(); await locator.click();
       await expect(locator).toBeFocused();
     }
+    // WebKit does not focus a button on pointer click. Check keyboard access
+    // and pointer reachability independently, including on short viewports.
+    const signup = page.getByRole("button", { name: "Ainda não tenho uma conta", exact: true });
+    await page.getByRole("button", { name: "Entrar", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(signup).toBeFocused();
+    await expect(signup).toBeInViewport();
+    await signup.click();
+    await expect(page).toHaveURL(/\/login$/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await page.locator(".maono-login-page").evaluate(element => { element.scrollTop = 0; });
     await page.screenshot({ path: testInfo.outputPath("login.png"), fullPage: true });
