@@ -5,12 +5,16 @@ export type { PreviewErrorReason } from "./document-preview-errors.ts";
 /** Private, bounded preview transport. Never opens provider/public viewer URLs. */
 export const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGE_PIXELS = 16_000_000;
+const TEXT_PREVIEW_BYTES = 256 * 1024;
+const TXT_TYPES = ["text/plain", "application/octet-stream"];
+const CSV_TYPES = [...TXT_TYPES, "text/csv", "application/vnd.ms-excel"];
 const MIME_BY_EXTENSION: Record<string, string> = {
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
 };
 export type PreviewFile = { id: number | string; name: string; size?: number; mimeType?: string };
 export type PreviewProgress = { loaded: number; total: number | null };
-export type PreviewContent = { blob: Blob; kind: "pdf" | "image"; width?: number; height?: number };
+export type BinaryPreview = { blob: Blob; kind: "pdf" | "image"; width?: number; height?: number };
+export type PreviewContent = BinaryPreview | { kind: "text"; text: string; truncated: boolean };
 const invalid = () => new DocumentPreviewError("invalid");
 const tooLarge = () => new DocumentPreviewError("too-large");
 export function previewMime(file: PreviewFile): string {
@@ -51,7 +55,7 @@ function dimensions(bytes: Uint8Array, mime: string): [number, number] {
   }
   throw invalid();
 }
-export function validatePreviewBytes(bytes: Uint8Array, mime: string): PreviewContent {
+export function validatePreviewBytes(bytes: Uint8Array, mime: string): BinaryPreview {
   if (bytes.length > MAX_PREVIEW_BYTES) throw tooLarge();
   if (mime === "application/pdf") {
     if (!/^%PDF-\d\.\d/.test(ascii(bytes, 0, 8))) throw invalid();
@@ -71,8 +75,44 @@ export function validatePreviewBytes(bytes: Uint8Array, mime: string): PreviewCo
   return { kind: "image", width, height, blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }) };
 }
 
-export async function loadDocumentPreview(organizationId: number | string, file: PreviewFile, signal: AbortSignal, onProgress: (progress: PreviewProgress) => void): Promise<PreviewContent> {
-  const mime = previewMime(file);
+function ticketTextTypes(name: string) {
+  if (/\.txt$/i.test(name)) return TXT_TYPES;
+  if (/\.csv$/i.test(name)) return CSV_TYPES;
+  return null;
+}
+
+export function canPreviewTicketAttachment(file: PreviewFile) {
+  const textTypes = ticketTextTypes(file.name);
+  if (textTypes) {
+    const mime = file.mimeType?.split(";")[0].trim().toLowerCase();
+    return !mime || textTypes.includes(mime);
+  }
+  try { return Boolean(previewMime(file)); } catch { return false; }
+}
+
+function decodeText(bytes: Uint8Array, truncated: boolean): PreviewContent {
+  const bom = bytes[0] * 256 + bytes[1];
+  const encoding = bom === 0xfffe ? "utf-16le" : bom === 0xfeff ? "utf-16be" : "utf-8";
+  let text: string;
+  try {
+    text = new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: truncated });
+  } catch {
+    // Some Windows exports use the legacy Western code page.
+    text = new TextDecoder("windows-1252").decode(bytes);
+  }
+  if (text.includes("\0")) throw new DocumentPreviewError("text-invalid");
+  return { kind: "text", text, truncated };
+}
+
+export async function loadDocumentPreview(
+  organizationId: number | string, file: PreviewFile, signal: AbortSignal,
+  onProgress: (progress: PreviewProgress) => void, ticketId?: number | string,
+): Promise<PreviewContent> {
+  const textTypes = ticketId != null ? ticketTextTypes(file.name) : null;
+  if (textTypes && !canPreviewTicketAttachment(file)) throw new DocumentPreviewError("text-invalid");
+  const mime = textTypes ? "text/plain" : previewMime(file);
+  const segment = (value: number | string) => encodeURIComponent(String(value));
+  const resource = ticketId == null ? "files" : `tickets/${segment(ticketId)}/attachments`;
   signal.throwIfAborted();
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
@@ -80,7 +120,7 @@ export async function loadDocumentPreview(organizationId: number | string, file:
   const timeout = setTimeout(() => controller.abort(new DocumentPreviewError("timeout")), 120_000);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const response = await fetch(`/api/organizations/${encodeURIComponent(String(organizationId))}/files/${encodeURIComponent(String(file.id))}/download`, {
+    const response = await fetch(`/api/organizations/${segment(organizationId)}/${resource}/${segment(file.id)}/download`, {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     });
     if (!response.ok) {
@@ -90,19 +130,30 @@ export async function loadDocumentPreview(organizationId: number | string, file:
       throw new DocumentPreviewError("network");
     }
     const declared = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-    if (declared && declared !== "application/octet-stream" && declared !== mime) { await response.body?.cancel(); throw invalid(); }
+    if (textTypes && declared && !textTypes.includes(declared)) {
+      await response.body?.cancel();
+      throw new DocumentPreviewError("text-invalid");
+    }
+    if (!textTypes && declared && declared !== "application/octet-stream" && declared !== mime) { await response.body?.cancel(); throw invalid(); }
     const length = Number(response.headers.get("Content-Length"));
     const total = Number.isSafeInteger(length) && length > 0 ? length : null;
-    if (total && total > MAX_PREVIEW_BYTES) { await response.body?.cancel(); throw tooLarge(); }
+    if (!textTypes && total && total > MAX_PREVIEW_BYTES) { await response.body?.cancel(); throw tooLarge(); }
     if (!response.body) throw invalid();
     reader = response.body.getReader();
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let loaded = 0;
+    let truncated = false;
     onProgress({ loaded, total });
     while (true) {
       controller.signal.throwIfAborted();
       const { done, value } = await reader.read();
       if (done) break;
+      if (textTypes && loaded + value.byteLength > TEXT_PREVIEW_BYTES) {
+        chunks.push(value.slice(0, TEXT_PREVIEW_BYTES - loaded));
+        loaded = TEXT_PREVIEW_BYTES;
+        truncated = true;
+        break;
+      }
       loaded += value.byteLength;
       if (loaded > MAX_PREVIEW_BYTES) throw tooLarge();
       chunks.push(value as Uint8Array<ArrayBuffer>);
@@ -112,7 +163,7 @@ export async function loadDocumentPreview(organizationId: number | string, file:
     const bytes = new Uint8Array(loaded);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    return validatePreviewBytes(bytes, mime);
+    return textTypes ? decodeText(bytes, truncated) : validatePreviewBytes(bytes, mime);
   } catch (error) {
     if (signal.aborted) throw signal.reason;
     if (controller.signal.aborted) throw controller.signal.reason;

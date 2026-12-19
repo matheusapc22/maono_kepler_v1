@@ -39,6 +39,33 @@ test('authenticated no-store streaming reports actual bytes without invented tot
  assert.equal(url,'/api/organizations/org%2Fa/files/12/download');assert.equal(options.credentials,'same-origin');assert.equal(options.cache,'no-store');assert.equal(options.redirect,'error');
  assert.equal(progress.at(-1).loaded,data.length);assert.ok(progress.every(p=>p.total===null));assert.equal(result.blob.size,data.length);
 });
+test('ticket text preview uses the protected attachment, preserves text and rejects unexpected content', async t => {
+ const attachment = {id: 9, name: 'Futura_Tarefa.TXT', mimeType: 'text/plain'};
+ const text = 'Descrição\r\n<strong>texto literal</strong>';
+ let status = 200, type = 'text/plain; charset=utf-8';
+ mockFetch(t, async (url, options) => {
+  assert.equal(url, '/api/organizations/org%2Fa/tickets/7/attachments/9/download');
+  assert.equal(options.cache, 'no-store');
+  assert.equal(options.redirect, 'error');
+  return new Response(text, {status, headers: {'Content-Type': type}});
+ });
+ const load = () => loadDocumentPreview('org/a', attachment, new AbortController().signal, () => {}, 7);
+ assert.deepEqual(await load(), {kind:'text', text, truncated:false});
+ type = 'text/html';
+ await assert.rejects(load(), {code:'invalid'});
+ status = 403;
+ await assert.rejects(load(), {code:'access'});
+ assert.throws(() => previewMime(attachment), {code:'unsupported'});
+});
+test('ticket CSV previews stop at a bounded prefix even without Content-Length', async t => {
+ const file = {id:10, name:'dados.csv', mimeType:'application/vnd.ms-excel'};
+ const data = new TextEncoder().encode('coluna;valor\n' + '1'.repeat(300000));
+ mockFetch(t, async () => new Response(data, {headers:{'Content-Type':'application/octet-stream'}}));
+ const result = await loadDocumentPreview(1, file, new AbortController().signal, () => {}, 7);
+ assert.equal(result.kind, 'text');
+ assert.equal(result.truncated, true);
+ assert.equal(result.text.length, 256 * 1024);
+});
 test('stops oversized streams even without trusted metadata/content length', async t => {
  let cancelled=false;
  mockFetch(t,async()=>new Response(new ReadableStream({pull(c){c.enqueue(new Uint8Array(MAX_PREVIEW_BYTES+1));},cancel(){cancelled=true;}}),{headers:{'Content-Type':'image/png'}}));

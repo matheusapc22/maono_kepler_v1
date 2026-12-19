@@ -26,6 +26,24 @@
 .mm-preview-footer { display: flex; justify-content: flex-end; gap: 16px; padding: 10px 24px; color: #a5adba; font-size: 11px; border-top: 1px solid #303944; flex-shrink: 0; }
 .mm-preview-image-scroll { flex: 1; min-height: 0; width: 100%; overflow: auto; padding: 24px; }
 .mm-preview-image-scroll img { display: block; height: auto; margin: auto; object-fit: contain; }
+.mm-preview-dialog[data-text] { max-width: 980px; max-height: 740px; }
+.mm-preview-text {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 3vw, 32px);
+  color: #e4ebf2;
+  background: #0b131b;
+}
+.mm-preview-text pre {
+  margin: 0;
+  font: 1em/1.7 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.mm-preview-text p { margin: 0 0 16px; color: #e8c770; }
 .mm-preview-pdf { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .mm-preview-pages { display: flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 16px; padding: 10px 16px; background: #10161c; }
 .mm-preview-pages span { min-width: 110px; text-align: center; font-size: 12px; }

@@ -4,6 +4,7 @@ const PRESENTATIONS = {
   "too-large": { code: "too-large", message: "A prévia está disponível para arquivos de até 20 MB. Baixe o original para abrir este documento." },
   "image-too-large": { code: "too-large", message: "Esta imagem tem dimensões muito grandes para a prévia. Baixe o original para abri-la." },
   invalid: { code: "invalid", message: "O conteúdo do arquivo não corresponde a um PDF ou imagem válido. Baixe o original para conferir." },
+  "text-invalid": { code: "invalid", message: "Não foi possível ler este arquivo como texto. Baixe o original para conferir." },
   access: { code: "access", message: "Seu acesso a este documento não está disponível. Feche a prévia e atualize a página." },
   unavailable: { code: "unavailable", message: "Este documento não está mais disponível." },
   network: { code: "network", message: "Não foi possível carregar a prévia. Tente novamente ou baixe o original." },

@@ -1,7 +1,9 @@
 import "./ticket-accessibility.css";
 import "./ticket-detail-modules.css";
 import { TicketWorkspaceIcon as Icon } from "./TicketWorkspaceIcon";
-import { useTicketDialog } from "./useTicketDialog";
+import { createPortal } from "react-dom";
+import { canPreviewTicketAttachment, DocumentPreviewError, loadDocumentPreview, type BinaryPreview } from "../../../lib/document-preview";
+import DocumentPreviewDialog from "./DocumentPreviewDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -64,7 +66,7 @@ type AttachmentItemProps = {
   featured: boolean;
   canDelete: boolean;
   disabled: boolean;
-  onDownload: () => void;
+  onDownload: (fromPreview?: boolean) => Promise<void>;
   onDelete: () => void;
   onRevoked: () => void;
 };
@@ -73,56 +75,43 @@ function AttachmentItem({
   attachment, organizationId, ticketId, active, featured, canDelete, disabled, onDownload, onDelete, onRevoked,
 }: AttachmentItemProps) {
   const [open, setOpen] = useState(false);
-  const [preview, setPreview] = useState("");
+  const [thumbnail, setThumbnail] = useState<{ content: BinaryPreview; url: string } | null>(null);
   const [failed, setFailed] = useState(false);
-  const dialog = useRef<HTMLDialogElement | null>(null);
-  const revoked = useRef(onRevoked);
-  const mime = attachment.mimeType?.toLowerCase();
-  const image = supported.has(mime);
-  const extension = attachment.name.split(".").pop()?.toUpperCase();
-  const displayPreview = active && image && (featured || open);
-  useTicketDialog(active && open, dialog, () => setOpen(false));
-  useEffect(() => { revoked.current = onRevoked; });
+  const { id, name, mimeType, size } = attachment;
+  const image = supported.has(mimeType?.toLowerCase());
+  const extension = name.split(".").pop()?.toUpperCase();
+  const previewable = canPreviewTicketAttachment(attachment);
   useEffect(() => { if (!active) setOpen(false); }, [active]);
 
+  // Only the featured image has a thumbnail. Other attachments wait for Visualizar.
   useEffect(() => {
-    if (!displayPreview) { setPreview(""); return; }
-    const controller = new AbortController();
-    let objectUrl = "";
+    setThumbnail(null);
     setFailed(false);
-    const segment = (value: number | string) => encodeURIComponent(String(value));
-    const path = `/api/organizations/${segment(organizationId)}/tickets/${segment(ticketId)}/attachments/${segment(attachment.id)}/download`;
-    async function loadPreview() {
-      try {
-        const response = await fetch(path, {
-          credentials: "include", cache: "no-store", signal: controller.signal, headers: { Accept: mime },
-        });
+    if (!active || !featured || !previewable) return;
+    const controller = new AbortController();
+    let url = "";
+    void loadDocumentPreview(organizationId, { id, name, mimeType, size }, controller.signal, () => {}, ticketId)
+      .then(content => {
+        if (controller.signal.aborted || content.kind !== "image") return;
+        url = URL.createObjectURL(content.blob);
+        setThumbnail({ content, url });
+      }).catch(error => {
         if (controller.signal.aborted) return;
-        if ([401, 403, 404].includes(response.status)) revoked.current();
-        if (!response.ok || response.headers.get("Content-Type")?.split(";")[0].toLowerCase() !== mime) {
-          throw new Error("Prévia indisponível.");
-        }
-        const data = await response.blob();
-        if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(data);
-        setPreview(objectUrl);
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
-      }
-    }
-    void loadPreview();
+        setFailed(true);
+        if (error instanceof DocumentPreviewError && (error.code === "access" || error.code === "unavailable")) onRevoked();
+      });
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (url) URL.revokeObjectURL(url);
     };
-  }, [displayPreview, mime, organizationId, ticketId, attachment.id]);
+  }, [active, featured, previewable, id, name, mimeType, size, organizationId, ticketId, onRevoked]);
 
-  const thumbnail = failed ? <span role="status">Prévia indisponível</span> : preview ?
-    <img src={preview} alt={attachment.name} onError={() => setFailed(true)} /> :
-    <span role="status">Carregando imagem…</span>;
-
-  return <li className={featured ? "tdm-file is-featured" : "tdm-file"}>
-    {featured ? <div className="tdm-thumb">{thumbnail}</div> :
+  return <li className={featured && previewable ? "tdm-file is-featured" : "tdm-file"}>
+    {featured && previewable ? <div className="tdm-thumb">
+      {failed ? <span role="status">Prévia indisponível</span> : thumbnail ?
+        <img src={thumbnail.url} alt={attachment.name} onError={() => setFailed(true)} /> :
+        <span role="status">Carregando imagem…</span>}
+    </div> :
       image ? <svg className="tdm-photo" aria-hidden="true" viewBox="0 0 48 40" fill="none">
         <rect x="1" y="2" width="46" height="36" rx="3" stroke="currentColor" strokeWidth="2" />
         <path d="M4 33 16 17 26 27 34 22 44 33Z" fill="currentColor" /><circle cx="30" cy="13" r="5" fill="currentColor" />
@@ -136,14 +125,20 @@ function AttachmentItem({
       {attachment.audience === "internal" && <small>Nota interna</small>}
     </div>
     <div className="tdm-file-actions">
-      {image && <button type="button" onClick={() => setOpen(true)} aria-label={`Abrir ${attachment.name}`}><Icon name="eye" />Abrir</button>}
-      <button type="button" disabled={disabled} onClick={onDownload} aria-label={`Baixar ${attachment.name}`}><Icon name="download" />Baixar</button>
+      {previewable && <button type="button" aria-haspopup="dialog"
+        disabled={disabled || (featured && !thumbnail && !failed)}
+        onClick={() => setOpen(true)} aria-label={`Visualizar ${name}`}><Icon name="eye" />Visualizar</button>}
+      <button type="button" disabled={disabled} onClick={() => void onDownload()} aria-label={`Baixar ${attachment.name}`}><Icon name="download" />Baixar</button>
       {canDelete && <button type="button" disabled={disabled} className="tdm-remove" aria-label={`Excluir ${attachment.name}`} onClick={onDelete}>Excluir</button>}
     </div>
-    {active && open && <dialog ref={dialog} className="tdm-preview" aria-label={attachment.name} onCancel={event => { event.preventDefault(); setOpen(false); }}>
-      <header><strong>{attachment.name}</strong><button type="button" aria-label="Fechar prévia" onClick={() => setOpen(false)}><Icon name="close" /></button></header>
-      {thumbnail}
-    </dialog>}
+    {active && open && previewable && createPortal(
+      <DocumentPreviewDialog file={attachment} organizationId={organizationId} ticketId={ticketId}
+        thumbnail={thumbnail?.content} canDownload downloadBusy={disabled}
+        onDownload={() => onDownload(true)}
+        onRevoked={() => { setThumbnail(null); setFailed(true); onRevoked(); }}
+        onClose={() => setOpen(false)} />,
+      document.body,
+    )}
   </li>;
 }
 
@@ -162,6 +157,7 @@ export default function TicketAttachmentList({
   const operation = useRef<AbortController | null>(null);
   const sessionRead = useRef<AbortController | null>(null);
   const callbacks = useRef({ onBusyChange, onPendingChange, onChanged });
+  const reloadAttachments = useCallback(() => callbacks.current.onChanged(), []);
   const attachments = visibleTicketAttachments(source, canViewInternal);
   const canAttach = canUpload && ticket.status !== "closed";
   useEffect(() => { callbacks.current = { onBusyChange, onPendingChange, onChanged }; });
@@ -280,7 +276,7 @@ export default function TicketAttachmentList({
     } finally { finish(controller); }
   }
 
-  async function handleFile(file: TicketAttachment, remove: boolean) {
+  async function handleFile(file: TicketAttachment, remove: boolean, fromPreview = false) {
     if (locked || operation.current) return;
     const controller = start();
     try {
@@ -291,6 +287,7 @@ export default function TicketAttachmentList({
     } catch (e) {
       if (controller !== operation.current) return;
       const failure = toTicketApiError(e);
+      if (fromPreview) throw failure;
       if (remove && unconfirmed(e)) { setUncertain(true); setChecked(false); }
       if ([401, 403, 404].includes(failure.status)) callbacks.current.onChanged();
       setError(failure);
@@ -395,13 +392,14 @@ export default function TicketAttachmentList({
       {attachments.length === 0 ? <p className="tdm-no-files">Nenhum arquivo concluído neste chamado.</p> :
         <ul className="tdm-file-list">
           {attachments.map((attachment, index) => (
-            <AttachmentItem key={attachment.id} attachment={attachment} organizationId={organizationId} ticketId={ticket.id}
+            <AttachmentItem key={JSON.stringify([organizationId, ticket.id, currentUserId, attachment.id])}
+              attachment={attachment} organizationId={organizationId} ticketId={ticket.id}
               active={active} featured={index === 0 && supported.has(attachment.mimeType?.toLowerCase())}
               disabled={locked}
               canDelete={canManage || (ticket.status !== "closed" && currentUserId != null && String(attachment.uploadedBy?.id) === String(currentUserId))}
-              onDownload={() => void handleFile(attachment, false)}
+              onDownload={fromPreview => handleFile(attachment, false, fromPreview)}
               onDelete={() => void handleFile(attachment, true)}
-              onRevoked={() => callbacks.current.onChanged()}
+              onRevoked={reloadAttachments}
             />
           ))}
         </ul>}
