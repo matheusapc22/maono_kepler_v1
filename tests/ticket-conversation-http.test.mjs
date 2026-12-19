@@ -3,12 +3,17 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { executeTicketCreate } from "../functions/_lib/ticket-commands.js";
+import { replaceTicketAccessConfiguration } from "../functions/_lib/ticket-access.js";
 import { onRequestGet as ticketDetail } from "../functions/api/organizations/[id]/tickets/[ticketId].js";
 import { onRequestGet as ticketList } from "../functions/api/organizations/[id]/tickets.js";
 import { onRequestGet as messageList, onRequestPost as messageCreate } from "../functions/api/organizations/[id]/tickets/[ticketId]/messages.js";
 import { onRequestPost as draftCreate } from "../functions/api/organizations/[id]/tickets/[ticketId]/drafts.js";
-import { onRequestGet as draftGet, onRequestPatch as draftPatch } from "../functions/api/organizations/[id]/tickets/[ticketId]/drafts/[draftId].js";
+import { onRequest as draftItem, onRequestGet as draftGet, onRequestPatch as draftPatch } from "../functions/api/organizations/[id]/tickets/[ticketId]/drafts/[draftId].js";
 import { onRequestPatch as messagePatch } from "../functions/api/organizations/[id]/tickets/[ticketId]/messages/[messageId].js";
+import { onRequestGet as revisions } from "../functions/api/organizations/[id]/tickets/[ticketId]/messages/[messageId]/revisions.js";
+import { onRequestGet as attachments } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments.js";
+import { onRequestDelete as deleteAttachment } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/[attachmentId].js";
+import { onRequestGet as download } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/[attachmentId]/download.js";
 import { createTicketCommandDb, COMMAND_ACTORS } from "./helpers/ticket-command-db.mjs";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -47,11 +52,11 @@ async function fixture(t) {
 }
 
 function routeContext(db, cookie, ticketId, {
-  method = "GET", body, headers = {}, query = "", path = "",
+  method = "GET", body, headers = {}, query = "", path = "", params = {},
 } = {}) {
   return {
     env: db.env,
-    params: { id: "1", ticketId: String(ticketId) },
+    params: { id: "1", ticketId: String(ticketId), ...params },
     request: new Request(`https://cc05.test/api/organizations/1/tickets/${ticketId}${path}${query}`, {
       method,
       headers: { Cookie: cookie, "Content-Type": "application/json", ...headers },
@@ -59,6 +64,79 @@ function routeContext(db, cookie, ticketId, {
     }),
   };
 }
+
+test("CC-05 rechecks private ticket access on replay, editing, revisions and draft operations", async t => {
+  const { db, ticket } = await fixture(t);
+  db.sqlite.exec(source("../migrations/0027_ticket_selective_access.sql"));
+  db.env.MAONO_TICKET_SELECTIVE_ACCESS_ENABLED = "true";
+  const cookie = db.sessionCookie(3, 1);
+  const ctx = options => routeContext(db, cookie, ticket.id, options);
+  const allow = (principalId, action) => ({ principalType: "user", principalId, action, effect: "allow" });
+  const access = (...actions) => replaceTicketAccessConfiguration(db.env, 1, ticket.id, {
+    visibility: "private", acl: [allow(1, "ticket.manage"), ...actions.map(action => allow(3, action))],
+  }, 1);
+  await access("ticket.view", "ticket.comment");
+  const intent = { method: "POST", path: "/messages", body: { kind: "response", body: "Exemplo local" },
+    headers: { "Idempotency-Key": "local-recheck-replay" } };
+  const post = await messageCreate(ctx(intent));
+  assert.equal(post.status, 201);
+  const { message } = await post.json();
+  const messageParams = { messageId: message.id };
+  const history = () => revisions(ctx({ path: `/messages/${message.id}/revisions`, params: messageParams }));
+  const { draft } = await (await draftCreate(ctx({ ...intent, path: "/drafts" }))).json();
+  const draftRequest = method => draftItem(ctx({ method, path: `/drafts/${draft.id}`, params: { draftId: draft.id },
+    headers: { "If-Match": draft.etag }, body: method === "PATCH" ? { body: "Atualização" } : undefined }));
+  assert.equal((await draftRequest("GET")).status, 200);
+
+  await access("ticket.view");
+  assert.equal((await history()).status, 200);
+  assert.equal((await messageCreate(ctx(intent))).status, 403);
+  assert.equal((await messagePatch(ctx({ method: "PATCH", path: `/messages/${message.id}`, params: messageParams,
+    body: { body: "Atualização", reason: "Teste" },
+    headers: { "If-Match": message.etag, "Idempotency-Key": "local-recheck-edit" } }))).status, 403);
+  for (const method of ["GET", "PATCH", "DELETE"]) assert.equal((await draftRequest(method)).status, 404, method);
+  assert.equal(db.rows("ticket_drafts")[0].state, "active");
+  assert.equal(db.rows("ticket_messages").length, 1);
+
+  await access("ticket.comment");
+  assert.equal((await history()).status, 404);
+  assert.equal((await messageList(ctx({ path: "/messages" }))).status, 404);
+  assert.equal((await messageCreate(ctx(intent))).status, 404);
+  assert.equal((await attachments(ctx({ path: "/attachments" }))).status, 404);
+});
+
+test("CC-05 revoking internal note access hides revisions, attachment preview and deletion even from the author", async t => {
+  const { db, ticket } = await fixture(t);
+  db.sqlite.exec(`INSERT INTO role_permissions(role, permission, scope_type, active)
+    VALUES ('viewer','ticket.note.view','organization',1), ('viewer','ticket.note.create','organization',1)`);
+  const cookie = db.sessionCookie(3, 1);
+  const ctx = options => routeContext(db, cookie, ticket.id, options);
+  const body = { kind: "internal", body: "Nota fictícia" };
+  const { draft } = await (await draftCreate(ctx({ method: "POST", path: "/drafts", body }))).json();
+  const result = db.sqlite.prepare(`INSERT INTO ticket_attachments
+    (organization_id,ticket_id,original_name,stored_name,storage_key,mime_type,size_bytes,status,uploaded_by,created_at,updated_at,audience,draft_id)
+    VALUES (1,?,'exemplo.txt','exemplo.txt','/exemplo','text/plain',3,'ACTIVE',3,'2026-09-26T00:00:00Z','2026-09-26T00:00:00Z','draft',?)`)
+    .run(ticket.id, draft.id);
+  const attachmentId = String(result.lastInsertRowid);
+  const storage = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected storage request"));
+  const post = await messageCreate(ctx({ method: "POST", path: "/messages", headers: { "Idempotency-Key": "local-note" },
+    body: { ...body, draftId: draft.id, draftVersion: draft.version, attachmentIds: [Number(attachmentId)] } }));
+  assert.equal(post.status, 201, await post.clone().text());
+  const { message } = await post.json();
+  const history = () => revisions(ctx({ path: `/messages/${message.id}/revisions`, params: { messageId: message.id } }));
+  const list = async () => (await (await attachments(ctx({ path: "/attachments" }))).json()).attachments;
+  assert.equal((await history()).status, 200);
+  assert.equal((await list()).length, 1);
+
+  db.sqlite.exec("DELETE FROM role_permissions WHERE role='viewer' AND permission='ticket.note.view'");
+  assert.equal((await history()).status, 404);
+  assert.deepEqual(await list(), []);
+  const path = `/attachments/${attachmentId}`, params = { attachmentId };
+  assert.equal((await download(ctx({ path: path + "/download", params }))).status, 404);
+  assert.equal((await deleteAttachment(ctx({ method: "DELETE", path, params }))).status, 404);
+  assert.equal(storage.mock.callCount(), 0);
+  assert.equal(db.rows("ticket_attachments")[0].status, "ACTIVE");
+});
 
 test("CC-05 HTTP detail and message endpoints expose public/internal content according to current grants", async (t) => {
   const { db, ticket } = await fixture(t);

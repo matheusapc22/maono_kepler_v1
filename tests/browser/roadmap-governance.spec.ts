@@ -77,7 +77,7 @@ function commandEvents(backend: Backend) {return backend.db.prepare("SELECT * FR
 
 async function expectNoGovernance(page: Page) {
   const dialog = page.getByRole('dialog');
-  await expect(page).toHaveURL(/org_tab=general/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
   await expect(dialog.getByLabel('Nome', {exact: true})).toBeVisible();
   await expect(dialog.getByText('Gestor do Roadmap', {exact: true})).toHaveCount(0);
   await expect(dialog.locator('.aog-roadmap-governance')).toHaveCount(0);

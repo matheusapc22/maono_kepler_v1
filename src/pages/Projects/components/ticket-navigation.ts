@@ -1,9 +1,46 @@
 import { DEFAULT_TICKET_FILTERS, type TicketFilters, type TicketViewMode } from "./ticket-types.ts";
+import { readSessionQuery, writeSessionQuery } from "../../../lib/query-session.ts";
 const prefix = "cc_";
-export function readTicketNavigation(url: string, organizationId: string) {
-  const params = new URL(url).searchParams;
+const filterKeys = Object.keys(DEFAULT_TICKET_FILTERS) as (keyof TicketFilters)[];
+
+export function isTicketLink(url: URL) {
+  return url.searchParams.has('cc_view') || url.searchParams.has('cc_ticket') || url.searchParams.has('cc_org');
+}
+
+function withoutTicketParams(url: URL) {
+  for (const key of [...url.searchParams.keys()]) if (key.startsWith(prefix)) url.searchParams.delete(key);
+  return url;
+}
+
+export function leaveTicketUrl(url: string) {
+  return withoutTicketParams(new URL(url)).href;
+}
+
+// The session alone chooses the organization. A history entry can only cause
+// stale ticket data to be discarded, never a change to the session.
+export function ticketEntryUrl(url: string, organizationId: string, staleEntry: boolean) {
+  const target = new URL(url);
+  if (!isTicketLink(target)) return target;
+  const legacy = target.searchParams.getAll('cc_org');
+  const view = target.searchParams.get('cc_view');
+  if (staleEntry || (legacy.length && (legacy.length !== 1 || !organizationId || legacy[0] !== organizationId))) {
+    withoutTicketParams(target);
+  }
+  target.searchParams.delete('cc_org');
+  target.searchParams.set('cc_view', view === 'kanban' || view === 'calendar' ? view : 'list');
+  return target;
+}
+
+export function currentTicketEntry(organizationId?: string | number | null, userId?: string | number | null) {
+  const id = String(organizationId ?? '');
+  const scope = JSON.stringify([String(userId ?? ''), id]);
+  const previous = window.history.state?.maonoTicketScope;
+  const url = ticketEntryUrl(window.location.href, id, previous != null && previous !== scope);
+  return { url, scope };
+}
+
+function readFilters(params: URLSearchParams): TicketFilters {
   const filters = { ...DEFAULT_TICKET_FILTERS };
-  if (params.get('cc_org') !== organizationId) return { filters, view: 'list' as TicketViewMode, ticketId: null as string | null };
   filters.q = (params.get('cc_q') || '').slice(0,160);
   const status = params.get('cc_status'), priority = params.get('cc_priority'), sort = params.get('cc_sort');
   if (['new','open','in_progress','in_review','closed'].includes(status || '')) filters.status = status as TicketFilters['status'];
@@ -16,19 +53,50 @@ export function readTicketNavigation(url: string, organizationId: string) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date) filters[key] = date;
   }
   filters.overdueOnly = params.get('cc_overdueOnly') === '1';
+  return filters;
+}
+
+function filterParams(filters: TicketFilters) {
+  const params = new URLSearchParams();
+  for (const key of filterKeys) {
+    const value = filters[key];
+    if (value && value !== DEFAULT_TICKET_FILTERS[key]) {
+      params.set(prefix + key, value === true ? '1' : String(value));
+    }
+  }
+  return params;
+}
+
+export function rememberTicketFilters(scope: string, filters: TicketFilters) {
+  const value = filterParams(filters).toString();
+  writeSessionQuery('tickets:' + scope, value || null);
+}
+
+export function readTicketNavigation(url: string, scope?: string) {
+  const target = new URL(url);
+  const params = target.searchParams;
+  // Even a shared empty query must replace, rather than merge with, saved filters.
+  const shared = params.get('cc_shared') === '1' || filterKeys.some(key => params.has(prefix + key));
+  const filters = readFilters(!scope || (isTicketLink(target) && shared)
+    ? params
+    : new URLSearchParams(readSessionQuery('tickets:' + scope) ?? ''));
   const view = params.get('cc_view');
   const ticket = params.get('cc_ticket');
   return { filters, view: (view === 'kanban' || view === 'calendar' ? view : 'list') as TicketViewMode, ticketId: ticket && /^[1-9]\d*$/.test(ticket) ? ticket : null };
 }
-export function ticketNavigationUrl(url: string, organizationId: string, filters: TicketFilters, view: TicketViewMode, ticketId: string | number | null) {
-  const target = new URL(url);
-  for (const key of [...target.searchParams.keys()]) if (key.startsWith(prefix)) target.searchParams.delete(key);
-  target.searchParams.set('cc_org',organizationId);
+export function ticketNavigationUrl(url: string, view: TicketViewMode, ticketId: string | number | null) {
+  const target = withoutTicketParams(new URL(url));
   target.searchParams.set('cc_view',view);
-  for (const [key,value] of Object.entries(filters)) {
-    if (value && value !== DEFAULT_TICKET_FILTERS[key as keyof TicketFilters]) target.searchParams.set(prefix + key, value === true ? '1' : String(value));
-  }
   if (ticketId) target.searchParams.set('cc_ticket',String(ticketId));
+  return target.href;
+}
+
+export function shareTicketQueryUrl(url: string, filters: TicketFilters, view: TicketViewMode) {
+  // Build from an allowlist. A link never inherits another screen's context.
+  const target = new URL('/projects', url);
+  target.searchParams.set('cc_view', view);
+  target.searchParams.set('cc_shared', '1');
+  for (const [key, value] of filterParams(filters)) target.searchParams.set(key, value);
   return target.href;
 }
 export function ticketQueueAge(enteredAt?: string | null, now = Date.now()) {

@@ -35,7 +35,7 @@ async function check(cold,status=200,earlyRevocation=false){
     await route.fulfill({status:200,json:data,headers:{'Cache-Control':'private, no-store'}});
   });
   try{
-    await page.goto(`${build.origin}/projects?cc_org=1&cc_view=${cold?'kanban':'list'}`);
+    await page.goto(`${build.origin}/projects?cc_view=${cold?'kanban':'list'}`);
     if(!cold){
       await page.locator('.ticket-list-table tbody tr').first().waitFor();
       assert.ok(token);

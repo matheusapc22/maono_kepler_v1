@@ -28,7 +28,9 @@ type FixtureOptions = {
   organizationPermissions?: Record<number, string[]>; snapshot?: boolean; exportsEnabled?: boolean; lifecycleEnabled?: boolean;
   beforeList?: (request: RequestRecord, response: TicketListResponse) => Promise<void>;
   failList?: (request: RequestRecord) => boolean | number; startUrl?: string;
-  beforeOrganizationSwitch?: (organizationId: number) => Promise<void>;
+  rejectOrganizationSwitch?: boolean;
+  signedOut?: boolean;
+  noticeTicketId?: number;
   beforePatch?: (request: RequestRecord, ticket: Ticket) => Promise<void>;
   failPatch?: (request: RequestRecord) => boolean | number;
   beforeCommand?: (request: RequestRecord) => Promise<void>;
@@ -93,12 +95,19 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     const record: RequestRecord = { method: request.method(), path, params: url.searchParams, body: request.postData(), headers: request.headers(), organizationId };
     requests.push(record);
-    if (path === "/api/session") return route.fulfill({ json: session() });
+    if (path === "/api/session") return route.fulfill({ json: options.signedOut ? { authenticated: false } : session() });
     if (path === "/api/session/active-organization" && request.method() === "PUT") {
       const targetOrganization = Number(JSON.parse(record.body || "{}").organizationId);
-      await options.beforeOrganizationSwitch?.(targetOrganization);
+      if (options.rejectOrganizationSwitch) {
+        diagnostic.allowedStatuses.add(403);
+        return route.fulfill({ status: 403, json: { ok: false, code: "FORBIDDEN" } });
+      }
       organizationId = targetOrganization;
       return route.fulfill({ json: { ok: true, ...session() } });
+    }
+    if (options.noticeTicketId && path === "/api/organizations/1/ticket-notifications" && request.method() === "GET") {
+      const item = { id: 1, ticketId: options.noticeTicketId, code: "CH-0063", subject: "Aviso de teste", internal: false, createdAt: NOW, readAt: null, dismissedAt: null, version: 1 };
+      return route.fulfill({ json: { enabled: true, recipientState: true, items: [item], unread: 1, nextCursor: null } });
     }
     if (["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path)) return route.fulfill({ json: { ok: true, projects: [] } });
     const listMatch = path.match(/^\/api\/organizations\/(\d+)\/tickets$/);
@@ -225,6 +234,12 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     return route.fulfill({ json: { ok: true, enabled: false, projects: [], files: [], folders: [], tickets: [], users: [], items: [], jobs: [], unread: 0, nextCursor: null, facets: { types: [], projects: [], folderCounts: [] }, pagination: { total: 0, hasMore: false } } });
   });
   await page.route(url => !["127.0.0.1", "localhost"].includes(url.hostname), route => route.abort());
+  if (options.signedOut) {
+    await page.route("**/Piramides_Maono.png", route => route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"),
+    }));
+  }
   await page.goto(options.startUrl ?? "/projects");
   return { state, requests, hiddenIds, snapshots };
 }
@@ -261,6 +276,24 @@ async function chooseView(page: Page, label: "Lista" | "Kanban" | "Calendário")
   await page.getByRole("listbox").getByRole("option", { name: label, exact: true }).click();
 }
 async function clear(page: Page) { await filters(page).getByRole("button", { name: "Limpar filtros", exact: true }).click(); }
+const querySearch = (page: Page) => filters(page).getByRole("searchbox", { name: "Buscar", exact: true });
+const shareQuery = (page: Page) => shell(page).getByRole("button", { name: "Compartilhar consulta", exact: true });
+async function mockQueryClipboard(page: Page, denied = false) {
+  const copied: string[] = [];
+  await page.exposeFunction("recordCopiedQuery", (url: string) => { copied.push(url); });
+  await page.addInitScript(blocked => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(url: string) {
+          if (blocked) throw new DOMException("Denied in test", "NotAllowedError");
+          await (window as typeof window & { recordCopiedQuery: (value: string) => Promise<void> }).recordCopiedQuery(url);
+        },
+      },
+    });
+  }, denied);
+  return copied;
+}
 async function refresh(page: Page) {
   await shell(page).getByRole("button", { name: "Mais opções dos chamados", exact: true }).click();
   await page.getByRole("menuitem", { name: "Atualizar consulta", exact: true }).click();
@@ -268,7 +301,8 @@ async function refresh(page: Page) {
 async function switchOrganization(page: Page, name: string) {
   await page.getByRole("button", { name: /Trocar organização ativa/ }).click();
   await page.getByRole("option", { name: new RegExp(name) }).click();
-  await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Trocar organização ativa/ })).toHaveAccessibleName(new RegExp(name));
+  await expect(page.locator(".mm-projects-main")).not.toHaveClass(/is-context-switching/);
 }
 
 for (const width of [1440, 390]) {
@@ -592,20 +626,104 @@ test("refresh menu is keyboard-operable, Escape restores focus, and breadcrumb r
   await expect(shell(page)).toHaveCount(0);
 });
 
+test("session filters survive reload and clearing without appearing in the address", async ({ page }) => {
+  const { requests } = await setup(page, { startUrl: "/projects?cc_view=list" });
+  await expectCount(page, 10, 63);
+  await querySearch(page).fill("CH-0063");
+  await expectCount(page, 1, 1);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  await page.reload();
+  await expectCount(page, 1, 1);
+  await expect(querySearch(page)).toHaveValue("CH-0063");
+  expect(listRequests(requests).at(-1)?.params.get("q")).toBe("CH-0063");
+  await clear(page); await expectCount(page, 10, 63);
+  await page.reload(); await expectCount(page, 10, 63);
+  await expect(querySearch(page)).toHaveValue("");
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  expect(listRequests(requests).at(-1)?.params.get("q")).toBeFalsy();
+});
+
+test("sharing a query copies only its view and filters, and opening it replaces the saved query", async ({ page }) => {
+  const copied = await mockQueryClipboard(page);
+  const { requests } = await setup(page, {
+    startUrl: "/projects?tab=qa&cc_view=list&cc_status=in_progress&cc_priority=high&cc_assigneeId=2&cc_from=2026-10-05&cc_to=2026-10-08&cc_sort=updated_asc#central",
+  });
+  await expectCount(page, 1, 1);
+  await querySearch(page).fill("Marcador exclusivo");
+  await expect.poll(() => listRequests(requests).at(-1)?.params.get("q")).toBe("Marcador exclusivo");
+  await expect(page).toHaveURL(/\/projects\?tab=qa&cc_view=list#central$/);
+  expect(copied).toEqual([]);
+  await shareQuery(page).click();
+  await expect.poll(() => copied.length).toBe(1);
+  const link = new URL(copied[0]);
+  expect(link.origin).toBe(new URL(page.url()).origin);
+  expect(link.pathname).toBe("/projects");
+  expect(link.hash).toBe("");
+  expect(Object.fromEntries(link.searchParams)).toEqual({
+    cc_view: "list", cc_shared: "1", cc_q: "Marcador exclusivo", cc_status: "in_progress",
+    cc_priority: "high", cc_assigneeId: "2", cc_from: "2026-10-05", cc_to: "2026-10-08", cc_sort: "updated_asc",
+  });
+  await expect(page).toHaveURL(/\/projects\?tab=qa&cc_view=list#central$/);
+  await page.goto("/projects?cc_view=list&cc_q=CH-0002&cc_overdueOnly=1");
+  await expectCount(page, 1, 1);
+  expect(await rowCodes(page)).toEqual(["CH-0002"]);
+  await page.goto(link.href);
+  await expectCount(page, 1, 1);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  expect(await rowCodes(page)).toEqual(["CH-0063"]);
+  await expect(querySearch(page)).toHaveValue("Marcador exclusivo");
+  const query = listRequests(requests).at(-1)!.params;
+  expect(Object.fromEntries(query)).toMatchObject({
+    q: "Marcador exclusivo", status: "in_progress", priority: "high", assigneeId: "2",
+    from: "2026-10-05", to: "2026-10-08", sort: "updated_asc",
+  });
+  expect(query.get("overdueOnly")).toBeFalsy();
+  expect(requests.filter(r => r.method !== "GET")).toEqual([]);
+});
+
+test("sharing a default query clears the receiving session's previous filters", async ({ page }) => {
+  const copied = await mockQueryClipboard(page);
+  await setup(page, { startUrl: "/projects?cc_view=list" });
+  await expectCount(page, 10, 63);
+  await shareQuery(page).click();
+  await expect.poll(() => copied.length).toBe(1);
+  expect(Object.fromEntries(new URL(copied[0]).searchParams)).toEqual({ cc_view: "list", cc_shared: "1" });
+  await querySearch(page).fill("CH-0063");
+  await expectCount(page, 1, 1);
+  await page.goto(copied[0]);
+  await expectCount(page, 10, 63);
+  await expect(querySearch(page)).toHaveValue("");
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+});
+
+test("sharing a query offers a manual copy field if clipboard access is denied", async ({ page }) => {
+  const copied = await mockQueryClipboard(page, true);
+  await setup(page, { startUrl: "/projects?cc_view=list&cc_q=CH-0063" });
+  await expectCount(page, 1, 1);
+  const field = page.getByRole("textbox", { name: "Link da consulta", exact: true });
+  await expect(field).toHaveCount(0);
+  await shareQuery(page).click();
+  await expect(field).toBeVisible();
+  const link = new URL(await field.inputValue());
+  expect(Object.fromEntries(link.searchParams)).toEqual({ cc_view: "list", cc_shared: "1", cc_q: "CH-0063" });
+  expect(copied).toEqual([]);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+});
+
 test("breadcrumb Back and Forward restore the authorized filter and detail URL history", async ({ page }) => {
   await setup(page); await openCentral(page); await expectCount(page, 10, 63);
   await filters(page).getByRole("searchbox", { name: "Buscar", exact: true }).fill("CH-0063");
   await expectCount(page, 1, 1);
   await rows(page).getByRole("button", { name: "Abrir CH-0063", exact: true }).click();
   const detail = ticketWorkspace(page, tickets[62].subject);
-  await expect(detail).toBeVisible(); await expect(page).toHaveURL(/cc_ticket=63/);
+  await expect(detail).toBeVisible(); await expect(page).toHaveURL(/\/projects\?cc_view=list&cc_ticket=63$/);
   await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click(); await expect(detail).toHaveCount(0);
   await expect.poll(() => new URL(page.url()).searchParams.has("cc_ticket")).toBe(false);
   await shell(page).getByRole("navigation", { name: "Caminho da página" }).getByRole("link", { name: "Início", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
   await page.goBack(); await expectCount(page, 1, 1);
   await expect(filters(page).getByRole("searchbox", { name: "Buscar", exact: true })).toHaveValue("CH-0063");
-  expect(new URL(page.url()).searchParams.get("cc_q")).toBe("CH-0063");
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
   await page.goBack(); await expect(detail).toBeVisible();
   await expect(page).toHaveURL(/cc_ticket=63/);
   await page.goForward(); await expect(detail).toHaveCount(0); await expectCount(page, 1, 1);
@@ -643,13 +761,15 @@ test("read-only permission hides create, management and exports but preserves au
 });
 
 test("forced Central URL cannot bypass a denied ticket.view permission", async ({ page }) => {
-  const { requests } = await setup(page, { role: "owner", deniedPermissions: ["ticket.view"], startUrl: "/projects?cc_org=1&cc_view=list" });
+  const { requests } = await setup(page, { role: "owner", deniedPermissions: ["ticket.view"], startUrl: "/projects?cc_org=1&cc_view=list&cc_shared=1&cc_q=teste&cc_ticket=63" });
   await expect(page.getByRole("heading", { name: "Acesso restrito", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  expect(requests.some(request => request.path.endsWith("/tickets/63"))).toBe(false);
   await expect(shell(page)).toHaveCount(0);
   expect(listRequests(requests)).toEqual([]);
 });
 
-test("switching organizations clears search, selected rows, detail and prior-org request state", async ({ page }) => {
+test("switching organizations isolates session filters, selected rows, detail and prior-org request state", async ({ page }) => {
   const other = { ...tickets[0], id: 201, organizationId: 2, code: "OTHER-0201", subject: "Atendimento exclusivo da outra organização" };
   const { requests } = await setup(page, { dataset: [...tickets, other] });
   await openCentral(page); await expectCount(page, 10, 63);
@@ -659,13 +779,17 @@ test("switching organizations clears search, selected rows, detail and prior-org
   const detail = ticketWorkspace(page, tickets[62].subject);
   await expect(detail).toBeVisible();
   await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click();
-  await switchOrganization(page, "Outra organização"); await openCentral(page); await expectCount(page, 1, 1);
+  await switchOrganization(page, "Outra organização"); await expectCount(page, 1, 1);
   expect(await rowCodes(page)).toEqual([other.code]);
   await expect(filters(page).getByRole("searchbox", { name: "Buscar", exact: true })).toHaveValue("");
   await expect(rows(page).locator('input:checked')).toHaveCount(0);
   await expect(ticketWorkspace(page)).toHaveCount(0);
   expect(listRequests(requests).at(-1)?.path).toBe("/api/organizations/2/tickets");
-  await switchOrganization(page, "Organização de demonstração"); await openCentral(page); await expectCount(page, 10, 63);
+  expect(listRequests(requests).filter(r => r.organizationId === 2).every(r => !r.params.get("q"))).toBe(true);
+  await switchOrganization(page, "Organização de demonstração"); await expectCount(page, 1, 1);
+  await expect(querySearch(page)).toHaveValue("CH-0063");
+  expect(await rowCodes(page)).toEqual(["CH-0063"]);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
   await expect(rows(page).locator('input:checked')).toHaveCount(0);
 });
 
@@ -677,7 +801,7 @@ test("a late old-organization response cannot expose its tickets in the new orga
     await openCentral(page); await expectCount(page, 10, 63);
     await filters(page).getByRole("searchbox", { name: "Buscar", exact: true }).fill("Chamado");
     await expect.poll(() => listRequests(requests).some(request => request.params.get("q") === "Chamado")).toBe(true);
-    await switchOrganization(page, "Outra organização"); await openCentral(page); await expectCount(page, 1, 1);
+    await switchOrganization(page, "Outra organização"); await expectCount(page, 1, 1);
     gate.resolve();
     await expectCount(page, 1, 1); expect(await rowCodes(page)).toEqual([other.code]);
     await expect(shell(page).getByText(tickets[62].subject, { exact: true })).toHaveCount(0);
@@ -814,26 +938,83 @@ test("keyboard pagination restores focus without remounting the footer", async (
 });
 
 
-test("Forward Home invalidates a delayed cross-organization breadcrumb restoration", async ({ page }) => {
-  const gate = deferred(); let delayRestore = false;
-  const { requests } = await setup(page, { beforeOrganizationSwitch: id => delayRestore && id === 1 ? gate.promise : Promise.resolve() });
-  try {
-    await openCentral(page); await expectCount(page, 10, 63);
-    await shell(page).getByRole("navigation", { name: "Caminho da página" }).getByRole("link", { name: "Início", exact: true }).click();
-    await switchOrganization(page, "Outra organização");
-    delayRestore = true;
-    await page.goBack();
-    await expect.poll(() => requests.some(request => request.path === "/api/session/active-organization" && String(JSON.parse(request.body || "{}").organizationId) === "1")).toBe(true);
-    await page.goForward();
-    await expect.poll(() => new URL(page.url()).searchParams.has("cc_org")).toBe(false);
-    gate.resolve();
-    await expect(page.locator('.mm-projects-main')).not.toHaveClass(/is-context-switching/);
-    await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
-    await expect(shell(page)).toHaveCount(0);
-    expect(new URL(page.url()).searchParams.has("cc_org")).toBe(false);
-  } finally { gate.resolve(); }
+test("Back and Forward keep the selected session organization and discard stale ticket filters", async ({ page }) => {
+  const other = { ...tickets[0], id: 201, organizationId: 2, code: "OTHER-0201", subject: "Segundo contexto" };
+  const { requests } = await setup(page, { dataset: [...tickets, other] });
+  await openCentral(page); await expectCount(page, 10, 63);
+  await filters(page).getByRole("searchbox", { name: "Buscar", exact: true }).fill("CH-0063");
+  await expectCount(page, 1, 1);
+  await shell(page).getByRole("link", { name: "Início", exact: true }).click();
+  await switchOrganization(page, "Outra organização");
+  await page.goBack();
+  await expectCount(page, 1, 1);
+  expect(await rowCodes(page)).toEqual([other.code]);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  expect(listRequests(requests).filter(r => r.organizationId === 2).every(r => !r.params.get("q"))).toBe(true);
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
+  expect(requests.filter(r => r.path === "/api/session/active-organization")).toHaveLength(1);
 });
 
+test("rejected selector keeps the current view, filter and session", async ({ page }) => {
+  const { requests } = await setup(page, { startUrl: "/projects?cc_view=list&cc_q=CH-0063", rejectOrganizationSwitch: true });
+  await expectCount(page, 1, 1);
+  const trigger = page.getByRole("button", { name: /Trocar organização ativa/ });
+  await trigger.click();
+  const rejected = page.waitForResponse(r => r.url().endsWith("/api/session/active-organization") && r.status() === 403);
+  await page.getByRole("option", { name: /Outra organização/ }).click();
+  await rejected;
+  await expect(page.locator(".mm-projects-main")).not.toHaveClass(/is-context-switching/);
+  await expect(trigger).toHaveAccessibleName(/Organização de demonstração/);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  await expect(querySearch(page)).toHaveValue("CH-0063");
+  expect(await rowCodes(page)).toEqual(["CH-0063"]);
+  expect(requests.some(r => r.path.includes("/organizations/2/"))).toBe(false);
+});
+
+test("notice opens the session ticket while Central is already mounted", async ({ page }) => {
+  const { requests } = await setup(page, { startUrl: "/projects?cc_view=list", noticeTicketId: 63 });
+  await expectCount(page, 10, 63);
+  await page.getByRole("button", { name: /Quadro de avisos/ }).click();
+  await page.getByRole("link", { name: /CH-0063: Aviso de teste/ }).click();
+  await expect(ticketWorkspace(page, tickets[62].subject)).toBeVisible();
+  await expect(page).toHaveURL(/\/projects\?cc_view=list&cc_ticket=63$/);
+  expect(requests.some(r => r.path === "/api/session/active-organization")).toBe(false);
+});
+
+test("login redirect strips the old organization from next while preserving cc_view", async ({ page }) => {
+  const { requests } = await setup(page, { signedOut: true, startUrl: "/projects?cc_org=1&cc_view=kanban&cc_ticket=63" });
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
+  expect(new URL(page.url()).searchParams.get("next")).toBe("/projects?cc_view=kanban");
+  expect(requests.some(r => r.path === "/api/session/active-organization" || r.path.includes("/tickets"))).toBe(false);
+});
+
+test("legacy cc_org cannot switch even to another available organization or replay its ticket", async ({ page }) => {
+  const { requests } = await setup(page, { startUrl: "/projects?tab=qa&cc_org=2&cc_ticket=1&cc_q=other&cc_view=list#central" });
+  await expectCount(page, 10, 63);
+  await expect(page).toHaveURL(/\/projects\?tab=qa&cc_view=list#central$/);
+  await expect(ticketWorkspace(page)).toHaveCount(0);
+  expect(requests.some(r => r.path === "/api/session/active-organization" || r.path.includes("/organizations/2/") || r.path.endsWith("/tickets/1"))).toBe(false);
+  expect(listRequests(requests).every(r => !r.params.get("q"))).toBe(true);
+});
+
+test("direct links open a ticket in the session, and selector changes persist after reload", async ({ page }) => {
+  const other = { ...tickets[0], id: 201, organizationId: 2, code: "OTHER-0201", subject: "Segundo contexto" };
+  const { requests } = await setup(page, { dataset: [...tickets, other], startUrl: "/projects?cc_view=list&cc_ticket=63" });
+  await expect(ticketWorkspace(page, tickets[62].subject)).toBeVisible();
+  await ticketWorkspace(page).getByRole("button", { name: "Voltar à Central de Chamados" }).click();
+  await switchOrganization(page, "Outra organização");
+  await expectCount(page, 1, 1);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  await page.reload();
+  await expectCount(page, 1, 1);
+  expect(await rowCodes(page)).toEqual([other.code]);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
+  await expect(ticketWorkspace(page)).toHaveCount(0);
+  expect(requests.some(r => r.path === "/api/organizations/2/tickets/63")).toBe(false);
+  expect(requests.filter(r => r.path === "/api/session/active-organization")).toHaveLength(1);
+});
 
 test("refresh keeps keyboard focus while a delayed request disables only the pending action", async ({ page }) => {
   const gate = deferred(); let pending = false;
@@ -1036,8 +1217,8 @@ test("Kanban late mutation after an organization switch cannot change another or
     await openKanban(page);
     await kanbanCard(page, "CH-0001").getByRole("combobox").selectOption("in_progress");
     await expect(kanbanColumn(page, "in_progress").getByText("CH-0001", { exact: true })).toBeVisible();
-    await switchOrganization(page, "Outra organização"); await openCentral(page); await expectCount(page, 1, 1);
-    await chooseView(page, "Kanban");
+    await switchOrganization(page, "Outra organização");
+    await expect(page).toHaveURL(/\/projects\?cc_view=kanban$/);
     await expect(kanbanCard(page, "OTHER-0001")).toHaveCount(1);
     gate.resolve();
     await expect.poll(() => state.find(ticket => Number(ticket.organizationId) === 1 && Number(ticket.id) === 1)?.status).toBe("in_progress");

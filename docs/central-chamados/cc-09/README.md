@@ -7,7 +7,7 @@ Implementação de REQ-CC-21/22/23, baseada no produto `19657297397c9b06aed5cf54
 - `ticket-center.js`: consulta compartilhada, filtros, ACL e facetas. Antes: OFFSET sobre ordenação mutável; Kanban/calendário começavam em 100 registros sem ordem congelada.
 - `ticket-commands.js`: comandos com If-Match, eventos/outbox na mesma transação. Reutilizados para movimentos, responsável e próxima ação.
 - `TicketsSection`, lista/Kanban/calendário: consultas, carregamento incremental e detalhe. Antes: filtros apenas em memória e detalhe podia sobreviver à troca de organização.
-- `Projects.tsx` e sessão: entrada por link restaura organização autorizada antes de abrir a seção. O parâmetro da URL não concede acesso.
+- `Projects.tsx` abre os links no contexto da organização ativa na sessão. O servidor valida o vínculo e a permissão de cada operação.
 - CC-09 adiciona `ticket-flow.js`, `TicketKanbanBoard`, `TicketFlowSettings`, `ticket-navigation.ts` e migration0032.
 
 ## Contrato de consulta
@@ -20,7 +20,33 @@ Não há corte em100 registros nem busca automática de todos os objetos. A cria
 
 Kanban compartilha o snapshot raiz e tem paginação/ordinal por coluna com total/carregado visível. A partição da fila também é congelada, evitando duplicações/perdas durante movimentos concorrentes. Lista e calendário usam a mesma consulta e incluem sem prazo quando existe filtro de período. Calendário agrupa por dia UTC de `due_at`, lista sem data separada e agenda dos itens carregados; navegar meses altera os filtros compartilhados, trocar visualização não os altera. Se a situação atual mudou, o cartão indica a mudança e permanece na partição original até atualizar a consulta. Uma atualização cria nova partição para todas as colunas.
 
-URL usa `cc_org`, `cc_view`, `cc_ticket` e filtros `cc_*`. Preserva parâmetros externos e fragmento. Valores inválidos são descartados. Troca de organização pela sessão valida associação; organização indisponível exibe erro sem abrir chamado. Componentes são remontados por organização/usuário; requisições antigas são abortadas e sequenciadas. Envios são interrompidos no navegador; eventual sessão persistida continua na organização original, para verificar/retomar. Abort não desfaz uma gravação já confirmada pelo servidor.
+### Endereço e organização ativa
+
+A Central abre em `/projects?cc_view=list`. As outras visualizações usam `kanban` ou `calendar`. O endereço preserva o fragmento, os parâmetros externos e `cc_ticket` apenas enquanto há um chamado aberto.
+
+Os filtros ficam em `sessionStorage` por aba, conta e organização. Recarregar a página ou mudar de visualização preserva a consulta. Limpar os filtros remove a consulta salva. A saída, a expiração confirmada da sessão ou a troca de conta apagam as consultas. Se o navegador bloquear o armazenamento, a aplicação mantém os filtros em memória enquanto a página estiver aberta.
+
+**Compartilhar consulta** copia um link como `/projects?cc_view=list&cc_shared=1&cc_q=exemplo`. Ele contém a visualização e os filtros aplicados, sem a organização ativa, o chamado aberto, a paginação ou os parâmetros externos. Ao abrir o link, os filtros substituem a consulta salva e saem da barra de endereço. O marcador `cc_shared=1` permite compartilhar inclusive uma consulta sem filtros. Quem recebe o link continua sujeito às permissões da própria sessão.
+
+O seletor da Maõno solicita a troca em `PUT /api/session/active-organization`. Uma troca bem-sucedida mantém a visualização, limpa a seleção e restaura os filtros da organização de destino, se houver. Uma recusa mantém a organização e a consulta de origem. A marca do histórico distingue entradas de outra conta ou organização e serve apenas para descartar dados antigos. Voltar, avançar e abrir um link nunca solicitam uma troca.
+
+Links antigos perdem `cc_org` por substituição da entrada de histórico. Se o parâmetro estiver duplicado, faltar sessão ou a organização indicada não for a ativa, o navegador descarta o chamado e os filtros do link antigo. Um link novo compartilhado é consultado na organização ativa de quem o abre. Para mudar o contexto, use o seletor.
+
+O navegador interrompe leituras e envios do contexto anterior. Uma sessão de envio persistida continua na organização original para verificação ou retomada. Interromper uma requisição não desfaz uma gravação já confirmada pelo servidor.
+
+### Autorização no servidor
+
+O endereço da interface não concede acesso. As rotas da API continuam recebendo o identificador da organização. O servidor valida a sessão, a organização ativa, o vínculo atual e a permissão exigida para a operação. O papel global `super_admin` segue a exceção de CC-01 e CC-17 para organização e vínculo local. Com o acesso seletivo de CC-04 habilitado, os chamados privados ainda exigem autorização do objeto, inclusive para o administrador global.
+
+- Conversas e anexos respeitam o chamado, a autoria dos rascunhos e a permissão para notas internas. Iniciar, listar e retomar sessões de envio exige a permissão de comentário. Os requisitos de criação ou gestão para anexar continuam valendo.
+- Os retornos de gestão contam anexos visíveis ao usuário. Repetir uma criação com a mesma chave exige acesso atual ao chamado.
+- Exportar exige leitura de chamados e a permissão específica de exportação. O download revalida ambas.
+
+A matriz em `tests/ticket-access-organization.test.mjs` confere os arquivos e os métodos anunciados pelas rotas. Ela usa sessões fictícias e SQLite em memória. Para executar a verificação local a partir da raiz do repositório com Node.js 24, use o comando abaixo.
+
+```sh
+node --experimental-strip-types --test "tests/ticket-access*.test.mjs" "tests/ticket-conversation*.test.mjs" "tests/ticket-attachment*.test.mjs" tests/ticket-flow-navigation.test.mjs
+```
 
 ## Fluxo e WIP
 

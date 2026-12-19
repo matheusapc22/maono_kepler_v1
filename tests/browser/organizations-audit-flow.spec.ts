@@ -131,8 +131,10 @@ test('legacy operation consultation creates an observation before opening Audit,
     expect(confirmation.message()).toBe('Descartar as alterações não salvas?');
     await confirmation.accept();
   });
+  const requestedEvent = page.waitForRequest(request => decodeURIComponent(new URL(request.url()).pathname) === '/api/admin/audit/frame:9');
   await dialog.getByRole('button', { name: 'Ver detalhes na Auditoria', exact: true }).click();
-  await expect(page).toHaveURL(/section=audit/); await expect(page).toHaveURL(/audit_event=frame%3A9/);
+  await requestedEvent;
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
   dialog = page.getByRole('dialog', { name: 'Detalhes da operação' });
   await expect(dialog).toBeVisible();
   expect(state.writes.filter(write => write.path.endsWith('/consult'))).toHaveLength(1);

@@ -380,7 +380,7 @@ test('Central detail: fast held title retains dialog name and dependent subtree 
 test('Central: frozen-clock fast assignees preserve deep-link selection through80/260 and cached refresh',async({page})=>{
   let hold=false;const gate=deferred();await setup(page,{assignees:[{id:17,name:'Atendente sintético'}],beforeRead:async url=>{if(hold&&url.pathname.endsWith('/tickets'))await gate.promise;}});
   const time=new Date('2026-10-04T12:01:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.getTime()+60_000));
-  await page.evaluate(()=>{const url=new URL(window.location.href);url.searchParams.set('cc_org','1');url.searchParams.set('cc_assigneeId','17');window.history.replaceState(window.history.state,'',url);});
+  await page.evaluate(()=>{const url=new URL(window.location.href);url.searchParams.set('cc_view','list');url.searchParams.set('cc_assigneeId','17');window.history.replaceState(window.history.state,'',url);});
   const response=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/organizations/1/tickets');
   await page.locator('.mm-sidebar-item').filter({hasText:'Central de Chamados'}).evaluate(node=>(node as HTMLElement).click());await response;
   const select=page.getByRole('combobox',{name:'Atendente',exact:true}),title=page.locator('.ticket-center-heading h1 .mm-static-loading-text');
@@ -397,7 +397,7 @@ test('Central: frozen-clock fast assignees preserve deep-link selection through8
 test('Central: direct ticket deep-link is masked on first dialog commit without ready-then-remask',async({page})=>{
   await setup(page);const time=new Date('2026-10-04T12:01:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.getTime()+60_000));
   await page.evaluate(()=>{
-    const url=new URL(window.location.href);url.searchParams.set('cc_org','1');url.searchParams.set('cc_ticket','1');window.history.replaceState(window.history.state,'',url);
+    const url=new URL(window.location.href);url.searchParams.set('cc_view','list');url.searchParams.set('cc_ticket','1');window.history.replaceState(window.history.state,'',url);
     const trace:{masks:boolean[];firstName:string|null}={masks:[],firstName:null};Object.assign(window,{__deepLinkDetailStages:trace});
     new MutationObserver(()=>{const drawer=document.querySelector('.ticket-detail-drawer');if(!drawer)return;const label=drawer.querySelector('.ticket-center-eyebrow .mm-static-loading-text');if(!label)return;const masked=label.getAttribute('data-loading-structure')==='pending';if(trace.firstName===null)trace.firstName=document.getElementById(drawer.getAttribute('aria-labelledby')||'')?.textContent?.trim()||'';if(trace.masks.at(-1)!==masked)trace.masks.push(masked);}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-loading-structure']});
   });
@@ -437,7 +437,7 @@ test('Central Kanban: query-keyed remount inherits completed initial stage and r
 for(const failedQueue of ['open','in_review'] as const)test(`Central Kanban: ${failedQueue}503 then fast retry cancels decorative hold permanently before260`,async({page})=>{
   let fail=true;await setup(page,{failRead:url=>fail&&url.searchParams.get('queue')===failedQueue});
   const time=new Date('2026-10-04T12:01:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.getTime()+60_000));
-  await page.evaluate(()=>{const url=new URL(window.location.href);url.searchParams.set('cc_org','1');url.searchParams.set('cc_view','kanban');window.history.replaceState(window.history.state,'',url);});
+  await page.evaluate(()=>{const url=new URL(window.location.href);url.searchParams.set('cc_view','kanban');window.history.replaceState(window.history.state,'',url);});
   await page.locator('.mm-sidebar-item').filter({hasText:'Central de Chamados'}).evaluate(node=>(node as HTMLElement).click());
   await expect(page.getByRole('alert').first()).toBeVisible();const board=page.locator('.ticket-kanban'),queue=board.locator(`.column-${failedQueue}`);
   await expect(queue.locator('[data-loading-structure="pending"]')).toHaveCount(0);await expect(queue.locator('.mm-skeleton')).toHaveCount(0);

@@ -28,6 +28,7 @@ test('always visible, explicit read, reversible per-item deletion and no profile
  await page.goto(fixture);await expect(page.getByRole('button',{name:'Quadro de avisos, 1 pendentes'})).toBeVisible();
  await page.getByRole('button',{name:'Menu do perfil'}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  await page.getByRole('button',{name:/Quadro de avisos/}).click();await expect(page.getByRole('link',{name:/Aviso local/})).toBeVisible();expect(writes).toBe(0);
+ await expect(page.getByRole('link',{name:/Aviso local/})).toHaveAttribute('href','/projects?cc_view=list&cc_ticket=7');
  await page.getByRole('button',{name:'Confirmar visualização'}).click();await expect(page.getByText('Visualizado',{exact:true})).toBeVisible();expect(writes).toBe(1);
  await expect(page.locator('.maono-notice-badge')).toHaveCount(0);
  await page.getByRole('button',{name:'Excluir',exact:true}).click();await expect(page.getByText('Nenhum aviso por aqui.')).toBeVisible();
@@ -89,6 +90,7 @@ test('pagination retains total pending count and desktop modal contains keyboard
  await page.getByRole('button',{name:'Próxima página'}).click();await expect(page.getByRole('link',{name:/Segundo aviso/})).toBeVisible();await expect(page.getByRole('link',{name:/Aviso local de teste/})).toHaveCount(0);await expect(page.locator('.maono-notice-badge')).toHaveText('2');
  await page.getByRole('button',{name:'Voltar ao início'}).focus();await page.keyboard.press('Tab');await expect(page.getByRole('button',{name:'Fechar quadro de avisos'})).toBeFocused();
  await page.screenshot({path:'test-results/notice-board-desktop.png'});await page.getByRole('button',{name:'Voltar ao início'}).click();await expect(page.getByRole('link',{name:/Aviso local/})).toBeVisible();expect(writes).toBe(0);
+ await expect(page.getByRole('link',{name:/Aviso local/})).toHaveAttribute('href','/projects?cc_view=list&cc_ticket=7');
 });
 test('mobile portal is not clipped and Escape/outside close restore focus',async({page})=>{
  await page.setViewportSize({width:390,height:844});await page.route('**/api/organizations/*/ticket-notifications*',r=>r.fulfill({json:{enabled:true,recipientState:true,unread:1,nextCursor:null,items:[item]}}));

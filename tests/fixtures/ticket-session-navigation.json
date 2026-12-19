@@ -1,0 +1,153 @@
+{
+  "base": "f4fd5433be2089ebe9e1e66587aa7935ef5192b1",
+  "changes": {
+    "src/pages/Projects.tsx": [
+      {
+        "before": "import { isRegionAccessDenied } from \"../components/loading/region-loading-policy\";\nimport { useNavigate } from \"react-router\";\n\n",
+        "after": "import { isRegionAccessDenied } from \"../components/loading/region-loading-policy\";\nimport { useLocation, useNavigate } from \"react-router\";\nimport { currentTicketEntry, isTicketLink, leaveTicketUrl, readTicketNavigation, ticketNavigationUrl } from \"./Projects/components/ticket-navigation\";\n\n"
+      },
+      {
+        "before": "  const [sidebarSection, setSidebarSection] =\n    useState<ProjectSidebarSection>(\"all\");\n  const [allProjects, setAllProjects] = useState<ProjectListItem[]>([]);\n",
+        "after": "  const [sidebarSection, setSidebarSection] =\n    useState<ProjectSidebarSection>(() => isTicketLink(new URL(window.location.href)) ? \"requests\" : \"all\");\n  const [allProjects, setAllProjects] = useState<ProjectListItem[]>([]);\n"
+      },
+      {
+        "before": "  );\n  const [ticketLinkRestoring, setTicketLinkRestoring] = useState(false);\n  const [ticketLinkError, setTicketLinkError] = useState<string | null>(null);\n  const ticketLinkInitialized = useRef(false);\n  const ticketLinkEpoch = useRef(0);\n  const ticketLinkMounted = useRef(true);\n  useEffect(() => { ticketLinkMounted.current = true; return () => { ticketLinkMounted.current = false; }; }, []);\n  useEffect(() => {\n    if (loading || !authenticated) return;\n    async function restoreTicketLink() {\n      const href = window.location.href;\n      const target = new URL(href).searchParams.get('cc_org');\n      if (!target) {\n        ticketLinkEpoch.current += 1;\n        setTicketLinkRestoring(false); setTicketLinkError(null);\n        if (currentSidebarSectionRef.current === \"requests\") {\n          setSidebarSection(\"all\"); setSearchQuery(\"\"); setProjectActionError(null);\n        }\n        return;\n      }\n      const epoch = ++ticketLinkEpoch.current;\n      if (!/^[1-9]\\d*$/.test(target) || !organizations.some(org => String(org.id) === target)) {\n        setTicketLinkError('A organização deste link não está disponível para seu acesso.');\n        return;\n      }\n      setTicketLinkError(null); setTicketLinkRestoring(true);\n      try {\n        // Session endpoint validates membership; URL parameters never grant access.\n        if (String(activeOrganizationId) !== target) await switchOrganization(target);\n        if (epoch !== ticketLinkEpoch.current || !ticketLinkMounted.current) return;\n        window.history.replaceState(window.history.state, '', href);\n        setSidebarSection('requests');\n      } catch {\n        if (epoch === ticketLinkEpoch.current && ticketLinkMounted.current) setTicketLinkError('Não foi possível abrir a organização do link. Confira seu acesso e tente novamente.');\n      } finally { if (epoch === ticketLinkEpoch.current && ticketLinkMounted.current) setTicketLinkRestoring(false); }\n    }\n    if (!ticketLinkInitialized.current) { ticketLinkInitialized.current = true; void restoreTicketLink(); }\n    const listener = () => { void restoreTicketLink(); };\n    window.addEventListener('popstate', listener);\n    return () => window.removeEventListener('popstate', listener);\n  }, [loading, authenticated, organizations, activeOrganizationId, switchOrganization]);\n\n",
+        "after": "  );\n  const location = useLocation();\n  useEffect(() => {\n    if (loading || !authenticated) return;\n    const { url } = currentTicketEntry(activeOrganizationId, user?.id);\n    if (isTicketLink(url)) {\n      // RestrictedSection has no ticket workspace to consume and clear a shared query.\n      const target = canUser(user, PERMISSION.TICKET_VIEW, organizationContext)\n        ? url.href\n        : ticketNavigationUrl(url.href, readTicketNavigation(url.href).view, null);\n      if (target !== window.location.href) window.history.replaceState(window.history.state, \"\", target);\n      setSidebarSection(\"requests\");\n    } else if (currentSidebarSectionRef.current === \"requests\") {\n      setSidebarSection(\"all\"); setSearchQuery(\"\"); setProjectActionError(null);\n    }\n  }, [loading, authenticated, location, activeOrganizationId, user, organizationContext]);\n\n"
+      },
+      {
+        "before": "  useEffect(() => {\n    // Covers sidebar switches and organization restoration through history links.\n    favoriteOverridesRef.current.clear();\n",
+        "after": "  useEffect(() => {\n    // Drop optimistic results from the previous session context.\n    favoriteOverridesRef.current.clear();\n"
+      },
+      {
+        "before": "      !activeOrganizationId ||\n      (\n",
+        "after": "      !activeOrganizationId ||\n      !isProjectSection(sidebarSection) ||\n      (\n"
+      },
+      {
+        "before": "        !activeOrganizationId ||\n        (projectContextIsCurrent && !projectsLoading)\n",
+        "after": "        !activeOrganizationId ||\n        !isProjectSection(sidebarSection) ||\n        (projectContextIsCurrent && !projectsLoading)\n"
+      },
+      {
+        "before": "    projectsLoading,\n    switchingOrganization,\n",
+        "after": "    projectsLoading,\n    sidebarSection,\n    switchingOrganization,\n"
+      },
+      {
+        "before": "  const organizationTransitionActive =\n    switchingOrganization || organizationTransitionPending || ticketLinkRestoring;\n  const visibleProjectItems = projectContextIsCurrent && loadedProjectSection === sidebarSection ? projectItems : [];\n",
+        "after": "  const organizationTransitionActive =\n    switchingOrganization || organizationTransitionPending;\n  const visibleProjectItems = projectContextIsCurrent && loadedProjectSection === sidebarSection ? projectItems : [];\n"
+      },
+      {
+        "before": "    if (!loading && !authenticated) {\n      const linked = new URLSearchParams(window.location.search).has('cc_org');\n      const next = linked ? `/login?next=${encodeURIComponent(`/projects${window.location.search}${window.location.hash}`)}` : '/login?next=/projects';\n      navigate(next, { replace: true });\n",
+        "after": "    if (!loading && !authenticated) {\n      const { url } = currentTicketEntry(null, null);\n      const next = isTicketLink(url) ? `/login?next=${encodeURIComponent(`/projects${url.search}${url.hash}`)}` : '/login?next=/projects';\n      navigate(next, { replace: true });\n"
+      },
+      {
+        "before": "  async function handleOrganizationSwitch(organizationId: number | string) {\n    ticketLinkEpoch.current += 1; setTicketLinkRestoring(false); setTicketLinkError(null);\n    const nextUrl = new URL(window.location.href);\n    for (const key of [...nextUrl.searchParams.keys()]) if (key.startsWith('cc_')) nextUrl.searchParams.delete(key);\n    window.history.replaceState(window.history.state, '', nextUrl.href);\n    setOrganizationTransitionPending(true);\n    await switchOrganization(organizationId);\n\n",
+        "after": "  async function handleOrganizationSwitch(organizationId: number | string) {\n    if (String(organizationId) === activeOrganizationKey) return;\n    setOrganizationTransitionPending(true);\n    try {\n      await switchOrganization(organizationId);\n    } catch (error) {\n      setOrganizationTransitionPending(false);\n      throw error;\n    }\n\n"
+      },
+      {
+        "before": "    setSearchQuery(\"\");\n    setSidebarSection(\"all\");\n    setAllProjects([]);\n",
+        "after": "    setSearchQuery(\"\");\n    // The keyed Central remount discards the old organization's ticket and filters.\n    if (currentSidebarSectionRef.current !== \"requests\") setSidebarSection(\"all\");\n    setAllProjects([]);\n"
+      },
+      {
+        "before": "            if (next !== 'requests') {\n              const url = new URL(window.location.href);\n              for (const key of [...url.searchParams.keys()]) if (key.startsWith('cc_')) url.searchParams.delete(key);\n              window.history.pushState(window.history.state, '', url.href);\n            }\n",
+        "after": "            if (next !== 'requests') {\n              const url = leaveTicketUrl(window.location.href);\n              if (url !== window.location.href) window.history.pushState(window.history.state, \"\", url);\n            }\n"
+      },
+      {
+        "before": "          <div className=\"mm-projects-content\">\n            {ticketLinkError ? <p role=\"alert\">{ticketLinkError}</p> : null}\n            {ticketLinkRestoring ? <p role=\"status\">Abrindo contexto do chamado…</p> : !activeOrganization ? (\n              <section className=\"mm-empty-state\">\n",
+        "after": "          <div className=\"mm-projects-content\">\n            {!activeOrganization ? (\n              <section className=\"mm-empty-state\">\n"
+      }
+    ],
+    "src/pages/Projects/components/TicketsSection.tsx": [
+      {
+        "before": "import TicketFlowSettings from \"./TicketFlowSettings\";\nimport { readTicketNavigation, ticketNavigationUrl } from \"./ticket-navigation\";\nimport {\n",
+        "after": "import TicketFlowSettings from \"./TicketFlowSettings\";\nimport { useLocation } from \"react-router\";\nimport { currentTicketEntry, isTicketLink, readTicketNavigation, rememberTicketFilters, ticketNavigationUrl } from \"./ticket-navigation\";\nimport {\n"
+      },
+      {
+        "before": "  if (!organizationId || typeof window === \"undefined\") return \"list\";\n  const stored = window.localStorage.getItem(\n    `maono:ticket-view:${organizationId}`,\n  );\n  return stored === \"kanban\" || stored === \"calendar\" ? stored : \"list\";\n}\n",
+        "after": "  if (!organizationId || typeof window === \"undefined\") return \"list\";\n  try {\n    const stored = window.localStorage.getItem(`maono:ticket-view:${organizationId}`);\n    return stored === \"kanban\" || stored === \"calendar\" ? stored : \"list\";\n  } catch {\n    return \"list\";\n  }\n}\n"
+      },
+      {
+        "before": "}: TicketsSectionProps) {\n  const navigation = useRef(readTicketNavigation(window.location.href, String(organizationId ?? ''))).current;\n  const snapshotRef = useRef<string | null>(null);\n",
+        "after": "}: TicketsSectionProps) {\n  const location = useLocation();\n  const [entry] = useState(() => currentTicketEntry(organizationId, user?.id));\n  const [navigation] = useState(() => readTicketNavigation(entry.url.href, entry.scope));\n  const snapshotRef = useRef<string | null>(null);\n"
+      },
+      {
+        "before": "  const [viewMode, setViewMode] = useState<TicketViewMode>(() =>\n    new URL(window.location.href).searchParams.get(\"cc_org\") === String(organizationId) ? navigation.view : storedViewMode(organizationId),\n  );\n",
+        "after": "  const [viewMode, setViewMode] = useState<TicketViewMode>(() =>\n    isTicketLink(entry.url) ? navigation.view : storedViewMode(organizationId),\n  );\n"
+      },
+      {
+        "before": "  useEffect(() => {\n    setViewMode(new URL(window.location.href).searchParams.get(\"cc_org\") === String(organizationId) ? navigation.view : storedViewMode(organizationId));\n  }, [organizationId, navigation.view]);\n\n  useEffect(() => {\n    if (!organizationId || typeof window === \"undefined\") return;\n    window.localStorage.setItem(\n      `maono:ticket-view:${organizationId}`,\n      viewMode,\n    );\n  }, [organizationId, viewMode]);\n\n",
+        "after": "  useEffect(() => {\n    if (!organizationId || typeof window === \"undefined\") return;\n    try {\n      window.localStorage.setItem(`maono:ticket-view:${organizationId}`, viewMode);\n    } catch { /* The current view still works from cc_view. */ }\n  }, [organizationId, viewMode]);\n\n  useEffect(() => {\n    if (canView && user?.id && organizationId && !queryAccessRevoked) {\n      rememberTicketFilters(entry.scope, filters);\n    }\n  }, [canView, user?.id, organizationId, queryAccessRevoked, entry.scope, filters]);\n\n"
+      },
+      {
+        "before": "\n  useEffect(() => {\n    const restore = (event: PopStateEvent) => {\n      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));\n      const previous = selectedTicketKeyRef.current;\n      if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== window.location.pathname)\n        && detailExitCheck.current && !detailExitCheck.current()) {\n        event.stopImmediatePropagation();\n        window.history.pushState(window.history.state, \"\", activeUrl.current);\n        return;\n      }\n      // The parent router owns leaving this organization / returning Home.\n      if (new URL(window.location.href).searchParams.get(\"cc_org\") !== String(organizationId)) return;\n      activeUrl.current = window.location.href;\n      setFilters(next.filters); setDebouncedFilters(next.filters); setViewMode(next.view);\n      if (previous && previous === next.ticketId) return;\n      setSelectedTicketId(next.ticketId); setDetail(null); setSuggestedStatus(null);\n      detailControllerRef.current?.abort(); detailRequestSequenceRef.current += 1;\n      if (next.ticketId) void loadDetail(next.ticketId);\n    };\n    if (navigation.ticketId) void loadDetail(navigation.ticketId);\n",
+        "after": "\n  const navigationInitialized = useRef(false);\n  const restore = useCallback((event?: PopStateEvent) => {\n    const { url, scope } = currentTicketEntry(organizationId, user?.id);\n    const next = readTicketNavigation(url.href, scope);\n    const previous = selectedTicketKeyRef.current;\n    if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== url.pathname)\n      && detailExitCheck.current && !detailExitCheck.current()) {\n      event?.stopImmediatePropagation();\n      window.history.pushState({ ...window.history.state, maonoTicketScope: scope }, \"\", activeUrl.current);\n      return;\n    }\n    if (!isTicketLink(url)) return;\n    // Normalizing a bookmarked or stale entry must not consume Forward history.\n    activeUrl.current = ticketNavigationUrl(url.href, next.view, next.ticketId);\n    window.history.replaceState({ ...window.history.state, maonoTicketScope: scope }, \"\", activeUrl.current);\n    setFilters(next.filters); setDebouncedFilters(next.filters); setViewMode(next.view);\n    if (previous && previous === next.ticketId) return;\n    setSelectedTicketId(next.ticketId); setDetail(null); setSuggestedStatus(null);\n    detailControllerRef.current?.abort(); detailRequestSequenceRef.current += 1;\n    if (next.ticketId) void loadDetail(next.ticketId);\n  }, [organizationId, user?.id, loadDetail]);\n\n  useEffect(() => {\n    if (navigation.ticketId) void loadDetail(navigation.ticketId);\n"
+      },
+      {
+        "before": "    return () => { window.removeEventListener('popstate',restore,true); detailRequestSequenceRef.current += 1; detailControllerRef.current?.abort(); };\n  }, [organizationId, loadDetail, navigation]);\n  const navigationInitialized = useRef(false);\n  useEffect(() => {\n    const next = ticketNavigationUrl(window.location.href, String(organizationId ?? ''), debouncedFilters, viewMode, selectedTicketId);\n    if (next !== window.location.href) {\n      if (navigationInitialized.current) window.history.pushState(window.history.state, '', next);\n      else window.history.replaceState(window.history.state, '', next);\n    }\n    activeUrl.current = next;\n    navigationInitialized.current = true;\n  }, [debouncedFilters, viewMode, selectedTicketId, organizationId]);\n\n",
+        "after": "    return () => { window.removeEventListener('popstate',restore,true); detailRequestSequenceRef.current += 1; detailControllerRef.current?.abort(); };\n  }, [loadDetail, navigation, restore]);\n\n  // The notice board can navigate to another ticket on the same React Router page.\n  useEffect(() => {\n    if (location.pathname === window.location.pathname && window.location.href !== activeUrl.current\n      && isTicketLink(new URL(window.location.href))) restore();\n  }, [location, restore]);\n\n  useEffect(() => {\n    const next = ticketNavigationUrl(window.location.href, viewMode, selectedTicketId);\n    const state = { ...window.history.state, maonoTicketScope: entry.scope };\n    if (navigationInitialized.current && next !== window.location.href) window.history.pushState(state, \"\", next);\n    else if (next !== window.location.href || window.history.state?.maonoTicketScope !== entry.scope) window.history.replaceState(state, \"\", next);\n    activeUrl.current = next;\n    navigationInitialized.current = true;\n  }, [viewMode, selectedTicketId, entry.scope]);\n\n"
+      }
+    ],
+    "src/pages/Projects/components/TicketsToolbar.tsx": [
+      {
+        "before": "import { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\n\n",
+        "after": "import { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport ShareQueryButton from \"../../../components/ShareQueryButton\";\nimport { shareTicketQueryUrl } from \"./ticket-navigation\";\n\n"
+      },
+      {
+        "before": "          </button>\n        </header>\n",
+        "after": "          </button>\n          <ShareQueryButton getUrl={() => shareTicketQueryUrl(window.location.href, filters, viewMode)} />\n        </header>\n"
+      }
+    ],
+    "src/auth/session.tsx": [
+      {
+        "before": "import {publishNoticeSession, resetNoticeSession} from \"../components/notices/notice-events\";\nimport {\n",
+        "after": "import {publishNoticeSession, resetNoticeSession} from \"../components/notices/notice-events\";\nimport { syncQuerySession } from \"../lib/query-session\";\nimport {\n"
+      },
+      {
+        "before": "  const previous = window.__MAONO_SESSION__;\n  if (String(previous?.user?.id ?? \"\") !== String(session.user?.id ?? \"\") || String(previous?.activeOrganization?.id ?? \"\") !== String(session.activeOrganization?.id ?? \"\") || !session.authenticated) {\n",
+        "after": "  const previous = window.__MAONO_SESSION__;\n  syncQuerySession(session.authenticated ? session.user?.id ?? null : null);\n  if (String(previous?.user?.id ?? \"\") !== String(session.user?.id ?? \"\") || String(previous?.activeOrganization?.id ?? \"\") !== String(session.activeOrganization?.id ?? \"\") || !session.authenticated) {\n"
+      }
+    ],
+    "src/pages/Admin.tsx": [
+      {
+        "before": "import AdminProjects from \"./Admin/components/AdminProjects\";\nimport type { AdminProject } from \"./Admin/components/admin-projects-model\";\n",
+        "after": "import AdminProjects from \"./Admin/components/AdminProjects\";\nimport { AdminQueryInventory, AdminQueryLink, AdminQueryProvider } from \"./Admin/AdminQueryProvider\";\nimport { useAdminParams } from \"./Admin/useAdminParams\";\nimport { adminPath, adminSection } from \"./Admin/admin-query-session\";\nimport type { AdminProject } from \"./Admin/components/admin-projects-model\";\n"
+      },
+      {
+        "before": "const AdminPage: React.FC = () => {\n  const { authenticated, loading, user, logout } = useSession();\n  const [params] = useSearchParams();\n",
+        "after": "const AdminPage: React.FC = () => {\n  const { authenticated, loading, user, logout, activeOrganization } = useSession();\n  const [params] = useSearchParams();\n"
+      },
+      {
+        "before": "  if (normalizeRole(user?.role) !== \"super_admin\") return <Navigate to=\"/projects\" replace />;\n  if (accessChanged && [\"org_id\", \"org_mode\", \"org_operation\", \"org_deletion\", \"org_delete_key\"].some(name => params.has(name))) {\n    // Remounting alone would reopen the prior actor's operation from its URL.\n    const next = new URLSearchParams(params);\n    for (const name of [\"org_id\", \"org_tab\", \"org_mode\", \"org_operation\", \"org_deletion\", \"org_delete_key\"]) next.delete(name);\n    const state = { ...location.state };\n    delete state.organizationDeletionReceipt;\n    return <Navigate to={`${location.pathname}?${next}`} replace state={state} />;\n  }\n",
+        "after": "  if (normalizeRole(user?.role) !== \"super_admin\") return <Navigate to=\"/projects\" replace />;\n  if (accessChanged && (location.state?.adminEntry || location.state?.organizationDeletionReceipt || params.size > 1)) {\n    return <Navigate to={adminPath(params)} replace />;\n  }\n"
+      },
+      {
+        "before": "  const contextKey = JSON.stringify([user?.id, user?.role, organizationContext, user?.permissions, user?.deniedPermissions, user?.scopes]);\n  return <AdminWorkspace key={contextKey} user={user} logout={logout} />;\n};\n",
+        "after": "  const contextKey = JSON.stringify([user?.id, user?.role, organizationContext, user?.permissions, user?.deniedPermissions, user?.scopes]);\n  return <AdminQueryProvider actor={String(user?.id ?? \"\")} organization={String(activeOrganization?.id ?? user?.activeOrganizationId ?? user?.organizationId ?? user?.organization_id ?? \"\")}>\n    <AdminWorkspace key={contextKey} user={user} logout={logout} />\n  </AdminQueryProvider>;\n};\n"
+      },
+      {
+        "before": "  const navigate = useNavigate();\n  const [params, setParams] = useSearchParams();\n  const section = (params.get(\"section\") || \"overview\") as AdminSection;\n  const organizationsWorkspace = import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1 === \"true\" && section === \"organizations\";\n",
+        "after": "  const navigate = useNavigate();\n  const [params] = useAdminParams();\n  const section = adminSection(params);\n  const organizationsWorkspace = import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1 === \"true\" && section === \"organizations\";\n"
+      },
+      {
+        "before": "  function setSection(value: AdminSection) {\n    setParams({ section: value });\n  }\n",
+        "after": "  function setSection(value: AdminSection) {\n    navigate(\"/admin?section=\" + value);\n  }\n"
+      },
+      {
+        "before": "          {organizationsWorkspace ? <div id=\"admin-organizations-actions\" /> : null}\n          {section === \"users\" && params.get(\"org_return\") === \"organizations\" ? <Link className=\"mm-btn\" to={`/admin?${(() => { const next = new URLSearchParams(params); next.set(\"section\", \"organizations\"); next.delete(\"org_return\"); next.delete(\"organization\"); return next.toString(); })()}`}>Voltar às organizações</Link> : null}\n        </header>\n",
+        "after": "          {organizationsWorkspace ? <div id=\"admin-organizations-actions\" /> : null}\n          {section === \"users\" && params.get(\"org_return\") === \"organizations\" ? <AdminQueryLink params={new URLSearchParams({ ...Object.fromEntries(params), section: \"organizations\" })}>Voltar às organizações</AdminQueryLink> : null}\n        </header>\n"
+      },
+      {
+        "before": "          <LoadingStatus loading={isRefreshing || presentationPending} refreshing={(regions.projects.pending && regions.projects.loaded && !projectPresentation.contentPending) || (regions.organizations.pending && regions.organizations.loaded && !organizationPresentation.contentPending) || (regions.users.pending && regions.users.loaded && !userPresentation.contentPending)} label=\"Carregando dados administrativos.\" refreshingLabel=\"Atualizando dados administrativos.\" />\n          {renderActiveSection()}\n        </div>\n",
+        "after": "          <LoadingStatus loading={isRefreshing || presentationPending} refreshing={(regions.projects.pending && regions.projects.loaded && !projectPresentation.contentPending) || (regions.organizations.pending && regions.organizations.loaded && !organizationPresentation.contentPending) || (regions.users.pending && regions.users.loaded && !userPresentation.contentPending)} label=\"Carregando dados administrativos.\" refreshingLabel=\"Atualizando dados administrativos.\" />\n          <AdminQueryInventory organizations={regions.organizations.loaded && !regions.organizations.error ? organizations : []} pending={regions.organizations.pending}>\n            {renderActiveSection()}\n          </AdminQueryInventory>\n        </div>\n"
+      }
+    ],
+    "src/pages/Projects/components/UsersAccessOverviewSection.tsx": [
+      {
+        "before": "        {organizationId && canView && isSuperAdmin && (\n          <a className=\"mm-btn primary people-admin-action\" href={\"/admin?section=users&organization=\" + encodeURIComponent(String(organizationId))}>\n            <StaticLoadingText pending={structurePending}>Gerenciar no Painel Admin</StaticLoadingText>\n          </a>\n        )}\n",
+        "after": "        {organizationId && canView && isSuperAdmin && (\n          <Link className=\"mm-btn primary people-admin-action\" to=\"/admin?section=users\" state={{ adminActiveOrganization: true }}>\n            <StaticLoadingText pending={structurePending}>Gerenciar no Painel Admin</StaticLoadingText>\n          </Link>\n        )}\n"
+      },
+      {
+        "before": "  );\n}",
+        "after": "  );\n}\n"
+      }
+    ]
+  }
+}

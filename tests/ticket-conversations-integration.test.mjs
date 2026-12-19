@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { executeTicketCreate } from "../functions/_lib/ticket-commands.js";
 import {
+  assertConversationAttachmentMutation,
   assertConversationAttachmentRead,
   createTicketDraft,
   createTicketMessage,
@@ -87,6 +88,25 @@ test("CC-05 capability requires the flag and the complete 0028 schema", async (t
     schemaReady: true,
     enabled: true,
   });
+});
+
+test("CC-05 only a verified legacy schema permits an attachment without audience fields", async t => {
+  const db = await createTicketCommandDb(t);
+  const { ticket } = await executeTicketCreate(db.env, 1, owner, createPayload(), commandRequest("legacy-file"));
+  const context = await resolveTicketConversationContext(db.env, 1, ticket.id, owner);
+  const record = { organization_id: 1, ticket_id: ticket.id, uploaded_by: owner.id, status: "ACTIVE" };
+  assert.equal(await assertConversationAttachmentRead(db.env, context, record), true);
+  assert.deepEqual(await assertConversationAttachmentMutation(db.env, context, record), { conversationScoped: false });
+
+  db.sqlite.exec(source("../migrations/0028_ticket_conversations.sql"));
+  for (const check of [assertConversationAttachmentRead, assertConversationAttachmentMutation]) {
+    for (const partial of [record, { ...record, audience: "ticket" }, { ...record, message_id: "example" }]) {
+      await assert.rejects(check(db.env, context, partial), { status: 404, code: "ATTACHMENT_NOT_FOUND" });
+    }
+    const scoped = { ...record, audience: "ticket", message_id: null, draft_id: null };
+    await assert.rejects(check(db.env, context, { ...scoped, organization_id: 2 }), { status: 404 });
+    await assert.rejects(check(db.env, context, { ...scoped, ticket_id: ticket.id + 1 }), { status: 404 });
+  }
 });
 
 test("CC-05 creates public and internal messages atomically and keeps internal content out of receipts/audit", async (t) => {

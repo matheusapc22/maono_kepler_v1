@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useAdminParams } from '../useAdminParams';
 import { parseJsonResponse } from '../../../lib/api-transport';
 import { auditEventLabels, parseAuditPage, type AuditPage } from './admin-audit-model';
 import '../admin-audit.css';
@@ -7,7 +7,7 @@ import '../admin-audit.css';
 type ReadState = { key: string; pending: boolean; page: AuditPage | null; error: string; retryable: boolean };
 
 export default function AdminAuditLegacy({ sessionAvailable }: { sessionAvailable: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAdminParams();
   const before = params.get('audit_before');
   const key = before ?? 'latest';
   const [retry, setRetry] = useState(0);

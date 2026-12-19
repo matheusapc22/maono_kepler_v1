@@ -12,7 +12,7 @@ const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'
 
 test('ticket shortcut uses only the active, session-confirmed organization', () => {
   assert.deepEqual(adminTicketDestination(user, organization, [organization]), {
-    href: '/projects?cc_org=12&cc_view=list', organizationName: 'Organização sintética',
+    href: '/projects?cc_view=list', organizationName: 'Organização sintética',
   });
   assert.equal(adminTicketDestination(user, { ...organization, id: 99 }, [organization]), null);
   assert.equal(adminTicketDestination(user, organization, []), null);
@@ -49,7 +49,8 @@ test('navigation panel discloses limits, separates workflows and performs no rea
   assert.doesNotMatch(component, /fetch\(|localStorage|sessionStorage|setInterval|useEffect|dangerouslySetInnerHTML/);
   assert.doesNotMatch(component, /<strong>0<\/strong>|api\/admin|projects\.map|organizations\.map/);
   const projects = read('src/pages/Projects.tsx');
-  assert.match(projects, /searchParams.get\('cc_org'\)/);
-  assert.match(projects, /!organizations.some\(org => String\(org.id\) === target\)/);
-  assert.match(projects, /setSidebarSection\('requests'\)/);
+  assert.doesNotMatch(projects, /switchOrganization\(target\)/);
+  assert.equal(projects.match(/await switchOrganization\(/g)?.length, 1);
+  assert.match(projects, /isTicketLink\(url\)/);
+  assert.match(projects, /setSidebarSection\("requests"\)/);
 });

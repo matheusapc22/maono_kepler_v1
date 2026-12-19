@@ -40,7 +40,7 @@ async function run(records,variant,iteration){
   const mark=async(name,fn)=>{const start=performance.now();await fn();marks.push({name,elapsedMs:performance.now()-start});};
   const ready=()=>page.locator('.ticket-detail-content:not(.mm-loading-ticket-detail) .ticket-detail-summary').waitFor({state:'visible'});
   try{
-    await mark('rich-direct-summary',async()=>{await page.goto(`${builds[variant].origin}/projects?cc_org=1&cc_view=list&cc_q=SYN-1&cc_sort=updated_asc&cc_ticket=1`);await ready();});
+    await mark('rich-direct-summary',async()=>{await page.goto(`${builds[variant].origin}/projects?cc_view=list&cc_q=SYN-1&cc_sort=updated_asc&cc_ticket=1`);await ready();});
     assert.equal((await page.locator('#ticket-detail-title').textContent()).trim(),'Synthetic 1');
     await page.getByRole('button',{name:'Fechar detalhes',exact:true}).click();
     await mark('rich-reopen-summary',async()=>{await page.getByRole('button',{name:'Synthetic 1',exact:true}).click();await ready();});

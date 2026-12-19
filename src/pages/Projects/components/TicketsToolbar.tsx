@@ -7,6 +7,8 @@ import type {
 import { Link } from "react-router";
 import { DocumentIcon } from "./DocumentsUi";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
+import ShareQueryButton from "../../../components/ShareQueryButton";
+import { shareTicketQueryUrl } from "./ticket-navigation";
 
 type TicketsToolbarProps = {
   structurePending?: boolean;
@@ -124,6 +126,7 @@ export default function TicketsToolbar({
             <DocumentIcon name="restore" />
             <StaticLoadingText pending={structurePending}>Limpar filtros</StaticLoadingText>
           </button>
+          <ShareQueryButton getUrl={() => shareTicketQueryUrl(window.location.href, filters, viewMode)} />
         </header>
 
         <div className="ticket-filter-bar">

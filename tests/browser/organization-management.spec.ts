@@ -1,6 +1,7 @@
 import {openOrganizationSection} from './organization-workspace-navigation';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import { organizationDraftCases } from './organization-draft-cases';
+import { captureAdminQuery } from './fixtures/admin-query-share';
 
 organizationDraftCases(false);
 
@@ -46,16 +47,29 @@ for (const [width,height] of [[1774,887],[1366,768],[1920,1080],[768,1024],[390,
 }
 test('filtros confirmados mantêm totais globais',async({page})=>{
   await setup(page);await expect(page.getByRole('button',{name:'Organização Sintética Beta',exact:true})).toBeVisible();
+  const share = await captureAdminQuery(page);
   await page.getByRole('textbox',{name:'Buscar',exact:true}).fill('Alfa');
   await page.getByRole('button',{name:'Aplicar',exact:true}).click();
   await expect(page.getByRole('button',{name:'Organização Sintética Beta',exact:true})).toHaveCount(0);
   await expect(page.getByRole('article',{name:'Todas as organizações, inclusive pausadas.',exact:true}).locator('strong')).toHaveText('2');
-  await expect(page).toHaveURL(/org_q=Alfa/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  const link = await share();
+  expect(link.searchParams.get('section')).toBe('organizations');
+  expect(link.searchParams.get('org_q')).toBe('Alfa');
+  for (const key of ['org_id', 'org_mode', 'org_tab', 'org_operation', 'org_deletion', 'org_delete_key']) {
+    expect(link.searchParams.has(key)).toBe(false);
+  }
+  await page.reload();
+  await expect(page.getByRole('textbox',{name:'Buscar',exact:true})).toHaveValue('Alfa');
+  await expect(page.getByRole('button',{name:'Organização Sintética Alfa',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Organização Sintética Beta',exact:true})).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
 });
 test('detalhe não lê módulos secundários antes da escolha',async({page})=>{
   const state=await setup(page);
   await page.getByRole('button',{name:'Organização Sintética Alfa',exact:true}).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
   expect(state.reads.some(path=>path.endsWith('/activity')||path.endsWith('/documents'))).toBe(false);
   await page.getByRole('button',{name:'Histórico',exact:true}).click();
   await expect(page.getByText('Sem registro nesta gestão.',{exact:true})).toBeVisible();
@@ -266,8 +280,12 @@ test('resposta perdida conserva chave; reload consulta sem excluir automaticamen
   await page.getByRole('textbox',{name:'Digite EXCLUIR PERMANENTEMENTE'}).fill('EXCLUIR PERMANENTEMENTE');
   await page.getByRole('button',{name:'Confirmar exclusão permanente',exact:true}).click();
   await expect(page.getByRole('button',{name:'Consultar exclusão',exact:true})).toBeVisible();
-  await expect(page).toHaveURL(/org_delete_key=/);expect(state.mutations).toHaveLength(1);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);expect(state.mutations).toHaveLength(1);
+  const key=state.mutations[0].key;
+  expect(key).toBeTruthy();
   await page.reload();await expect(page.getByRole('button',{name:'Retomar exclusão',exact:true})).toBeVisible();
+  expect(state.managementReads.some(path=>path.startsWith('/deletions/by-key?') && new URL(path,page.url()).searchParams.get('key')===key)).toBe(true);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
   expect(state.mutations).toHaveLength(1);
   await page.getByRole('button',{name:'Retomar exclusão',exact:true}).click();
   await expect(page.getByText('Organização Excluída',{exact:false})).toBeVisible();
@@ -372,7 +390,8 @@ test('atualização de sessão após exclusão respeita navegação posterior',a
   await started;
   await page.evaluate(()=>{history.pushState(history.state,'','/admin?section=organizations&org_q=other');dispatchEvent(new PopStateEvent('popstate'));});
   release();await page.waitForLoadState('networkidle');
-  await expect(page).toHaveURL(/org_q=other/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  await expect(page.getByRole('textbox',{name:'Buscar',exact:true})).toHaveValue('other');
   await expect(page.getByText('Organização Excluída',{exact:false})).toHaveCount(0);
   expect(state.mutations.filter(value=>value.path.endsWith('/permanent-delete'))).toHaveLength(1);
 });
@@ -568,7 +587,8 @@ test('toast de exclusão sobrevive refresh lento e troca do contexto ativo da se
   await expect(toast).toBeVisible();
   await expect(toast).toBeInViewport();
   await page.screenshot({path:info.outputPath('deletion-toast-after-session-remount.png'),fullPage:true});
-  await expect(page).toHaveURL(/org_q=QA[+%]/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  await expect(page.locator('.aog-filters input').first()).toHaveValue('QA Exclusão Automática 20261117');
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(page.getByRole('heading',{name:'Continuar gestão',exact:true})).toBeVisible();
   expect(state.deletedDetailReads()).toBe(0);
@@ -706,7 +726,7 @@ test('pausa aguarda liberação do servidor, não relógio; exclusão permanece 
 
 test('reload da drenagem retoma só leituras e ESC interrompe acompanhamento',async({page})=>{
   const state=await pauseDrainSetup(page);await confirmPause(page);
-  await expect.poll(state.reads).toBeGreaterThan(0);await expect(page).toHaveURL(/org_operation=pause-drain/);
+  await expect.poll(state.reads).toBeGreaterThan(0);await expect(page).toHaveURL(/\/admin\?section=organizations$/);
   const before=state.reads();await page.reload();
   await expect.poll(state.reads).toBeGreaterThan(before);
   await expect(page.getByRole('dialog').locator('.mm-universal-loader')).toBeVisible();
@@ -909,7 +929,7 @@ test('prévia lenta mantém editor e rascunho até a troca única para confirma�
   await expect(page.getByLabel('Digite EXCLUIR PERMANENTEMENTE')).toHaveCount(0);
   release();
   await expect(page.getByLabel('Digite EXCLUIR PERMANENTEMENTE')).toBeVisible();
-  await expect(page).toHaveURL(/org_mode=delete/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
   await expect(name).toHaveCount(0);await expect(dialog.locator('.mm-universal-loader')).toHaveCount(0);
   expect(state.mutations).toEqual([]);expect(state.errors).toEqual([]);
 });
@@ -1143,7 +1163,7 @@ for (const width of [1440, 390]) {
       await openOrganizationSection(page, section);
       await expect(dialog.getByRole('heading', {name:section, exact:true})).toBeVisible();
     }
-    await expect(page).toHaveURL(/org_tab=admin/);
+    await expect(page).toHaveURL(/\/admin\?section=organizations$/);
     await expect(dialog.getByRole('button', {name: 'Pausar organização', exact: true})).toBeVisible();
     await openOrganizationSection(page, 'Dados gerais');
     await expect(dialog.getByLabel('Descrição', {exact: true})).toHaveValue('Descrição a preservar');

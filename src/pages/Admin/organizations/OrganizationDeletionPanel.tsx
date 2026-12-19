@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {useSearchParams} from 'react-router';
+import {useAdminParams} from '../useAdminParams';
 import {api,denied,errorText,dateLabel,ManagementApiError} from './organizations-api';
 import {DELETION_CONFIRMATION,isDeletionPreview,type DeletionPreview,type DeletionBlockerAction} from './organization-deletion-contract';
 import {OrganizationBlockerResolver} from './OrganizationBlockerResolver';
@@ -21,7 +21,7 @@ const blockerLabels:Record<string,string>={
 
 /** No mutation on mount. URL stores only recovery identifiers, never the phrase or document data. */
 export function OrganizationDeletionPanel({organizationId,initialPreview,onBusy,onLoading,onError,onDenied,onComplete,onCancel,cleanReports=false,onAudit,onResolverAction}:{organizationId:number;initialPreview?:DeletionPreview;onBusy:(value:boolean)=>void;onLoading?:(value:boolean,label:string)=>void;onError?:(message:string)=>void;onDenied:()=>void;onComplete:()=>void;onCancel:()=>void;cleanReports?:boolean;onAudit?:(operationId:string)=>void;onResolverAction?:(action:DeletionBlockerAction)=>void}){
-  const [params,setParams]=useSearchParams();
+  const [params,setParams]=useAdminParams();
   const operationId=params.get('org_deletion'),requestKey=params.get('org_delete_key');
   const prepared = !operationId && !requestKey && isDeletionPreview(initialPreview,organizationId) ? initialPreview : null;
   const [preview,setPreview]=useState<DeletionPreview|null>(prepared),[deletion,setDeletion]=useState<Deletion|null>(null);

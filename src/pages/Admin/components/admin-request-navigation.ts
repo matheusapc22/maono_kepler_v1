@@ -14,7 +14,7 @@ export function adminTicketDestination(
   const membership = organizations.find(organization => String(organization.id) === id && organization.active !== false);
   if (!membership) return null;
   return {
-    href: `/projects?cc_org=${encodeURIComponent(id)}&cc_view=list`,
+    href: "/projects?cc_view=list",
     organizationName: membership.name || `Organização ${id}`,
   };
 }

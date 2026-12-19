@@ -458,6 +458,8 @@ const initialPresentationChanges = {
 };
 // Reverse only the workspace exit guard and props. Keep the original list and access baseline.
 const workspaceWiring = [
+  // The workspace request also loads history since 3a91d24.
+  ['          controller.signal,\n          "workspace",\n', '          controller.signal,\n'],
   [`  const detailExitCheck = useRef<(() => boolean) | null>(null);
   const activeUrl = useRef(window.location.href);
 `, ""],
@@ -496,7 +498,9 @@ const intakeWiring = {
     ['onCreated={handleCreated}\n      />}','onCreated={handleCreated}\n      />'],
   ],
 };
+import { restoreTicketSessionNavigation } from './ticket-session-navigation.mjs';
 export function restoreTicketDocumentInitialPresentation(source, name) {
+  source = restoreTicketSessionNavigation(`src/pages/Projects/components/${name}.tsx`, source.replace(/\r\n/g, '\n'));
   for (const [after, before] of intakeWiring[name] ?? []) {
     assert.equal(source.split(after).length - 1, 1, `exact ${name} integration wiring`);
     source = source.replace(after, before);

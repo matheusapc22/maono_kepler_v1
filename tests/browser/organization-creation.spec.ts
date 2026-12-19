@@ -82,14 +82,16 @@ for(const width of [1280,390])test(`criação ${width}px mantém centro e permit
   });
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
-  await expect(page).not.toHaveURL(/org_mode=/);await expect(page).toHaveURL(/org_q=filtro-preservado/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  await expect(page.getByRole('textbox',{name:'Buscar',exact:true})).toHaveValue('filtro-preservado');
   await trigger.click();await expect(dialog).toBeVisible();await expectCenteredDialog(page);
   const confirmations:string[]=[];
   page.on('dialog',async confirmation=>{confirmations.push(confirmation.message());await confirmation.dismiss();});
   await dialog.getByRole('button',{name:'Fechar painel',exact:true}).click();
   await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
   expect(confirmations).toEqual([]);
-  await expect(page).not.toHaveURL(/org_mode=/);await expect(page).toHaveURL(/org_q=filtro-preservado/);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  await expect(page.getByRole('textbox',{name:'Buscar',exact:true})).toHaveValue('filtro-preservado');
   expect(state.starts).toBe(0);expect(state.steps).toBe(0);
   expect(state.requests.filter(request=>request.startsWith('POST '))).toEqual([]);
 });
@@ -121,7 +123,8 @@ test('loading exclusivo no dialog, fechamento confirmado, filtros e foco preserv
   await expect(d.getByLabel('Nome',{exact:true})).toBeHidden();await expect(d.getByText('synthetic-operation',{exact:false})).toHaveCount(0);await expect(d.locator('.aog-operation-items')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('loading.png'),fullPage:true});
   await expect(d).toHaveCount(0);await expect(page.getByText('Organização criada com sucesso.',{exact:true})).toBeVisible();
-  await expect(page).toHaveURL(/org_q=filtro-preservado/);expect(new URL(page.url()).searchParams.has('org_operation')).toBe(false);expect(new URL(page.url()).searchParams.has('org_mode')).toBe(false);
+  await expect(page).toHaveURL(/\/admin\?section=organizations$/);
+  await expect(page.getByRole('textbox',{name:'Buscar',exact:true})).toHaveValue('filtro-preservado');
   await expect(page.getByRole('button',{name:'Nova organização',exact:false})).toBeFocused();expect(state.starts).toBe(1);expect(state.steps).toBe(1);
   await page.screenshot({path:info.outputPath('success.png'),fullPage:true});
 });

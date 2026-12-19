@@ -18,8 +18,8 @@ Branch: `feat/admin-requests-navigation`. Entrega por PR draft; sem merge.
 
 `renderRequests` de Admin exibia três valores literais `0`, sem leitura de chamados
 ou revisões. A Central real é `TicketsSection` em Projects; o contrato de navegação
-é `/projects?cc_org=<id>&cc_view=list`. Projects exige que o ID pertença à lista
-da sessão antes de abrir o contexto. Revisões têm rota por projeto
+é `/projects?cc_view=list`. A Central usa a organização ativa da sessão.
+A troca é feita pelo seletor da Maõno em Projetos. Revisões têm rota por projeto
 `/projects/:slug/requests`; não há agregador global autorizado neste painel.
 
 ## Implementação

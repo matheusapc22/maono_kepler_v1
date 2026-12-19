@@ -13,7 +13,10 @@ test('Users uses a minimal functional breadcrumb and existing Admin action', () 
   assert.doesNotMatch(source, /people-eyebrow|VISÃO DA EQUIPE|people-notice governance/);
   assert.match(css, /\.people-access-header \{[^}]*padding: 0 0 12px;[^}]*background: none/);
   assert.match(source, /organizationId && canView && isSuperAdmin &&/);
-  assert.match(source, /\/admin\?section=users&organization=/);
+  assert.match(source, /<Link className="mm-btn primary people-admin-action" to="\/admin\?section=users" state=\{\{ adminActiveOrganization: true \}\}>/);
+  assert.doesNotMatch(source, /\/admin\?section=users&organization=/);
+  const provider = read('src/pages/Admin/AdminQueryProvider.tsx');
+  assert.match(provider, /if \(location\.state\?\.adminActiveOrganization && organization && adminSection\(incoming\) === 'users'\) \{\s*incoming\.set\('organization', organization\);/);
 });
 
 test('Users has exactly one actual shared quantity footer outside the scroll area', () => {

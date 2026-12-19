@@ -28,6 +28,7 @@ import {
 import { normalizeUserError } from "../lib/user-error-catalog";
 import { fetchAuthLoginWithDeadline } from "./login-resilience";
 import {publishNoticeSession, resetNoticeSession} from "../components/notices/notice-events";
+import { syncQuerySession } from "../lib/query-session";
 import {
   classifySessionResponse,
   fetchSessionResponseWithRetry,
@@ -455,6 +456,7 @@ function publishSessionToWindow(session: PublicSession, reason: "session" | "log
   }
 
   const previous = window.__MAONO_SESSION__;
+  syncQuerySession(session.authenticated ? session.user?.id ?? null : null);
   if (String(previous?.user?.id ?? "") !== String(session.user?.id ?? "") || String(previous?.activeOrganization?.id ?? "") !== String(session.activeOrganization?.id ?? "") || !session.authenticated) {
     activateProjectThumbnailCacheContext(null);
     clearPreviewStatusSubscriptions();

@@ -54,7 +54,7 @@ async function run(records,flow,variant,iteration) {
   const all=()=>page.waitForFunction(()=>document.querySelectorAll('.ticket-kanban-column .ticket-kanban-card').length>0&&[...document.querySelectorAll('.ticket-kanban-stack')].length===4&&[...document.querySelectorAll('.ticket-kanban-stack')].every(e=>e.getAttribute('aria-busy')==='false'));
   const select=async(label)=>{await page.getByRole('combobox',{name:'Visualização dos chamados',exact:true}).click();await page.getByRole('listbox').getByRole('option',{name:label,exact:true}).click();};
   try {
-    await mark('direct-first-authorized-kanban',async()=>{await page.goto('http://127.0.0.1:4178/projects?cc_org=1&cc_view=kanban');await ready();});
+    await mark('direct-first-authorized-kanban',async()=>{await page.goto('http://127.0.0.1:4178/projects?cc_view=kanban');await ready();});
     await all();marks.push({name:'direct-four-first-pages',elapsedMs:performance.now()-start});
     await page.waitForTimeout(100);
     const open=async()=>{await page.locator('.ticket-kanban-subject').first().click();await page.locator('.ticket-detail-content:not(.mm-loading-ticket-detail) .ticket-detail-summary').waitFor({state:'visible'});};

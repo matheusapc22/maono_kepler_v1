@@ -1,6 +1,8 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Link,useLocation,useNavigate,useSearchParams} from 'react-router';
+import {Link,useLocation,useNavigate} from 'react-router';
+import {AdminShareButton} from '../AdminQueryProvider';
+import {useAdminParams} from '../useAdminParams';
 import {useSession} from '../../../auth/session.ts';
 import {MaonoSelect} from '../../../components/selection/MaonoSelect';
 import AdminIcon from '../components/AdminIcon';
@@ -25,7 +27,7 @@ type FlowActivity='idle'|'submitting'|'refreshing-detail'|'waiting-readiness'|'p
 const dialogTitles:Record<string,string>={create:'Nova organização',requests:'Solicitações de plano e limites',bulk:'Ações em lote',operations:'Minhas operações',operation:'Resultado da operação'};
 const initial=(p:URLSearchParams):Query=>({q:p.get('org_q')||'',status:p.get('org_status')||'all',plan:p.get('org_plan')||'all',sort:p.get('org_sort')||'newest',page:Number(p.get('org_page'))||1,size:Number(p.get('org_size'))||10});
 export default function AdminOrganizationsSection(){
-  const [params,setParams]=useSearchParams(),navigate=useNavigate(),location=useLocation(),{switchOrganization,refreshSession,user,health,authenticated}=useSession();
+  const [params,setParams]=useAdminParams(),navigate=useNavigate(),location=useLocation(),{switchOrganization,refreshSession,user,health,authenticated}=useSession();
   const queryKey=JSON.stringify(initial(params)),query=useMemo<Query>(()=>JSON.parse(queryKey),[queryKey]);
   const [draft,setDraft]=useState(query),[workspace,setWorkspace]=useState<Workspace|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[blocked,setBlocked]=useState(false),[revision,setRevision]=useState(0),[selected,setSelected]=useState<Set<number>>(()=>new Set());
   const [header,setHeader]=useState<HTMLElement|null>(null),[detail,setDetail]=useState<Detail|null>(null),[detailError,setDetailError]=useState(''),[detailLoading,setDetailLoading]=useState(false);
@@ -263,14 +265,14 @@ export default function AdminOrganizationsSection(){
   const rows=workspace?.organizations||[],selectedRows=auditEnabled&&mode==='bulk'?bulkSelection:rows.filter(r=>selected.has(r.id));
   function exportSelected(){download('organizacoes-selecionadas.csv','\uFEFF'+[['id','nome','slug','plano','status','projetos','usuarios','arquivos'],...selectedRows.map(r=>[r.id,r.name,r.slug,PLAN_LABELS[r.plan],r.active?'Ativa':'Pausada',r.projectCount,r.userCount,r.fileCount])].map(row=>row.map(safeCell).join(',')).join('\r\n'));}
   function confirmDiscardDraft(){return !hasUnsavedDraft||window.confirm('Descartar as alterações não salvas?');}
-  function peopleLink(){if(!detail||!confirmDiscardDraft())return;const next=new URLSearchParams(params);next.set('section','users');next.set('organization',String(detail.organization.id));next.set('org_return','organizations');next.delete('org_operation');resetDraftTracking();navigate(`/admin?${next}`);}
+  function peopleLink(){if(!detail||!confirmDiscardDraft())return;const next=new URLSearchParams(params);next.set('section','users');next.set('organization',String(detail.organization.id));next.set('org_return','organizations');next.delete('org_operation');resetDraftTracking();setParams(next);}
   async function projectDocuments(){if(!detail||!window.confirm(`${hasUnsavedDraft?'As alterações não salvas serão descartadas. ':''}Alterar a organização ativa para ${detail.organization.name} e abrir Projetos? Em seguida, use Arquivos e Documentos.`))return;setBusy(true);try{await switchOrganization(detail.organization.id);resetDraftTracking();navigate('/projects');}catch(e){if(mounted.current)setOperationError(errorText(e));}finally{if(mounted.current)setBusy(false);}}
   function navigateAudit(reference?:string,eventId?:string,deletion=false){
     const next=new URLSearchParams({section:'audit'});
     if(id)next.set('audit_org',id);
     if(deletion)next.set('audit_deletion','1');
     if(eventId)next.set('audit_event',eventId);else if(reference)next.set('audit_operation',reference);
-    resetDraftTracking();navigate(`/admin?${next}`);
+    resetDraftTracking();setParams(next);
   }
   function openAudit(reference?:string,eventId?:string,deletion=false){
     if(confirmDiscardDraft())navigateAudit(reference,eventId,deletion);
@@ -349,10 +351,10 @@ export default function AdminOrganizationsSection(){
     setDeletedOrganizationId(organizationId);setNextOrganization('');setDetail(null);setPreparedPreview(undefined);setPendingDetail(null);
     setSelected(previous=>{const next=new Set(previous);next.delete(organizationId);return next;});setLoading(false);setBusy(false);setActivity('idle');
     if(results[0].status==='rejected'||session.health!=='healthy')setDeletionSessionError('A exclusão foi concluída, mas a sessão ainda precisa ser atualizada. Recarregue a página antes de continuar.');
-    const next=new URLSearchParams(window.location.search);
+    const next=new URLSearchParams(params);
     for(const name of ['org_id','org_tab','org_operation','org_deletion','org_delete_key'])next.delete(name);
     next.set('org_mode','continue');
-    void navigate(location.pathname+'?'+next.toString(),{replace:true,state:{...location.state,organizationDeletionReceipt:nonce}});
+    setParams(next,{replace:true,state:{organizationDeletionReceipt:nonce}});
   }
   async function openNextOrganization(){
     const row=rows.find(item=>String(item.id)===nextOrganization&&item.id!==deletedOrganizationId);
@@ -394,7 +396,7 @@ export default function AdminOrganizationsSection(){
       {label:'Usuários totais',value:summary?.users,icon:'users' as const,help:'Pessoas únicas e ativas vinculadas a organizações ativas.'},
       {label:'Arquivos',value:summary?.files,icon:'file' as const,help:'Arquivos ativos; exclui lixeira e expurgados.'},
     ].map(item=><article key={item.label} className="aog-metric" title={item.help}><span className="aog-metric-icon"><AdminIcon name={item.icon}/></span><div><span>{item.label}</span><strong>{item.value??'—'}</strong><small>{item.help}</small></div></article>)}</div>
-    <form className="aog-filters" onSubmit={e=>{e.preventDefault();apply({...draft,page:1});}}><label>Buscar<input value={draft.q} maxLength={160} placeholder="Nome ou identificador…" onChange={e=>setDraft(v=>({...v,q:e.target.value}))}/></label><label>Status<MaonoSelect value={draft.status} onChange={e=>setDraft(v=>({...v,status:e.target.value}))}><option value="all">Todos os status</option><option value="active">Ativas</option><option value="paused">Pausadas</option></MaonoSelect></label><label>Plano<MaonoSelect value={draft.plan} onChange={e=>setDraft(v=>({...v,plan:e.target.value}))}><option value="all">Todos os planos</option>{Object.entries(PLAN_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</MaonoSelect></label><label>Ordenar por<MaonoSelect value={draft.sort} onChange={e=>setDraft(v=>({...v,sort:e.target.value}))}><option value="newest">Mais recentes</option><option value="name">Nome A–Z</option><option value="updated">Cadastro atualizado</option></MaonoSelect></label><button type="submit" className="aog-primary">Aplicar</button><button type="button" onClick={()=>apply({q:'',status:'all',plan:'all',sort:'newest',page:1,size:10})}>Limpar filtros</button></form>
+    <form className="aog-filters" onSubmit={e=>{e.preventDefault();apply({...draft,page:1});}}><label>Buscar<input value={draft.q} maxLength={160} placeholder="Nome ou identificador…" onChange={e=>setDraft(v=>({...v,q:e.target.value}))}/></label><label>Status<MaonoSelect value={draft.status} onChange={e=>setDraft(v=>({...v,status:e.target.value}))}><option value="all">Todos os status</option><option value="active">Ativas</option><option value="paused">Pausadas</option></MaonoSelect></label><label>Plano<MaonoSelect value={draft.plan} onChange={e=>setDraft(v=>({...v,plan:e.target.value}))}><option value="all">Todos os planos</option>{Object.entries(PLAN_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</MaonoSelect></label><label>Ordenar por<MaonoSelect value={draft.sort} onChange={e=>setDraft(v=>({...v,sort:e.target.value}))}><option value="newest">Mais recentes</option><option value="name">Nome A–Z</option><option value="updated">Cadastro atualizado</option></MaonoSelect></label><div className="aog-filter-actions"><button type="submit" className="aog-primary">Aplicar</button><button type="button" onClick={()=>apply({q:'',status:'all',plan:'all',sort:'newest',page:1,size:10})}>Limpar filtros</button><AdminShareButton /></div></form>
     {!dialogOpen&&createPortal(notices,document.body)}{!auditEnabled&&<p role="status" className="aog-status">{success}</p>}<Notice message={auditEnabled?'':error}/>{error&&<button type="button" onClick={()=>setRevision(v=>v+1)}>Tentar novamente</button>}{loading&&<p className="aog-status" role="status">{workspace?'Consultando organizações…':'Carregando organizações…'}</p>}
     <div className="aog-table-card"><div className="aog-selection"><label className="aog-check"><input type="checkbox" aria-label="Selecionar a página atual" disabled={loading} checked={rows.length>0&&rows.every(r=>selected.has(r.id))} onChange={e=>setSelected(e.target.checked?new Set(rows.map(r=>r.id)):new Set())}/>{selected.size} selecionados nesta página</label><button type="button" disabled={!selected.size||loading} onClick={()=>{setBulkSelection(rows.filter(row=>selected.has(row.id)));setBulkKind('pause');setConfirmed(false);setOperation(null);setOperationError('');url({org_mode:'bulk',org_operation:null});}}>Ações em lote</button><button type="button" disabled={!selected.size||loading} onClick={exportSelected}>Exportar seleção</button><button type="button" onClick={()=>openMode('operations')}>Minhas operações</button></div>
       <div className="aog-table-scroll"><table aria-busy={loading}><caption className="aog-sr-only">Organizações filtradas. Os indicadores acima são globais.</caption><thead><tr><th aria-label="Selecionar"/><th>Organização</th><th>Plano</th><th>Responsável principal</th><th>Projetos</th><th>Usuários</th><th>Arquivos</th><th>Status</th><th>Última atividade</th><th>Ações</th></tr></thead><tbody>

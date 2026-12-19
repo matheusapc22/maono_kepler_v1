@@ -1218,7 +1218,7 @@ test('save support opens the actual organization ticket center and new-ticket fo
   const popupPromise = page.waitForEvent('popup');
   await panel(page).getByRole('button', { name: 'Abrir central de chamados' }).click();
   const support = await popupPromise;
-  await expect(support).toHaveURL(/\/projects\?cc_org=1/);
+  await expect(support).toHaveURL(/\/projects\?cc_view=list/);
   await expect(support.getByRole('heading', { name: 'Central de Chamados', exact: true })).toBeVisible();
   await support.getByRole('button', { name: 'Novo chamado', exact: true }).first().click();
   await expect(support.getByRole('dialog', { name: 'Novo chamado', exact: true })).toBeVisible();

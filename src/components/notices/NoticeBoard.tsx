@@ -98,7 +98,7 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
         {!busy && page?.enabled && page.items.length===0 && <p>{folder==='deleted'?'Nenhum aviso excluído.':'Nenhum aviso por aqui.'}</p>}
         {!busy && page?.enabled && <ul>{page.items.map(item=><li key={item.id} className={!item.readAt?'is-unread':''}>
           <span className="maono-notice-state">{item.readAt?'Visualizado':'Pendente'}</span>
-          <Link to={`/projects?cc_org=${encodeURIComponent(String(organizationId))}&cc_ticket=${item.ticketId}`} onClick={close}>{item.code}: {item.subject}</Link>
+          <Link to={`/projects?cc_view=list&cc_ticket=${encodeURIComponent(String(item.ticketId))}`} onClick={close}>{item.code}: {item.subject}</Link>
           {item.internal && <span>Nota interna</span>}
           <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('pt-BR')}</time>
           <div className="maono-notice-actions">

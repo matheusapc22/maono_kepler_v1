@@ -105,7 +105,7 @@ const MaonoSaveButton: React.FC = () => {
   const canOpenSupport = can(user, PERMISSION.TICKET_VIEW, supportContext) && can(user, PERMISSION.TICKET_CREATE, supportContext);
   function openSupport() {
     // Existing organization-scoped Central flow; a separate tab keeps the live editor intact.
-    window.open(`/projects?cc_org=${encodeURIComponent(organizationId)}`, "_blank", "noopener,noreferrer");
+    window.open("/projects?cc_view=list", "_blank", "noopener,noreferrer");
   }
 
   // Stop observing before MapUrlLoader's passive unmount cleanup removes

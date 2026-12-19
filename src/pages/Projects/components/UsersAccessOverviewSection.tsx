@@ -285,9 +285,9 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
       <header className="people-access-header">
         <h1><StaticLoadingText pending={structurePending}>Usuários e Acessos</StaticLoadingText></h1>
         {organizationId && canView && isSuperAdmin && (
-          <a className="mm-btn primary people-admin-action" href={"/admin?section=users&organization=" + encodeURIComponent(String(organizationId))}>
+          <Link className="mm-btn primary people-admin-action" to="/admin?section=users" state={{ adminActiveOrganization: true }}>
             <StaticLoadingText pending={structurePending}>Gerenciar no Painel Admin</StaticLoadingText>
-          </a>
+          </Link>
         )}
       </header>
 

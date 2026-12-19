@@ -75,18 +75,26 @@ export function ticketExportRoute(action = "collection") {
           : action === "download"
             ? "export.download"
             : "export.view";
-      const authenticate = () =>
-        requireOrganizationPermission(
+      const scope = {
+        organizationId: org,
+        scopeType: "organization",
+        resourceType: "ticket",
+      };
+      // Export grants alone do not confer ticket access. Recheck both permissions
+      // on the same session, including when a download reauthenticates.
+      const authenticate = async () => {
+        const { user } = await requireOrganizationPermission(
           env,
           request,
-          permission,
-          {
-            organizationId: org,
-            scopeType: "organization",
-            resourceType: "ticket",
-          },
+          "ticket.view",
+          scope,
           { audit: false },
         );
+        return requireOrganizationPermission(env, request, permission, scope, {
+          audit: false,
+          user,
+        });
+      };
       const { user } = await authenticate(),
         id = getRouteParam(params, "exportId");
       let result;

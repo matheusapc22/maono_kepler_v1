@@ -16,13 +16,14 @@ test('audit paginates bounded real response data, supports history and never rel
   const panel = page.locator('.admin-audit');
   await expect(panel.locator('tbody tr')).toHaveCount(25);
   await panel.getByRole('button', { name: 'Registros anteriores' }).click();
-  await expect(page).toHaveURL(/audit_before=76/);
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
   await expect(panel.locator('tbody tr')).toHaveCount(1);
   await expect(panel).toContainText('Ação não catalogada');
   await expect(panel).toContainText('Horário indisponível');
   await expect(panel).not.toContainText('PRIVATE');
   await page.goBack();
   await expect(panel.locator('tbody tr')).toHaveCount(25);
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
   expect(fixture.requests.filter(request => /^GET \/api\/admin\/(projects|organizations|users|access)$/.test(request))).toHaveLength(4);
 });
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { AdminQueryLink, AdminShareButton } from '../AdminQueryProvider';
+import { useAdminParams } from '../useAdminParams';
 import { parseJsonResponse } from '../../../lib/api-transport';
 import { MaonoSelect } from '../../../components/selection/MaonoSelect';
 import AdminAuditDetail from './AdminAuditDetail';
@@ -64,7 +65,7 @@ function OrganizationFilter({ value, onChange, available, onDenied }: { value: s
 }
 
 export default function AdminAuditOperations({ sessionAvailable }: { sessionAvailable: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAdminParams();
   const from = params.get('audit_from') ?? '', to = params.get('audit_to') ?? '', result = params.get('audit_result') ?? '', organizationId = params.get('audit_org') ?? '';
   const filters = useMemo(() => ({ from, to, result, organizationId }), [from, to, result, organizationId]);
   const before = params.get('audit_before'), selectedId = params.get('audit_event'), operationId = params.get('audit_operation');
@@ -158,7 +159,9 @@ export default function AdminAuditOperations({ sessionAvailable }: { sessionAvai
         <option value="">Todos os resultados</option>{Object.entries(auditResultLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </MaonoSelect></label>
       <OrganizationFilter key={organizationId} value={draft.organizationId} available={available} onDenied={deny} onChange={value => setDraft(previous => ({ ...previous, organizationId: value }))} />
-      <div className="audit-filter-actions"><button type="submit" className="mm-btn audit-primary" disabled={!available || pending}>Aplicar filtros</button><button type="button" className="mm-btn" disabled={!available} onClick={() => { setDraft(emptyAuditFilters); applyFilters(emptyAuditFilters); }}>Limpar filtros</button></div>
+      <div className="audit-filter-actions"><button type="submit" className="mm-btn audit-primary" disabled={!available || pending}>Aplicar filtros</button><button type="button" className="mm-btn" disabled={!available} onClick={() => { setDraft(emptyAuditFilters); applyFilters(emptyAuditFilters); }}>Limpar filtros</button>
+        <AdminShareButton disabledReason={!available ? 'Consulta indisponível para este acesso.' : queryState.error} />
+      </div>
       {formError && <p role="alert" className="audit-filter-error">{formError}</p>}
     </form>
     {pending && <p role="status">Consultando registros de auditoria.</p>}
@@ -166,7 +169,7 @@ export default function AdminAuditOperations({ sessionAvailable }: { sessionAvai
     {sessionAvailable && current?.error && <div role="alert"><p>{current.error}</p>{current.retryable && <button type="button" className="mm-btn" onClick={() => setRetry(value => value + 1)}>Tentar novamente</button>}</div>}
     {page?.entries.length === 0 && <p role="status">Nenhum registro encontrado com estes filtros.</p>}
     {available && operationId && bridge.key === operationId && bridge.pending && <p role="status">Localizando relatório da operação…</p>}
-    {available && operationId && bridge.key === operationId && bridge.error && <div role="alert"><p>{bridge.error}</p>{bridge.missing && <Link className="mm-btn" to={`/admin?${new URLSearchParams(params.get('audit_deletion')==='1'&&organizationId?{section:'organizations',org_mode:'delete',org_id:organizationId,org_deletion:operationId}:{ section: 'organizations', org_mode: 'operation', org_operation: operationId })}`}>Voltar à consulta da operação</Link>}</div>}
+    {available && operationId && bridge.key === operationId && bridge.error && <div role="alert"><p>{bridge.error}</p>{bridge.missing && <AdminQueryLink params={new URLSearchParams(params.get('audit_deletion')==='1'&&organizationId?{section:'organizations',org_mode:'delete',org_id:organizationId,org_deletion:operationId}:{ section: 'organizations', org_mode: 'operation', org_operation: operationId })}>Voltar à consulta da operação</AdminQueryLink>}</div>}
     <div className="admin-audit-data" aria-busy={pending}>
       {page && page.entries.length > 0 && <div className="mm-table-wrap audit-table-wrap" role="region" aria-label="Tabela de auditoria, com rolagem horizontal" tabIndex={0}><table>
         <caption>Até 25 registros por página. Dados ausentes no histórico não são reconstruídos.</caption>

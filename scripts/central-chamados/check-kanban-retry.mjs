@@ -24,7 +24,7 @@ await page.route('**/*',async route=>{
   await route.fulfill({status:200,json:data,headers:{'Cache-Control':'private, no-store'}});
 });
 try{
-  await page.goto(`${build.origin}/projects?cc_org=1&cc_view=list`);await page.locator('.ticket-list-table tbody tr').first().waitFor();
+  await page.goto(`${build.origin}/projects?cc_view=list`);await page.locator('.ticket-list-table tbody tr').first().waitFor();
   const second=page.waitForRequest(r=>new URL(r.url()).searchParams.get('queue')==='in_progress');
   const third=page.waitForRequest(r=>new URL(r.url()).searchParams.get('queue')==='in_review');
   await page.getByRole('combobox',{name:'Visualização dos chamados',exact:true}).click();await page.getByRole('listbox').getByRole('option',{name:'Kanban',exact:true}).click();

@@ -1,5 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
+import { AdminShareButton } from "../AdminQueryProvider";
+import { useAdminParams } from "../useAdminParams";
 import type { MaonoUser } from "../../../auth/session.ts";
 import { can } from "../../../access-control/can";
 import { StaticLoadingText } from "../../../components/loading";
@@ -54,12 +56,13 @@ function ProjectFiltersForm({ value, organizations, states, onApply, onClear }: 
       <button type="submit" className="mm-btn primary">Aplicar filtros</button>
       <button type="button" className="mm-btn" onClick={() => setDraft(value)} disabled={!changed}>Cancelar</button>
       <button type="button" className="mm-btn" onClick={() => { setDraft({ search: "", organization: "all", lifecycle: "all" }); onClear(); }}>Limpar filtros</button>
+      <AdminShareButton />
     </div>
   </form>;
 }
 
 export default function AdminProjects({ projects, organizations, state, organizationsState, user, structurePending, contentPending }: Props) {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAdminParams();
   const query = readProjectQuery(params);
   const filtered = filterProjects(projects, query);
   const page = paginateProjects(filtered, query.page, query.pageSize);

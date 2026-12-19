@@ -132,15 +132,20 @@ export async function onRequestPost({ env, request, params }) {
         return jsonResponse({ ok: true, ...result }, { status: 201 });
       }
 
-      const createDecision = await can(env, user, "ticket.create", permissionContext);
-      const manageDecision = await can(env, user, "ticket.manage", permissionContext);
-      if (!createDecision.allowed && !manageDecision.allowed) {
+      const resumable = await getTicketResumableUploadCapability(env, organizationId);
+      // Avoid reserving a session that this actor cannot resume or cancel.
+      const [createDecision, manageDecision, commentDecision] = await Promise.all([
+        can(env, user, "ticket.create", permissionContext),
+        can(env, user, "ticket.manage", permissionContext),
+        resumable.configured ? can(env, user, "ticket.comment", permissionContext) : null,
+      ]);
+      if ((!createDecision.allowed && !manageDecision.allowed) ||
+          (resumable.configured && !commentDecision.allowed)) {
         const error = new Error("Você não pode adicionar anexos a este chamado.");
         error.status = 403;
         error.code = "ATTACHMENT_UPLOAD_FORBIDDEN";
         throw error;
       }
-      const resumable = await getTicketResumableUploadCapability(env, organizationId);
       const result = resumable.configured
         ? await initiateResumableTicketAttachmentUpload(
             env, organizationId, ticketId, user, payload,

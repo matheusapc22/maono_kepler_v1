@@ -4,7 +4,8 @@ import {
   assertTicketTriageWriteReady, isTicketTriageEnabled, normalizeTicketTriage,
   hasTicketTriagePayload, TICKET_TRIAGE_COLUMNS,
 } from "./ticket-triage.js";
-import { getTicketOrThrow, validateTicketCreatePayload, validateTicketIntakeCreate, validateTicketPatchPayload } from "./ticket-center.js";
+import { getTicketOrThrow, ticketMutationAttachmentCountSql, validateTicketCreatePayload, validateTicketIntakeCreate, validateTicketPatchPayload } from "./ticket-center.js";
+import { requireTicketAccess } from "./ticket-access.js";
 
 export const TICKET_COMMAND_TRANSITIONS = Object.freeze({
   new: ["open", "closed"], open: ["in_progress", "closed"],
@@ -190,9 +191,10 @@ function stateSql(alias, includeIntake) {
   pairs.push(`'needsTriage', json(CASE WHEN ${alias}.demand_nature IS NULL OR ${alias}.triage_source <> 'human' THEN 'true' ELSE 'false' END)`);
   return `json_object(${pairs.join(", ")})`;
 }
-function resultSql(includeIntake, alias = "t") {
+function resultSql(includeIntake, attachmentsCount = "0") {
+  const alias = "t";
   return `json_object('state', ${stateSql(alias, includeIntake)}, 'display', json_object(
-    'attachmentsCount', (SELECT COUNT(*) FROM ticket_attachments a WHERE a.organization_id = ${alias}.organization_id AND a.ticket_id = ${alias}.id AND a.status = 'ACTIVE' AND a.deleted_at IS NULL),
+    'attachmentsCount', ${attachmentsCount},
     'creatorName', (SELECT name FROM users WHERE id = ${alias}.created_by),
     'creatorEmail', (SELECT email FROM users WHERE id = ${alias}.created_by),
     'assigneeName', (SELECT name FROM users WHERE id = ${alias}.assigned_to),
@@ -291,8 +293,9 @@ async function mutate(env, organizationId, ticketId, user, payload, request, bui
         AND EXISTS(SELECT 1 FROM organization_tickets t WHERE ${where})`)
       .bind(timestamp, change.close ? "Atendimento concluído" : change.waitEnd, user.id, ticketId, organizationId, ...scope));
   }
+  const attachmentsCount = await ticketMutationAttachmentCountSql(env, organizationId, user);
   statements.push(db.prepare(`INSERT INTO ticket_commands(id,organization_id,actor_user_id,operation,idempotency_key,request_hash,result_json,response_status,created_at)
-    SELECT ?,t.organization_id,?,?,NULL,?,${resultSql(current.request_intake_json != null)},200,? FROM organization_tickets t WHERE ${where}`)
+    SELECT ?,t.organization_id,?,?,NULL,?,${resultSql(current.request_intake_json != null, attachmentsCount)},200,? FROM organization_tickets t WHERE ${where}`)
     .bind(commandId, user.id, operation, await hash(payload), timestamp, ...scope));
   statements.push(...sideEffects(db, {
     commandId, organizationId, ticketId, userId: user.id, operation, timestamp,
@@ -329,7 +332,10 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
   const existing = () => db.prepare(`SELECT * FROM ticket_commands WHERE organization_id = ? AND actor_user_id = ? AND operation = 'ticket.created' AND idempotency_key = ?`).bind(organizationId, user.id, key).first();
   const replay = async (row) => {
     if (row.request_hash !== fingerprint) throw commandError("Esta tentativa de abertura já foi usada com outro conteúdo. Inicie uma nova abertura.", 409, "TICKET_IDEMPOTENCY_KEY_REUSED");
-    return commandResult(row, true);
+    // The original receipt is immutable, but the ticket's visibility can change.
+    const result = await commandResult(row, true);
+    await requireTicketAccess(env, organizationId, result.ticket.id, user, "ticket.view");
+    return result;
   };
   const prior = await existing();
   if (prior) return replay(prior);

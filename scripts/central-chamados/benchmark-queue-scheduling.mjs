@@ -36,7 +36,7 @@ async function run(records,variant,iteration){
     }catch(error){errors.push(error.message);await route.abort().catch(()=>{});}finally{if(record){record.durationMs=performance.now()-start-record.startMs;active--;}}
   });
   try{
-    await page.goto(`${build.origin}/projects?cc_org=1&cc_view=list`);
+    await page.goto(`${build.origin}/projects?cc_view=list`);
     const preparedSubject=page.locator('.ticket-list-table .ticket-subject-button').first();
     await preparedSubject.waitFor({state:'visible'});assert.ok(snapshot);
     assert.ok([...authorized.values()].includes((await preparedSubject.textContent()).trim()),'list setup requires real authorized content');

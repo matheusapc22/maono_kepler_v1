@@ -57,7 +57,7 @@ import {
   tableExists,
   updateRow,
 } from "./organizations.js";
-import { recordAuditLog } from "./permissions.js";
+import { can, recordAuditLog } from "./permissions.js";
 
 export const TICKET_STATUSES = [
   "new",
@@ -740,6 +740,30 @@ function ticketLabelsProjectionSql(env) {
   ), '[]') AS labels_json`;
 }
 
+function attachmentAudienceSql(columns, canViewInternal) {
+  if (!columns.has("audience")) return "";
+  return canViewInternal
+    ? "AND a.audience IN ('ticket', 'internal')"
+    : "AND a.audience = 'ticket'";
+}
+
+function attachmentCountSql(columns, canViewInternal) {
+  return `(SELECT COUNT(*) FROM ticket_attachments a
+    WHERE a.organization_id = t.organization_id AND a.ticket_id = t.id
+      AND a.status = 'ACTIVE' AND a.deleted_at IS NULL
+      ${attachmentAudienceSql(columns, canViewInternal)})`;
+}
+
+// Write receipts must observe the same audience as lists and details. Managing
+// a ticket does not grant access to internal notes or unsent draft attachments.
+export async function ticketMutationAttachmentCountSql(env, organizationId, user) {
+  const columns = await getTableColumns(env, "ticket_attachments");
+  const internal = columns.has("audience") && (await can(env, user, "ticket.note.view", {
+    organizationId, scopeType: "organization", resourceType: "ticket",
+  })).allowed;
+  return attachmentCountSql(columns, internal);
+}
+
 export async function listTickets(env, organizationId, options, user = null, { canViewInternal = false } = {}) {
   const lifecycleEnabled = await getTicketCommandCapability(env, organizationId);
   const triageEnabled = await getTicketTriageCapability(env);
@@ -765,11 +789,6 @@ export async function listTickets(env, organizationId, options, user = null, { c
   }
   const labelProjection = ticketLabelsProjectionSql(env);
   const attachmentColumns = await getTableColumns(env, "ticket_attachments");
-  const attachmentAudienceSql = attachmentColumns.has("audience")
-    ? canViewInternal
-      ? "AND a.audience IN ('ticket', 'internal')"
-      : "AND a.audience = 'ticket'"
-    : "";
   const offset = (options.page - 1) * options.limit;
 
   const countRow = await getDb(env)
@@ -795,15 +814,7 @@ export async function listTickets(env, organizationId, options, user = null, { c
         assignee.id AS assignee_id,
         assignee.name AS assignee_name,
         assignee.email AS assignee_email,
-        (
-          SELECT COUNT(*)
-          FROM ticket_attachments a
-          WHERE a.organization_id = t.organization_id
-            AND a.ticket_id = t.id
-            AND a.status = 'ACTIVE'
-            AND a.deleted_at IS NULL
-            ${attachmentAudienceSql}
-        ) AS attachments_count
+        ${attachmentCountSql(attachmentColumns, canViewInternal)} AS attachments_count
         ${labelProjection}
        FROM organization_tickets t
        LEFT JOIN users creator ON creator.id = t.created_by
@@ -883,8 +894,9 @@ export async function listTickets(env, organizationId, options, user = null, { c
   };
 }
 
-async function findTicketRow(env, organizationId, ticketId) {
+async function findTicketRow(env, organizationId, ticketId, mutationActor) {
   const labelProjection = ticketLabelsProjectionSql(env);
+  const count = mutationActor ? await ticketMutationAttachmentCountSql(env, organizationId, mutationActor) : "0";
   return getDb(env)
     .prepare(
       `SELECT
@@ -895,14 +907,7 @@ async function findTicketRow(env, organizationId, ticketId) {
         assignee.id AS assignee_id,
         assignee.name AS assignee_name,
         assignee.email AS assignee_email,
-        (
-          SELECT COUNT(*)
-          FROM ticket_attachments a
-          WHERE a.organization_id = t.organization_id
-            AND a.ticket_id = t.id
-            AND a.status = 'ACTIVE'
-            AND a.deleted_at IS NULL
-        ) AS attachments_count
+        ${count} AS attachments_count
         ${labelProjection}
        FROM organization_tickets t
        LEFT JOIN users creator ON creator.id = t.created_by
@@ -916,8 +921,8 @@ async function findTicketRow(env, organizationId, ticketId) {
     .first();
 }
 
-export async function getTicketOrThrow(env, organizationId, ticketId) {
-  const row = await findTicketRow(env, organizationId, ticketId);
+export async function getTicketOrThrow(env, organizationId, ticketId, mutationActor = null) {
+  const row = await findTicketRow(env, organizationId, ticketId, mutationActor);
 
   if (!row) {
     throw apiError("Chamado não encontrado.", 404, "TICKET_NOT_FOUND");
@@ -933,12 +938,7 @@ export async function listTicketAttachments(
   { canViewInternal = false } = {},
 ) {
   const columns = await getTableColumns(env, "ticket_attachments");
-  const scopedAudience = columns.has("audience");
-  const audienceSql = scopedAudience
-    ? canViewInternal
-      ? "AND a.audience IN ('ticket', 'internal')"
-      : "AND a.audience = 'ticket'"
-    : "";
+  const audienceSql = attachmentAudienceSql(columns, canViewInternal);
   const result = await getDb(env)
     .prepare(
       `SELECT
@@ -1369,7 +1369,7 @@ export async function updateTicket(
     request,
   });
 
-  return publicTicket(await getTicketOrThrow(env, organizationId, ticketId));
+  return publicTicket(await getTicketOrThrow(env, organizationId, ticketId, user));
 }
 
 // CC-02 keeps triage data and its domain events atomic in D1. This does not
@@ -1469,7 +1469,7 @@ async function updateTicketWithTriage(env, organizationId, ticketId, user, ticke
     actorUserId: user.id, organizationId, action: triage.hasChanges ? "ticket.triage.changed" : "ticket.updated",
     resourceType: "ticket", resourceId: ticketId, metadata: { fields: Object.keys(updates) }, request,
   });
-  return publicTicket(await getTicketOrThrow(env, organizationId, ticketId), { triageEnabled: true });
+  return publicTicket(await getTicketOrThrow(env, organizationId, ticketId, user), { triageEnabled: true });
 }
 
 export async function readTicketAttachmentUpload(request) {

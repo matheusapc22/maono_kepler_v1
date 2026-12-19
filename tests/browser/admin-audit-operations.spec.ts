@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { deferred, expectAdminFixtureIntegrity, setupAdmin } from './fixtures/admin-workspace';
+import { captureAdminQuery } from './fixtures/admin-query-share';
 
 const actor = { id: 7, name: 'Operador histórico', kind: 'user' };
 const organization = { id: 42, name: 'Organização histórica excluída', slug: 'historica-excluida' };
@@ -55,26 +56,74 @@ test('date and historical organization filters use UTC boundaries and reset curs
   const fixture = await openAudit(page);
   await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
   await page.getByRole('button', { name: 'Registros anteriores' }).click();
-  await expect(page).toHaveURL(/audit_before=cursor_older_76/);
+  await expect.poll(() => fixture.auditRequests.at(-1)).toContain('before=cursor_older_76');
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
   await page.getByLabel('De', { exact: true }).fill('2026-11-25');
   await page.getByLabel('Até', { exact: true }).fill('2026-11-25');
   await page.getByRole('combobox', { name: 'Resultado', exact: true }).selectOption('failed');
   await page.getByLabel('Organização', { exact: true }).fill('histórica');
   await page.locator('.audit-organization-options').getByRole('button', { name: /Organização histórica excluída/ }).click();
   await page.getByRole('button', { name: 'Aplicar filtros' }).click();
-  await expect(page).toHaveURL(/audit_org=42/);
-  await expect(page).not.toHaveURL(/audit_before/);
   await expect.poll(() => fixture.auditRequests.filter(url => new URL(url).pathname === '/api/admin/audit').at(-1)).toContain('organizationId=42');
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
+  await expect(page.getByRole('button', { name: 'Compartilhar consulta', exact: true })).toBeDisabled();
   const last = new URL(fixture.auditRequests.filter(url => new URL(url).pathname === '/api/admin/audit').at(-1)!);
+  expect(last.searchParams.has('before')).toBe(false);
   expect(last.searchParams.get('from')).toBe('2026-11-25T03:00:00.000Z');
   expect(last.searchParams.get('to')).toBe('2026-11-26T03:00:00.000Z');
   expect(last.searchParams.get('result')).toBe('failed');
+});
+
+test('audit shares filters without its pagination cursor or operation context', async ({ page }) => {
+  const fixture = await openAudit(page);
+  await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
+  const share = await captureAdminQuery(page);
+  await page.getByLabel('De', { exact: true }).fill('2026-11-25');
+  await page.getByRole('combobox', { name: 'Resultado', exact: true }).selectOption('failed');
+  await page.getByRole('button', { name: 'Aplicar filtros' }).click();
+  await expect.poll(() => fixture.auditRequests.at(-1)).toContain('result=failed');
+  await page.getByRole('button', { name: 'Registros anteriores' }).click();
+  await expect.poll(() => fixture.auditRequests.at(-1)).toContain('before=cursor_older_76');
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
+  const link = await share();
+  expect(link.searchParams.get('section')).toBe('audit');
+  expect(link.searchParams.get('audit_from')).toBe('2026-11-25');
+  expect(link.searchParams.get('audit_result')).toBe('failed');
+  for (const key of ['audit_before', 'audit_operation', 'audit_event', 'audit_org']) expect(link.searchParams.has(key)).toBe(false);
+});
+
+test('audit shares the authorized organization slug only, without changing the active organization', async ({ page }) => {
+  const fixture = await openAudit(page, route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/organizations')) {
+      return route.fulfill({ json: { ok: true, organizations: [{ id: 1, name: 'Organização pronta', slug: 'org-pronta' }], hasMore: false, capabilities: { operations: true } } });
+    }
+    return route.fulfill({ json: pageData() });
+  });
+  await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
+  const share = await captureAdminQuery(page);
+  await page.getByLabel('Organização', { exact: true }).fill('pronta');
+  await page.locator('.audit-organization-options').getByRole('button', { name: /Organização pronta/ }).click();
+  await page.getByRole('button', { name: 'Aplicar filtros' }).click();
+  await expect.poll(() => fixture.auditRequests.at(-1)).toContain('organizationId=1');
+  const link = await share();
+  expect(Object.fromEntries(link.searchParams)).toEqual({ section: 'audit', shared: '1', organizationSlug: 'org-pronta' });
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
+  const before = fixture.auditRequests.length;
+  await page.goto(link.href);
+  await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
+  const reopened = fixture.auditRequests.slice(before).map(value => new URL(value)).filter(url => url.pathname === '/api/admin/audit');
+  expect(reopened.length).toBeGreaterThan(0);
+  expect(reopened.every(url => url.searchParams.get('organizationId') === '1')).toBe(true);
+  expect(fixture.requests.some(path => path.endsWith('/api/session/active-organization'))).toBe(false);
 });
 
 test('details preserve filters, page, table position and keyboard focus; technical IDs stay in disclosure', async ({ page }, testInfo) => {
   const fixture = await openAudit(page);
   await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
   await page.getByRole('button', { name: 'Registros anteriores' }).click();
+  await expect.poll(() => fixture.auditRequests.at(-1)).toContain('before=cursor_older_76');
   const trigger = page.locator('.audit-details-trigger').nth(8);
   await trigger.scrollIntoViewIfNeeded(); await trigger.focus();
   const scroll = await page.evaluate(() => window.scrollY);
@@ -82,6 +131,7 @@ test('details preserve filters, page, table position and keyboard focus; technic
   await trigger.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Detalhes da operação' });
   await expect(dialog).toBeVisible(); await expect(dialog).toContainText('Nome anterior');
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
   await expect(dialog.locator('.audit-technical')).not.toHaveAttribute('open');
   await expect(dialog.getByText('logical-operation-keep-private')).not.toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('audit-details-desktop.png') });
@@ -89,7 +139,8 @@ test('details preserve filters, page, table position and keyboard focus; technic
   await expect(dialog.getByText('logical-operation-keep-private')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused();
-  await expect(page).toHaveURL(/audit_before=cursor_older_76/);
+  await expect(page).toHaveURL(/\/admin\?section=audit$/);
+  await expect(page.getByRole('button', { name: 'Registros mais recentes' })).toBeVisible();
   expect(fixture.auditRequests.filter(url => new URL(url).pathname === '/api/admin/audit')).toHaveLength(count);
   expect(Math.abs(await page.evaluate(() => window.scrollY) - scroll)).toBeLessThanOrEqual(1);
 });

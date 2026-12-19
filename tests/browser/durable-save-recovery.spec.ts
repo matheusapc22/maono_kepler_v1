@@ -192,10 +192,10 @@ test("real mounted save bridge shows a plain admission failure, support and same
   const support = footer.getByRole('button', { name: 'Abrir central de chamados' });
   await support.focus(); await expect(support).toBeFocused();
   // Verify the existing Central URL, in a separate tab so no draft is navigated away.
-  await context.route('**/projects?cc_org=9', route => route.fulfill({ contentType: 'text/html', body: '<title>Support destination</title>' }));
+  await context.route('**/projects?cc_view=list', route => route.fulfill({ contentType: 'text/html', body: '<title>Support destination</title>' }));
   const popupPromise = page.waitForEvent('popup'); await support.press('Enter');
   const popup = await popupPromise; await popup.waitForLoadState();
-  expect(new URL(popup.url()).pathname + new URL(popup.url()).search).toBe('/projects?cc_org=9');
+  expect(new URL(popup.url()).pathname + new URL(popup.url()).search).toBe('/projects?cc_view=list');
   expect(page.url()).toContain('durable-save-button.html'); await popup.close();
   admitted = true;
   await primary.click();

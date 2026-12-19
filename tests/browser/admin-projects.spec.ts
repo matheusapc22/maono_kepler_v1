@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { captureAdminQuery } from './fixtures/admin-query-share';
 
 const organizations = [
   { id: 1, name: 'Floresta', slug: 'floresta', active: true },
@@ -17,7 +18,7 @@ const projects = Array.from({ length: 27 }, (_, index) => ({
 const issues = new WeakMap<Page, string[]>();
 function deferred() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
 
-async function setup(page: Page, options: { role?: string; empty?: boolean; query?: string; before?: (resource: string, attempt: number) => Promise<void>; status?: (resource: string, attempt: number) => number } = {}) {
+async function setup(page: Page, options: { userId?: () => number; role?: string; empty?: boolean; query?: string; before?: (resource: string, attempt: number) => Promise<void>; status?: (resource: string, attempt: number) => number } = {}) {
   const requests: string[] = [];
   const attempts = new Map<string, number>();
   issues.set(page, []);
@@ -27,7 +28,7 @@ async function setup(page: Page, options: { role?: string; empty?: boolean; quer
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     requests.push(`${request.method()} ${path}`);
     if (request.method() !== 'GET') { issues.get(page)!.push(`Unexpected mutation: ${path}`); return route.fulfill({ status: 403, json: { ok: false } }); }
-    if (path === '/api/session') return route.fulfill({ json: { authenticated: true, user: { id: 1, name: 'Operador sintético', email: 'qa@example.test', role: options.role || 'super_admin', activeOrganizationId: 1 }, activeOrganization: organizations[0], organizations, projects: [] } });
+    if (path === '/api/session') return route.fulfill({ json: { authenticated: true, user: { id: options.userId?.() ?? 1, name: 'Operador sintético', email: 'qa@example.test', role: options.role || 'super_admin', activeOrganizationId: 1 }, activeOrganization: organizations[0], organizations, projects: [] } });
     const resource = path.match(/^\/api\/admin\/(projects|organizations|users|access)$/)?.[1];
     if (resource) {
       const attempt = (attempts.get(resource) || 0) + 1; attempts.set(resource, attempt);
@@ -75,18 +76,88 @@ test('filter drafts, cancel, apply, clear and browser history preserve the query
   await select(page, 'Organização').selectOption('1');
   await select(page, 'Estado do ciclo').selectOption('ACTIVE');
   await search.fill('Mapa 03'); await search.press('Enter');
-  await expect(panel(page).locator('tbody tr')).toHaveCount(1); await expect(page).toHaveURL(/projectSearch=Mapa\+03/);
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  await expect(select(page, 'Organização')).toHaveValue('1');
+  await expect(select(page, 'Estado do ciclo')).toHaveValue('ACTIVE');
+  await expect(page.getByRole('button', { name: 'Compartilhar consulta', exact: true })).toBeEnabled();
   await panel(page).getByRole('button', { name: 'Limpar filtros' }).click();
   await expect(panel(page).locator('tbody tr')).toHaveCount(10);
   await page.goBack(); await expect(search).toHaveValue('Mapa 03'); await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(select(page, 'Organização')).toHaveValue('1');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
   await page.goForward(); await expect(search).toHaveValue('');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
   expect(fixture.requests.filter(path => path === 'GET /api/admin/projects')).toHaveLength(1);
+});
+
+test('project query persists across reload and only the shared link encodes the applied filters', async ({ page }) => {
+  await setup(page); await ready(page);
+  const search = panel(page).getByRole('searchbox', { name: 'Buscar projeto' });
+  const share = await captureAdminQuery(page);
+  await select(page, 'Estado do ciclo').selectOption('ACTIVE');
+  await search.fill('Mapa 03'); await search.press('Enter');
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  await search.fill('Rascunho não aplicado');
+  const link = await share();
+  expect(link.searchParams.get('section')).toBe('projects');
+  expect(link.searchParams.get('projectSearch')).toBe('Mapa 03');
+  expect(link.searchParams.get('projectLifecycle')).toBe('ACTIVE');
+  expect(link.searchParams.has('projectOrganization')).toBe(false);
+  await page.reload();
+  await expect(search).toHaveValue('Mapa 03');
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await panel(page).getByRole('button', { name: 'Limpar filtros' }).click();
+  await expect(panel(page).locator('tbody tr')).toHaveCount(10);
+  await page.goto(link.href);
+  await expect(search).toHaveValue('Mapa 03');
+  await expect(select(page, 'Estado do ciclo')).toHaveValue('ACTIVE');
+  await expect(row(page, 'Mapa 03')).toBeVisible();
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+});
+
+test('project organization filter is shared by slug and resolves against the authorized inventory', async ({ page }) => {
+  const fixture = await setup(page); await ready(page);
+  const organization = select(page, 'Organização');
+  const share = await captureAdminQuery(page);
+  await organization.selectOption('2');
+  await panel(page).getByRole('button', { name: 'Aplicar filtros' }).click();
+  await expect(row(page, 'Mapa 06')).toBeVisible();
+  await expect(row(page, 'Mapa 03')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  const link = await share();
+  expect(Object.fromEntries(link.searchParams)).toEqual({ section: 'projects', shared: '1', organizationSlug: 'oceano' });
+  await panel(page).getByRole('button', { name: 'Limpar filtros' }).click();
+  await expect(organization).toHaveValue('all');
+  await page.goto(link.href);
+  await expect(organization).toHaveValue('2');
+  await expect(row(page, 'Mapa 06')).toBeVisible();
+  await expect(row(page, 'Mapa 03')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  expect(fixture.requests.some(path => path.endsWith('/api/session/active-organization'))).toBe(false);
+});
+
+test('account switch cannot restore another operator’s project search from the session or history', async ({ page }) => {
+  let actor = 1;
+  await setup(page, { userId: () => actor, query: 'projectSearch=Mapa+03' });
+  const search = panel(page).getByRole('searchbox', { name: 'Buscar projeto' });
+  await expect(row(page, 'Mapa 03')).toBeVisible();
+  await expect(search).toHaveValue('Mapa 03');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  actor = 2;
+  await page.reload(); await ready(page);
+  await expect(search).toHaveValue('');
+  await expect(panel(page).locator('tbody tr')).toHaveCount(10);
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
 });
 
 test('pagination accurately slices received collection and clamps deep links', async ({ page }) => {
   await setup(page, { query: 'projectPage=999' });
   await expect(panel(page).locator('tbody tr')).toHaveCount(7);
   await expect(panel(page)).toContainText('Exibindo 21–27 de 27 registros filtrados (27 recebidos).');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
   await expect(panel(page).getByRole('button', { name: 'Próxima', exact: true })).toBeDisabled();
   await panel(page).getByRole('button', { name: 'Anterior', exact: true }).click();
   await expect(panel(page)).toContainText('Página 2 de 3');
@@ -100,8 +171,9 @@ test('late inventory respects current filters and does not reset focused draft',
   await search.fill('Mapa 03'); await search.press('Enter');
   // Applying filters navigates and remounts the query-keyed form. Start the next
   // draft only after that commit, while the inventory response is still gated.
-  await expect(page).toHaveURL(/projectSearch=Mapa\+03/);
   await expect(panel(page).getByRole('button', { name: 'Cancelar', exact: true })).toBeDisabled();
+  await expect(search).toHaveValue('Mapa 03');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
   await search.fill('draft in progress');
   await expect(search).toHaveValue('draft in progress'); await expect(search).toBeFocused();
   gate.release(); await expect(row(page, 'Mapa 03')).toBeVisible();
@@ -115,6 +187,20 @@ test('empty inventory and empty filter results are distinct', async ({ page }) =
 test('unknown organization URL does not silently widen access', async ({ page }) => {
   await setup(page, { query: 'projectOrganization=999' }); await expect(panel(page)).toContainText('Nenhum projeto corresponde aos filtros aplicados.');
   await expect(select(page, 'Organização')).toHaveValue('999'); await expect(panel(page)).toContainText('27 recebidos');
+  await expect(page.getByRole('button', { name: 'Compartilhar consulta', exact: true })).toBeDisabled();
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+});
+test('unavailable shared organization requires explicit removal before listing projects', async ({ page }) => {
+  await setup(page, { query: 'shared=1&organizationSlug=ausente&projectSearch=Mapa+03' });
+  const remove = page.getByRole('button', { name: 'Remover filtro de organização', exact: true });
+  await expect(remove).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
+  await expect(panel(page).locator('tbody tr')).toHaveCount(0);
+  await remove.click();
+  await expect(row(page, 'Mapa 03')).toBeVisible();
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(select(page, 'Organização')).toHaveValue('all');
+  await expect(page).toHaveURL(/\/admin\?section=projects$/);
 });
 
 for (const role of ['admin', 'owner', 'editor', 'viewer']) test(`${role} cannot open the administrative inventory`, async ({ page }) => {

@@ -1,7 +1,8 @@
 import {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isRegionAccessDenied } from "../components/loading/region-loading-policy";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
+import { currentTicketEntry, isTicketLink, leaveTicketUrl, readTicketNavigation, ticketNavigationUrl } from "./Projects/components/ticket-navigation";
 
 import {
   can,
@@ -262,7 +263,7 @@ const ProjectsPage: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarSection, setSidebarSection] =
-    useState<ProjectSidebarSection>("all");
+    useState<ProjectSidebarSection>(() => isTicketLink(new URL(window.location.href)) ? "requests" : "all");
   const [allProjects, setAllProjects] = useState<ProjectListItem[]>([]);
   const [allProjectsReadState, setAllProjectsReadState] = useState<{ organizationKey: string; status: "ready" | "denied" } | null>(null);
   const [projectItems, setProjectItems] = useState<ProjectListItem[]>([]);
@@ -302,46 +303,21 @@ const ProjectsPage: React.FC = () => {
       getOrganizationIdFromContext(organizationContext),
     [activeOrganization?.id, organizationContext],
   );
-  const [ticketLinkRestoring, setTicketLinkRestoring] = useState(false);
-  const [ticketLinkError, setTicketLinkError] = useState<string | null>(null);
-  const ticketLinkInitialized = useRef(false);
-  const ticketLinkEpoch = useRef(0);
-  const ticketLinkMounted = useRef(true);
-  useEffect(() => { ticketLinkMounted.current = true; return () => { ticketLinkMounted.current = false; }; }, []);
+  const location = useLocation();
   useEffect(() => {
     if (loading || !authenticated) return;
-    async function restoreTicketLink() {
-      const href = window.location.href;
-      const target = new URL(href).searchParams.get('cc_org');
-      if (!target) {
-        ticketLinkEpoch.current += 1;
-        setTicketLinkRestoring(false); setTicketLinkError(null);
-        if (currentSidebarSectionRef.current === "requests") {
-          setSidebarSection("all"); setSearchQuery(""); setProjectActionError(null);
-        }
-        return;
-      }
-      const epoch = ++ticketLinkEpoch.current;
-      if (!/^[1-9]\d*$/.test(target) || !organizations.some(org => String(org.id) === target)) {
-        setTicketLinkError('A organização deste link não está disponível para seu acesso.');
-        return;
-      }
-      setTicketLinkError(null); setTicketLinkRestoring(true);
-      try {
-        // Session endpoint validates membership; URL parameters never grant access.
-        if (String(activeOrganizationId) !== target) await switchOrganization(target);
-        if (epoch !== ticketLinkEpoch.current || !ticketLinkMounted.current) return;
-        window.history.replaceState(window.history.state, '', href);
-        setSidebarSection('requests');
-      } catch {
-        if (epoch === ticketLinkEpoch.current && ticketLinkMounted.current) setTicketLinkError('Não foi possível abrir a organização do link. Confira seu acesso e tente novamente.');
-      } finally { if (epoch === ticketLinkEpoch.current && ticketLinkMounted.current) setTicketLinkRestoring(false); }
+    const { url } = currentTicketEntry(activeOrganizationId, user?.id);
+    if (isTicketLink(url)) {
+      // RestrictedSection has no ticket workspace to consume and clear a shared query.
+      const target = canUser(user, PERMISSION.TICKET_VIEW, organizationContext)
+        ? url.href
+        : ticketNavigationUrl(url.href, readTicketNavigation(url.href).view, null);
+      if (target !== window.location.href) window.history.replaceState(window.history.state, "", target);
+      setSidebarSection("requests");
+    } else if (currentSidebarSectionRef.current === "requests") {
+      setSidebarSection("all"); setSearchQuery(""); setProjectActionError(null);
     }
-    if (!ticketLinkInitialized.current) { ticketLinkInitialized.current = true; void restoreTicketLink(); }
-    const listener = () => { void restoreTicketLink(); };
-    window.addEventListener('popstate', listener);
-    return () => window.removeEventListener('popstate', listener);
-  }, [loading, authenticated, organizations, activeOrganizationId, switchOrganization]);
+  }, [loading, authenticated, location, activeOrganizationId, user, organizationContext]);
 
   const activeOrganizationKey = String(activeOrganizationId ?? "");
   const activeOrganizationKeyRef = useRef(activeOrganizationKey);
@@ -351,7 +327,7 @@ const ProjectsPage: React.FC = () => {
     favoriteContextEpochRef.current = { organizationKey: activeOrganizationKey, value: favoriteContextEpochRef.current.value + 1 };
   }
   useEffect(() => {
-    // Covers sidebar switches and organization restoration through history links.
+    // Drop optimistic results from the previous session context.
     favoriteOverridesRef.current.clear();
     setFavoriteBusySlugs({});
     setProjectActionError(null);
@@ -486,6 +462,7 @@ const ProjectsPage: React.FC = () => {
     authenticated &&
     (
       !activeOrganizationId ||
+      !isProjectSection(sidebarSection) ||
       (
         projectContextIsCurrent &&
         !projectsLoading
@@ -509,6 +486,7 @@ const ProjectsPage: React.FC = () => {
       (
         Boolean(organizationSwitchError) ||
         !activeOrganizationId ||
+        !isProjectSection(sidebarSection) ||
         (projectContextIsCurrent && !projectsLoading)
       )
     ) {
@@ -520,11 +498,12 @@ const ProjectsPage: React.FC = () => {
     organizationTransitionPending,
     projectContextIsCurrent,
     projectsLoading,
+    sidebarSection,
     switchingOrganization,
   ]);
 
   const organizationTransitionActive =
-    switchingOrganization || organizationTransitionPending || ticketLinkRestoring;
+    switchingOrganization || organizationTransitionPending;
   const visibleProjectItems = projectContextIsCurrent && loadedProjectSection === sidebarSection ? projectItems : [];
 
   const currentAllProjectsRead = allProjectsReadState?.organizationKey === activeOrganizationKey ? allProjectsReadState.status : null;
@@ -543,8 +522,8 @@ const ProjectsPage: React.FC = () => {
 
   useEffect(() => {
     if (!loading && !authenticated) {
-      const linked = new URLSearchParams(window.location.search).has('cc_org');
-      const next = linked ? `/login?next=${encodeURIComponent(`/projects${window.location.search}${window.location.hash}`)}` : '/login?next=/projects';
+      const { url } = currentTicketEntry(null, null);
+      const next = isTicketLink(url) ? `/login?next=${encodeURIComponent(`/projects${url.search}${url.hash}`)}` : '/login?next=/projects';
       navigate(next, { replace: true });
     }
   }, [authenticated, loading, navigate]);
@@ -578,18 +557,21 @@ const ProjectsPage: React.FC = () => {
   }
 
   async function handleOrganizationSwitch(organizationId: number | string) {
-    ticketLinkEpoch.current += 1; setTicketLinkRestoring(false); setTicketLinkError(null);
-    const nextUrl = new URL(window.location.href);
-    for (const key of [...nextUrl.searchParams.keys()]) if (key.startsWith('cc_')) nextUrl.searchParams.delete(key);
-    window.history.replaceState(window.history.state, '', nextUrl.href);
+    if (String(organizationId) === activeOrganizationKey) return;
     setOrganizationTransitionPending(true);
-    await switchOrganization(organizationId);
+    try {
+      await switchOrganization(organizationId);
+    } catch (error) {
+      setOrganizationTransitionPending(false);
+      throw error;
+    }
 
     projectsRequestSequenceRef.current += 1;
     projectsRequestControllerRef.current?.abort();
     projectsRequestControllerRef.current = null;
     setSearchQuery("");
-    setSidebarSection("all");
+    // The keyed Central remount discards the old organization's ticket and filters.
+    if (currentSidebarSectionRef.current !== "requests") setSidebarSection("all");
     setAllProjects([]);
     setAllProjectsReadState(null);
     setProjectItems([]);
@@ -709,9 +691,8 @@ const ProjectsPage: React.FC = () => {
             setSidebarSection(next);
             setProjectActionError(null);
             if (next !== 'requests') {
-              const url = new URL(window.location.href);
-              for (const key of [...url.searchParams.keys()]) if (key.startsWith('cc_')) url.searchParams.delete(key);
-              window.history.pushState(window.history.state, '', url.href);
+              const url = leaveTicketUrl(window.location.href);
+              if (url !== window.location.href) window.history.pushState(window.history.state, "", url);
             }
           }}
           onOrganizationSwitch={handleOrganizationSwitch}
@@ -741,8 +722,7 @@ const ProjectsPage: React.FC = () => {
           /> : null}
 
           <div className="mm-projects-content">
-            {ticketLinkError ? <p role="alert">{ticketLinkError}</p> : null}
-            {ticketLinkRestoring ? <p role="status">Abrindo contexto do chamado…</p> : !activeOrganization ? (
+            {!activeOrganization ? (
               <section className="mm-empty-state">
                 <div>◇</div>
                 <h2>Nenhuma organização disponível</h2>

@@ -8,7 +8,7 @@ test('requests separates real destinations without extra reads or invented count
   const panel = page.locator('.admin-requests');
   await expect(panel).toContainText('Este painel não consolida contagens');
   await expect(panel.locator('.metric')).toHaveCount(0);
-  await expect(panel.getByRole('link', { name: 'Abrir chamados da organização' })).toHaveAttribute('href', '/projects?cc_org=1&cc_view=list');
+  await expect(panel.getByRole('link', { name: 'Abrir chamados da organização' })).toHaveAttribute('href', '/projects?cc_view=list');
   await expect(panel).toContainText('Organização ativa: Organização pronta');
   await expect(panel.getByRole('link', { name: 'Abrir projetos' })).toHaveAttribute('href', '/projects');
   const reads = fixture.requests.filter(request => request.includes('/api/admin/'));
@@ -24,7 +24,7 @@ test('requests separates real destinations without extra reads or invented count
     ? route.fulfill({ json: { ok: true, enabled: false, jobs: [], nextCursor: null } })
     : route.fallback());
   await panel.getByRole('link', { name: 'Abrir chamados da organização' }).click();
-  await expect(page).toHaveURL(/\/projects\?cc_org=1&cc_view=list$/);
+  await expect(page).toHaveURL(/\/projects\?cc_view=list$/);
   await expect(page.getByRole('heading', { name: 'Central de Chamados', exact: true }).first()).toBeVisible();
 });
 

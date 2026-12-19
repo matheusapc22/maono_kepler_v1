@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router';
+import { useAdminParams } from '../useAdminParams';
 import { parseJsonResponse } from '../../../lib/api-transport';
 import { UniversalLoader } from '../../../components/loading/UniversalLoader';
 import { normalizeUserError } from '../../../lib/user-error-catalog';
@@ -14,7 +14,7 @@ function valueLabel(value: string | number | boolean | null) { return value === 
 export default function AdminAuditDetail({ eventId, anchor, onClose, onDenied }: {
   eventId: string; anchor: HTMLButtonElement | null; onClose: () => void; onDenied: () => void;
 }) {
-  const navigate = useNavigate(), dialog = useRef<HTMLDialogElement>(null), callbacks = useRef({ onClose, onDenied });
+  const [, setParams] = useAdminParams(), dialog = useRef<HTMLDialogElement>(null), callbacks = useRef({ onClose, onDenied });
   callbacks.current = { onClose, onDenied };
   const [detail, setDetail] = useState<AuditDetail | null>(null), [pending, setPending] = useState(true), [error, setError] = useState(''), [retry, setRetry] = useState(0);
   const [historyPending, setHistoryPending] = useState(false);
@@ -85,7 +85,7 @@ export default function AdminAuditDetail({ eventId, anchor, onClose, onDenied }:
     if ((action.kind === 'resolve' || action.kind === 'review') && action.organizationId) {
       const params = new URLSearchParams({ section: 'organizations', org_id: String(action.organizationId) });
       if (action.kind === 'resolve') params.set('org_resolver', '1');
-      navigate(`/admin?${params}`);
+      setParams(params);
       return;
     }
     if (action.kind === 'review' || (uncertain && ['retry', 'resume'].includes(action.kind))) return;

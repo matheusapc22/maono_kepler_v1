@@ -5,6 +5,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { transformSync } from 'esbuild';
+import { adminPath } from '../src/pages/Admin/admin-query-session.ts';
 import { restoreAdminProjectsProgressiveLoading, progressiveBaselines } from './helpers/admin-projects-progressive-preservation.mjs';
 import { restoreApprovedAdminWorkspace, adminWorkspaceBaseline } from './helpers/admin-workspace-preservation.mjs';
 
@@ -180,7 +181,7 @@ test('unmount or authorization-context invalidation prevents pending reads from 
   h.requestRef.current += 1; h.controllerRef.current.abort();
   const before = structuredClone(h.state); settleBatch(h, 0); await pending;
   assert.deepEqual(h.state, before);
-  assert.match(admin, /return <AdminWorkspace key=\{contextKey\}/);
+  assert.match(admin, /return <AdminQueryProvider actor=\{String\(user\?\.id \?\? ""\)\} organization=\{[^}]+\}>\s*<AdminWorkspace key=\{contextKey\} user=\{user\} logout=\{logout\} \/>\s*<\/AdminQueryProvider>/);
   for (const field of ['user?.id', 'user?.role', 'user?.activeOrganizationId', 'user?.permissions', 'user?.deniedPermissions']) assert.ok(admin.includes(field));
 });
 
@@ -280,8 +281,9 @@ test('Admin workspace extraction preserves the complete pinned predecessor and r
     ['loading && !authenticated', 'loading && authenticated'],
     ['const globalOrganizations = import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1 === "true" && params.get("section") === "organizations";', 'const globalOrganizations = true;'],
     ['user?.role, organizationContext, user?.permissions', 'user?.role, organizationContext'],
-    ['if (accessChanged && ["org_id"', 'if (false && ["org_id"'],
-    ['delete state.organizationDeletionReceipt;', 'void state.organizationDeletionReceipt;'],
+    ['if (accessChanged && (location.state?.adminEntry', 'if (false && (location.state?.adminEntry'],
+    ['location.state?.organizationDeletionReceipt || params.size > 1', 'params.size > 1'],
+    ['return <Navigate to={adminPath(params)} replace />;', 'return null;'],
 
   ]) {
     const changed = admin.replace(before, after);
@@ -375,9 +377,15 @@ function renderAdminBoundary({authenticated=true,loading=false,user,section='org
   assert.ok(start>=0&&end>start);
   const {code}=transformSync(admin.slice(start,end),{loader:'tsx',format:'cjs',target:'es2022',jsxFactory:'element',define:{'import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1':JSON.stringify(enabled?'true':'false')}});
   const params=new URLSearchParams({section,...query});
-  const names=['useSession','useSearchParams','useLocation','useRef','useEffect','normalizeRole','AdminPageSkeleton','Navigate','AdminWorkspace','element'];
-  const values=[()=>({authenticated,loading,user,logout:()=>{}}),()=>[params],()=>({pathname:'/admin',search:`?${params}`,state:locationState}),()=>accessRef,effect=>effects.push(effect),role=>role,'skeleton','redirect','workspace',(type,props)=>({type,props})];
-  return new Function(...names,`${code}; return AdminPage();`)(...values);
+  const names=['useSession','useSearchParams','useLocation','useRef','useEffect','normalizeRole','AdminPageSkeleton','Navigate','AdminWorkspace','AdminQueryProvider','adminPath','element'];
+  const values=[()=>({authenticated,loading,user,logout:()=>{}}),()=>[params],()=>({pathname:'/admin',search:`?${params}`,state:locationState}),()=>accessRef,effect=>effects.push(effect),role=>role,'skeleton','redirect','workspace','query-provider',adminPath,(type,props,...children)=>({type,props,children})];
+  const result=new Function(...names,`${code}; return AdminPage();`)(...values);
+  if(result.type!=='query-provider')return result;
+  assert.equal(result.props.actor,String(user.id));
+  assert.equal(result.props.organization,String(user.activeOrganizationId));
+  assert.equal(result.children.length,1);
+  assert.equal(result.children[0].type,'workspace');
+  return result.children[0];
 }
 const boundaryActor={id:1,role:'super_admin',activeOrganizationId:1,organizationId:1,organization_id:1,permissions:['admin.panel.access'],deniedPermissions:[],scopes:['admin']};
 
@@ -420,14 +428,20 @@ test('actor or permission transition removes resumable operation URLs and receip
   assert.equal(activeChange.type,'workspace');assert.equal(activeChange.props.key,initial.props.key);
   effects.splice(0).forEach(effect=>effect());
   for(const changed of [{...boundaryActor,id:2},{...boundaryActor,permissions:[]},{...boundaryActor,deniedPermissions:['admin.panel.access']},{...boundaryActor,scopes:[]}]){
-    const result=renderAdminBoundary({...context,user:changed});
-    assert.equal(result.type,'redirect','No child can reopen the previous access context during the transition');
-    assert.equal(result.props.replace,true);
-    const destination=new URL(result.props.to,'https://qa.example.test');
-    assert.equal(destination.pathname,'/admin');
-    assert.deepEqual(Object.fromEntries(destination.searchParams),{section:'organizations',org_q:query.org_q,org_status:'paused',org_page:'2'});
-    assert.deepEqual(result.props.state,{returnTo:'organizations'});
-    assert.equal(locationState.organizationDeletionReceipt,'old-actor-proof','Router history state is copied, not mutated');
+    for(const entry of [
+      {query,locationState},
+      {query,locationState:null},
+      {query:{},locationState:{adminEntry:'previous-query'}},
+      {query:{},locationState:{organizationDeletionReceipt:'old-actor-proof'}},
+    ]){
+      const before=structuredClone(entry);
+      const result=renderAdminBoundary({...context,...entry,user:changed});
+      assert.equal(result.type,'redirect','No child can reopen the previous access context during the transition');
+      assert.equal(result.props.replace,true);
+      assert.equal(result.props.to,'/admin?section=organizations');
+      assert.equal(result.props.state,undefined,'No recovery keys, history pointers or previous actor receipts may be forwarded');
+      assert.deepEqual(entry,before,'Router history state is not mutated');
+    }
   }
 });
 

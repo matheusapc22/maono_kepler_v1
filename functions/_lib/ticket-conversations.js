@@ -118,14 +118,6 @@ async function columnsInclude(env, table, expected) {
 
 export { isTicketConversationsEnabled };
 
-export async function getTicketConversationReadShape(env) {
-  const [attachmentScoped, eventScoped] = await Promise.all([
-    columnsInclude(env, "ticket_attachments", REQUIRED_ATTACHMENT_COLUMNS),
-    columnsInclude(env, "ticket_events", REQUIRED_EVENT_COLUMNS),
-  ]);
-  return { attachmentScoped, eventScoped };
-}
-
 export async function getTicketConversationCapability(env, organizationId) {
   const tableResults = await Promise.all(REQUIRED_TABLES.map((table) => tableExists(env, table).catch(() => false)));
   const tablesReady = tableResults.every(Boolean);
@@ -787,9 +779,27 @@ export async function listTicketMessageRevisions(env, context, messageId) {
   }));
 }
 
-export async function assertConversationAttachmentRead(env, context, attachment) {
-  const shape = await getTicketConversationReadShape(env);
-  if (!shape.attachmentScoped) return true;
+async function attachmentWithAudience(env, context, attachment) {
+  if (!context?.authenticated || !context.ticketView ||
+      Number(attachment?.organization_id) !== context.organizationId ||
+      Number(attachment?.ticket_id) !== context.ticketId) {
+    throw conversationError("Anexo não encontrado.", 404, "ATTACHMENT_NOT_FOUND");
+  }
+  // The route reads a.*. An incomplete projection or a failed schema lookup
+  // must never turn a restricted attachment into a public legacy attachment.
+  const present = REQUIRED_ATTACHMENT_COLUMNS.filter(key => Object.hasOwn(attachment, key));
+  if (present.length === REQUIRED_ATTACHMENT_COLUMNS.length && attachment.audience) return attachment;
+  if (!present.length) {
+    const columns = await getTableColumns(env, "ticket_attachments");
+    if (columns.has("id") && !REQUIRED_ATTACHMENT_COLUMNS.some(key => columns.has(key))) {
+      return { ...attachment, audience: "ticket", message_id: null, draft_id: null };
+    }
+  }
+  throw conversationError("Anexo não encontrado.", 404, "ATTACHMENT_NOT_FOUND");
+}
+
+export async function assertConversationAttachmentRead(env, context, record) {
+  const attachment = await attachmentWithAudience(env, context, record);
   let draft = null;
   let message = null;
   if (attachment?.draft_id) {
@@ -813,9 +823,9 @@ export async function assertConversationDraftAttachmentWrite(env, context, draft
   return draft;
 }
 
-export async function assertConversationAttachmentMutation(env, context, attachment) {
-  const shape = await getTicketConversationReadShape(env);
-  if (!shape.attachmentScoped || !attachment?.audience || attachment.audience === "ticket" && !attachment.message_id && !attachment.draft_id) {
+export async function assertConversationAttachmentMutation(env, context, record) {
+  const attachment = await attachmentWithAudience(env, context, record);
+  if (attachment.audience === "ticket" && attachment.message_id == null && attachment.draft_id == null) {
     return { conversationScoped: false };
   }
   if (attachment.audience === "draft") {

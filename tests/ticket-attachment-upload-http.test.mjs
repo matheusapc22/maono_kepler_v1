@@ -6,7 +6,7 @@ import { executeTicketCreate } from "../functions/_lib/ticket-commands.js";
 import { onRequestPost as attachmentPost } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments.js";
 import { onRequestPatch as legacyAttachmentPatch } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/[attachmentId].js";
 import { onRequestGet as uploadList } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/uploads.js";
-import { onRequestHead as uploadHead } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/uploads/[uploadId].js";
+import { onRequest as uploadItem, onRequestHead as uploadHead } from "../functions/api/organizations/[id]/tickets/[ticketId]/attachments/uploads/[uploadId].js";
 import { createTicketCommandDb, COMMAND_ACTORS } from "./helpers/ticket-command-db.mjs";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -128,4 +128,58 @@ test("CC-06 flag OFF reports capability OFF and preserves the legacy upload path
   assert.equal(payload.configured, false);
   assert.equal(payload.schemaReady, false);
   assert.deepEqual(payload.sessions, []);
+});
+
+test("CC-06 checks the current comment grant before reserving, listing or acting on an upload", async (t) => {
+  const { db, ticket, cookie: otherMember } = await fixture(t);
+  const cookie = db.sessionCookie(3, 1);
+  db.sqlite.exec(`INSERT INTO role_permissions(role,permission,scope_type,active) VALUES
+    ('viewer','ticket.view','organization',1), ('viewer','ticket.comment','organization',1),
+    ('viewer','ticket.create','organization',1)`);
+  const row = insertSession(db, ticket.id, { userId: 3 });
+  const list = actor => uploadList(ctx(db, actor, ticket.id, { path: "/uploads" }));
+  const item = (actor, method) => uploadItem(ctx(db, actor, ticket.id, {
+    method, path: `/uploads/${row.id}`, extraParams: { uploadId: row.id },
+  }));
+  const storage = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected storage request"));
+  assert.deepEqual((await (await list(cookie)).json()).sessions.map(s => s.id), [row.id]);
+  assert.deepEqual((await (await list(otherMember)).json()).sessions, []);
+  assert.equal((await item(otherMember, "HEAD")).status, 404);
+  assert.equal((await item(cookie, "HEAD")).status, 204);
+
+  db.sqlite.exec("DELETE FROM role_permissions WHERE role='viewer' AND permission='ticket.comment'");
+  const denied = await list(cookie);
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /http\.pdf|tau_http_session/);
+  const start = await attachmentPost(ctx(db, cookie, ticket.id, {
+    method: "POST", body: { name: "synthetic.pdf", mimeType: "application/pdf", size: 12, contentHash: "a".repeat(64) },
+  }));
+  assert.equal(start.status, 403);
+  assert.equal((await start.json()).code, "ATTACHMENT_UPLOAD_FORBIDDEN");
+  for (const method of ["HEAD", "PATCH", "POST", "DELETE"]) {
+    const response = await item(cookie, method);
+    assert.equal(response.status, 403, method);
+    assert.equal(response.headers.get("Upload-Offset"), null);
+  }
+  assert.deepEqual(db.rows("ticket_attachment_upload_sessions"), [{ ...row }]);
+  assert.equal(storage.mock.callCount(), 0);
+});
+
+test("CC-06 only the uploader with the current grant can continue a standard upload", async (t) => {
+  const { db, ticket } = await fixture(t);
+  const cookie = db.sessionCookie(3, 1);
+  db.sqlite.exec(`INSERT INTO role_permissions(role,permission,scope_type,active) VALUES
+    ('viewer','ticket.view','organization',1), ('viewer','ticket.comment','organization',1)`);
+  const row = insertSession(db, ticket.id, { userId: 3 });
+  const item = method => uploadItem(ctx(db, cookie, ticket.id, {
+    method, path: `/uploads/${row.id}`, extraParams: { uploadId: row.id },
+  }));
+  for (const method of ["PATCH", "POST"]) {
+    const response = await item(method);
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).code, "ATTACHMENT_UPLOAD_FORBIDDEN");
+  }
+  assert.equal((await item("HEAD")).status, 204);
+  assert.equal((await item("DELETE")).status, 200);
+  assert.equal(db.rows("ticket_attachment_upload_sessions")[0].state, "CANCELLED");
 });

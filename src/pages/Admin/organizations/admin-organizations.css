@@ -15,7 +15,8 @@
 .aog-metric-icon{display:grid;place-items:center;width:48px;height:48px;flex:0 0 48px;border-radius:10px;background:rgba(214,168,79,.09);color:var(--aog-gold)}
 .aog-metric strong{display:block;font-size:26px;line-height:1.15;margin:4px 0}
 .aog-metric small{font-size:11px;color:#9da7b6;display:block}
-.aog-filters{display:grid;grid-template-columns:minmax(180px,1.7fr) repeat(3,minmax(130px,1fr)) auto auto;gap:12px;align-items:end}
+.aog-filters{display:grid;grid-template-columns:minmax(180px,1.7fr) repeat(3,minmax(130px,1fr));gap:12px;align-items:end}
+.aog-filter-actions{display:flex;flex-wrap:wrap;gap:10px;grid-column:1/-1}
 .aog-filters label,.aog-form label{display:grid;gap:6px;font-size:12px;font-weight:650}
 .admin-organizations-workspace input:not([type=checkbox]),.admin-organizations-dialog input:not([type=checkbox]),.admin-organizations-dialog textarea{width:100%;min-width:0;min-height:var(--maono-density-control,40px);padding:8px 10px;border:1px solid #333a46;border-radius:7px;background:#080e14;color:#f4f1e8;font:inherit}
 .admin-organizations-dialog input[readonly]{color:#9da7b6}

@@ -97,6 +97,12 @@ function expired(row, now = Date.now()) {
   return now >= Number(row.idle_expires_at || 0) || now >= Number(row.hard_expires_at || 0);
 }
 
+function assertUploadPermission(context) {
+  if (!context?.authenticated || !context.ticketView || !context.ticketComment) {
+    throw uploadError("Você não pode alterar anexos deste chamado.", 403, "ATTACHMENT_UPLOAD_FORBIDDEN");
+  }
+}
+
 function assertSessionContext(row, context, { mutation = false } = {}) {
   if (
     !row ||
@@ -106,9 +112,7 @@ function assertSessionContext(row, context, { mutation = false } = {}) {
   ) {
     throw uploadError("Sessão de upload não encontrada.", 404, "ATTACHMENT_UPLOAD_NOT_FOUND");
   }
-  if (!context.ticketComment) {
-    throw uploadError("Você não pode alterar anexos deste chamado.", 403, "ATTACHMENT_UPLOAD_FORBIDDEN");
-  }
+  assertUploadPermission(context);
   if (row.draft_id && (
     row.draft_state !== "active" ||
     String(row.draft_user_id || "") !== String(context.userId) ||
@@ -361,6 +365,7 @@ export async function initiateResumableTicketAttachmentUpload(
 }
 
 export async function listTicketAttachmentUploadSessions(env, context) {
+  assertUploadPermission(context);
   await assertTicketResumableUploadReady(env, context.organizationId);
   const now = Date.now();
   const result = await getDb(env).prepare(`SELECT s.*, a.id AS attachment_id, a.original_name, a.mime_type,

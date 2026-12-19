@@ -9,7 +9,8 @@ import "./ticket-flow.css";
 import "./ticket-center-visual.css";
 import { DocumentActionMenu } from "./DocumentsUi";
 import TicketFlowSettings from "./TicketFlowSettings";
-import { readTicketNavigation, ticketNavigationUrl } from "./ticket-navigation";
+import { useLocation } from "react-router";
+import { currentTicketEntry, isTicketLink, readTicketNavigation, rememberTicketFilters, ticketNavigationUrl } from "./ticket-navigation";
 import {
   useCallback,
   useEffect,
@@ -100,10 +101,12 @@ function replaceTicket(current: Ticket[], updated: Ticket) {
 
 function storedViewMode(organizationId: number | string | null | undefined) {
   if (!organizationId || typeof window === "undefined") return "list";
-  const stored = window.localStorage.getItem(
-    `maono:ticket-view:${organizationId}`,
-  );
-  return stored === "kanban" || stored === "calendar" ? stored : "list";
+  try {
+    const stored = window.localStorage.getItem(`maono:ticket-view:${organizationId}`);
+    return stored === "kanban" || stored === "calendar" ? stored : "list";
+  } catch {
+    return "list";
+  }
 }
 
 export default function TicketsSection(props: TicketsSectionProps) {
@@ -116,7 +119,9 @@ function TicketsSectionContent({
   organizationName,
   onHome,
 }: TicketsSectionProps) {
-  const navigation = useRef(readTicketNavigation(window.location.href, String(organizationId ?? ''))).current;
+  const location = useLocation();
+  const [entry] = useState(() => currentTicketEntry(organizationId, user?.id));
+  const [navigation] = useState(() => readTicketNavigation(entry.url.href, entry.scope));
   const snapshotRef = useRef<string | null>(null);
   const snapshotQueryKeyRef = useRef<string | null>(null);
   const [pageSize, setPageSize] = useState(10);
@@ -144,7 +149,7 @@ function TicketsSectionContent({
   const [attachmentLimits, setAttachmentLimits] =
     useState<TicketAttachmentLimits>(DEFAULT_TICKET_ATTACHMENT_LIMITS);
   const [viewMode, setViewMode] = useState<TicketViewMode>(() =>
-    new URL(window.location.href).searchParams.get("cc_org") === String(organizationId) ? navigation.view : storedViewMode(organizationId),
+    isTicketLink(entry.url) ? navigation.view : storedViewMode(organizationId),
   );
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
@@ -226,16 +231,17 @@ function TicketsSectionContent({
   }, [debouncedFilters.q, filters]);
 
   useEffect(() => {
-    setViewMode(new URL(window.location.href).searchParams.get("cc_org") === String(organizationId) ? navigation.view : storedViewMode(organizationId));
-  }, [organizationId, navigation.view]);
+    if (!organizationId || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(`maono:ticket-view:${organizationId}`, viewMode);
+    } catch { /* The current view still works from cc_view. */ }
+  }, [organizationId, viewMode]);
 
   useEffect(() => {
-    if (!organizationId || typeof window === "undefined") return;
-    window.localStorage.setItem(
-      `maono:ticket-view:${organizationId}`,
-      viewMode,
-    );
-  }, [organizationId, viewMode]);
+    if (canView && user?.id && organizationId && !queryAccessRevoked) {
+      rememberTicketFilters(entry.scope, filters);
+    }
+  }, [canView, user?.id, organizationId, queryAccessRevoked, entry.scope, filters]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -641,39 +647,48 @@ function TicketsSectionContent({
     );
   }, []);
 
+  const navigationInitialized = useRef(false);
+  const restore = useCallback((event?: PopStateEvent) => {
+    const { url, scope } = currentTicketEntry(organizationId, user?.id);
+    const next = readTicketNavigation(url.href, scope);
+    const previous = selectedTicketKeyRef.current;
+    if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== url.pathname)
+      && detailExitCheck.current && !detailExitCheck.current()) {
+      event?.stopImmediatePropagation();
+      window.history.pushState({ ...window.history.state, maonoTicketScope: scope }, "", activeUrl.current);
+      return;
+    }
+    if (!isTicketLink(url)) return;
+    // Normalizing a bookmarked or stale entry must not consume Forward history.
+    activeUrl.current = ticketNavigationUrl(url.href, next.view, next.ticketId);
+    window.history.replaceState({ ...window.history.state, maonoTicketScope: scope }, "", activeUrl.current);
+    setFilters(next.filters); setDebouncedFilters(next.filters); setViewMode(next.view);
+    if (previous && previous === next.ticketId) return;
+    setSelectedTicketId(next.ticketId); setDetail(null); setSuggestedStatus(null);
+    detailControllerRef.current?.abort(); detailRequestSequenceRef.current += 1;
+    if (next.ticketId) void loadDetail(next.ticketId);
+  }, [organizationId, user?.id, loadDetail]);
+
   useEffect(() => {
-    const restore = (event: PopStateEvent) => {
-      const next = readTicketNavigation(window.location.href, String(organizationId ?? ''));
-      const previous = selectedTicketKeyRef.current;
-      if (previous && (previous !== next.ticketId || new URL(activeUrl.current).pathname !== window.location.pathname)
-        && detailExitCheck.current && !detailExitCheck.current()) {
-        event.stopImmediatePropagation();
-        window.history.pushState(window.history.state, "", activeUrl.current);
-        return;
-      }
-      // The parent router owns leaving this organization / returning Home.
-      if (new URL(window.location.href).searchParams.get("cc_org") !== String(organizationId)) return;
-      activeUrl.current = window.location.href;
-      setFilters(next.filters); setDebouncedFilters(next.filters); setViewMode(next.view);
-      if (previous && previous === next.ticketId) return;
-      setSelectedTicketId(next.ticketId); setDetail(null); setSuggestedStatus(null);
-      detailControllerRef.current?.abort(); detailRequestSequenceRef.current += 1;
-      if (next.ticketId) void loadDetail(next.ticketId);
-    };
     if (navigation.ticketId) void loadDetail(navigation.ticketId);
     window.addEventListener('popstate',restore,true);
     return () => { window.removeEventListener('popstate',restore,true); detailRequestSequenceRef.current += 1; detailControllerRef.current?.abort(); };
-  }, [organizationId, loadDetail, navigation]);
-  const navigationInitialized = useRef(false);
+  }, [loadDetail, navigation, restore]);
+
+  // The notice board can navigate to another ticket on the same React Router page.
   useEffect(() => {
-    const next = ticketNavigationUrl(window.location.href, String(organizationId ?? ''), debouncedFilters, viewMode, selectedTicketId);
-    if (next !== window.location.href) {
-      if (navigationInitialized.current) window.history.pushState(window.history.state, '', next);
-      else window.history.replaceState(window.history.state, '', next);
-    }
+    if (location.pathname === window.location.pathname && window.location.href !== activeUrl.current
+      && isTicketLink(new URL(window.location.href))) restore();
+  }, [location, restore]);
+
+  useEffect(() => {
+    const next = ticketNavigationUrl(window.location.href, viewMode, selectedTicketId);
+    const state = { ...window.history.state, maonoTicketScope: entry.scope };
+    if (navigationInitialized.current && next !== window.location.href) window.history.pushState(state, "", next);
+    else if (next !== window.location.href || window.history.state?.maonoTicketScope !== entry.scope) window.history.replaceState(state, "", next);
     activeUrl.current = next;
     navigationInitialized.current = true;
-  }, [debouncedFilters, viewMode, selectedTicketId, organizationId]);
+  }, [viewMode, selectedTicketId, entry.scope]);
 
   if (!organizationId) {
     return (

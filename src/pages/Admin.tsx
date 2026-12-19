@@ -19,6 +19,9 @@ import AdminIcon, { type AdminIconName } from "./Admin/components/AdminIcon";
 import "./Admin/admin-workspace.css";
 import AdminOrganizationsSection from "./Admin/organizations/AdminOrganizationsSection";
 import AdminProjects from "./Admin/components/AdminProjects";
+import { AdminQueryInventory, AdminQueryLink, AdminQueryProvider } from "./Admin/AdminQueryProvider";
+import { useAdminParams } from "./Admin/useAdminParams";
+import { adminPath, adminSection } from "./Admin/admin-query-session";
 import type { AdminProject } from "./Admin/components/admin-projects-model";
 
 type AdminSection = "overview" | "organizations" | "users" | "projects" | "requests" | "audit" | "system";
@@ -107,7 +110,7 @@ const initialRegions = (): Record<AdminRegionKey, AdminRegionState> => ({
 const regionLabels: Record<string, string> = { projects: "Projetos", organizations: "Organizações", users: "Usuários", access: "Acessos" };
 
 const AdminPage: React.FC = () => {
-  const { authenticated, loading, user, logout } = useSession();
+  const { authenticated, loading, user, logout, activeOrganization } = useSession();
   const [params] = useSearchParams();
   const location = useLocation();
   const accessKey = authenticated ? JSON.stringify([user?.id, user?.role, user?.permissions, user?.deniedPermissions, user?.scopes]) : null;
@@ -117,13 +120,8 @@ const AdminPage: React.FC = () => {
   if (loading && !authenticated) return <AdminPageSkeleton section={params.get("section") || "overview"} />;
   if (!authenticated) return <Navigate to="/login?next=/admin" replace />;
   if (normalizeRole(user?.role) !== "super_admin") return <Navigate to="/projects" replace />;
-  if (accessChanged && ["org_id", "org_mode", "org_operation", "org_deletion", "org_delete_key"].some(name => params.has(name))) {
-    // Remounting alone would reopen the prior actor's operation from its URL.
-    const next = new URLSearchParams(params);
-    for (const name of ["org_id", "org_tab", "org_mode", "org_operation", "org_deletion", "org_delete_key"]) next.delete(name);
-    const state = { ...location.state };
-    delete state.organizationDeletionReceipt;
-    return <Navigate to={`${location.pathname}?${next}`} replace state={state} />;
+  if (accessChanged && (location.state?.adminEntry || location.state?.organizationDeletionReceipt || params.size > 1)) {
+    return <Navigate to={adminPath(params)} replace />;
   }
   // Only access-context changes remount the workspace; ordinary refreshes keep
   // inputs, selection and revealed content intact. No prior-context data leaks.
@@ -132,13 +130,15 @@ const AdminPage: React.FC = () => {
   const globalOrganizations = import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1 === "true" && params.get("section") === "organizations";
   const organizationContext = globalOrganizations ? null : [user?.activeOrganizationId, user?.organizationId, user?.organization_id];
   const contextKey = JSON.stringify([user?.id, user?.role, organizationContext, user?.permissions, user?.deniedPermissions, user?.scopes]);
-  return <AdminWorkspace key={contextKey} user={user} logout={logout} />;
+  return <AdminQueryProvider actor={String(user?.id ?? "")} organization={String(activeOrganization?.id ?? user?.activeOrganizationId ?? user?.organizationId ?? user?.organization_id ?? "")}>
+    <AdminWorkspace key={contextKey} user={user} logout={logout} />
+  </AdminQueryProvider>;
 };
 
 function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () => Promise<void> }) {
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const section = (params.get("section") || "overview") as AdminSection;
+  const [params] = useAdminParams();
+  const section = adminSection(params);
   const organizationsWorkspace = import.meta.env.VITE_ORGANIZATION_MANAGEMENT_V1 === "true" && section === "organizations";
   const [projects, setProjects] = useState<AdminProject[]>([]);
   const [organizations, setOrganizations] = useState<AdminOrganization[]>([]);
@@ -275,7 +275,7 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
   ];
 
   function setSection(value: AdminSection) {
-    setParams({ section: value });
+    navigate("/admin?section=" + value);
   }
 
   function renderOverview() {
@@ -398,7 +398,7 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
             <p><StaticLoadingText pending={structurePending}>{section === "overview" ? "Visão geral da plataforma" : "Administração da plataforma"}</StaticLoadingText></p>
           </div>
           {organizationsWorkspace ? <div id="admin-organizations-actions" /> : null}
-          {section === "users" && params.get("org_return") === "organizations" ? <Link className="mm-btn" to={`/admin?${(() => { const next = new URLSearchParams(params); next.set("section", "organizations"); next.delete("org_return"); next.delete("organization"); return next.toString(); })()}`}>Voltar às organizações</Link> : null}
+          {section === "users" && params.get("org_return") === "organizations" ? <AdminQueryLink params={new URLSearchParams({ ...Object.fromEntries(params), section: "organizations" })}>Voltar às organizações</AdminQueryLink> : null}
         </header>
 
         <div className="admin-content admin-workspace-content">
@@ -411,7 +411,9 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
             </div>
           ))}
           <LoadingStatus loading={isRefreshing || presentationPending} refreshing={(regions.projects.pending && regions.projects.loaded && !projectPresentation.contentPending) || (regions.organizations.pending && regions.organizations.loaded && !organizationPresentation.contentPending) || (regions.users.pending && regions.users.loaded && !userPresentation.contentPending)} label="Carregando dados administrativos." refreshingLabel="Atualizando dados administrativos." />
-          {renderActiveSection()}
+          <AdminQueryInventory organizations={regions.organizations.loaded && !regions.organizations.error ? organizations : []} pending={regions.organizations.pending}>
+            {renderActiveSection()}
+          </AdminQueryInventory>
         </div>
       </section>
     </main>
