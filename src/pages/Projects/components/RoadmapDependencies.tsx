@@ -1,3 +1,5 @@
+import type { SectionCache } from "../../../lib/section-cache";
+import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
 import { useEffect, useRef, useState } from "react";
 import { useSession } from "../../../auth/session-context";
 import { can } from "../../../access-control/can";
@@ -8,7 +10,7 @@ import { normalizeUserError } from "../../../lib/user-error-catalog";
 import { getTaskDependencies, linkPredecessor, removeTaskDependency } from "./roadmap-api";
 import type { RoadmapTaskDependencies } from "./roadmap-types";
 
-type Props = { organizationId: number | string; roadmapId: number; taskId: number };
+type Props = { cache: SectionCache; onDenied: (error: unknown) => void; organizationId: number | string; roadmapId: number; taskId: number };
 
 function messageFor(error: unknown) {
   switch (apiErrorDiagnostic(error)?.code) {
@@ -25,14 +27,16 @@ function messageFor(error: unknown) {
   }
 }
 
-export default function RoadmapDependencies({ organizationId, roadmapId, taskId }: Props) {
+export default function RoadmapDependencies({ cache, onDenied, organizationId, roadmapId, taskId }: Props) {
   const { user } = useSession();
   const manage = can(user, PERMISSION.ROADMAP_DEPENDENCY_MANAGE, {
     organizationId,
     organization: { id: organizationId },
   });
-  const [data, setData] = useState<RoadmapTaskDependencies | null>(null);
-  const [revision, setRevision] = useState(0);
+  const dependencies = `map:${roadmapId}:deps:`;
+  const key = dependencies + taskId;
+  const [data, setData] = useState<RoadmapTaskDependencies | null>(() => cache.peek<RoadmapTaskDependencies>(key) ?? null);
+  const revision = cache.revision;
   const [readError, setReadError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -43,18 +47,19 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
   useEffect(() => {
     const controller = new AbortController();
     setReadError("");
-    getTaskDependencies(organizationId, roadmapId, taskId, controller.signal)
+    cache.read(key, signal => getTaskDependencies(organizationId, roadmapId, taskId, signal))
       .then((value) => {
         if (!controller.signal.aborted) setData(value);
       })
       .catch((error) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && error?.name !== "AbortError") {
+          if (isRegionAccessDenied(error) || apiErrorDiagnostic(error)?.status === 404) { onDenied(error); return; }
           setData(null);
           setReadError(messageFor(error));
         }
       });
     return () => controller.abort();
-  }, [organizationId, roadmapId, taskId, revision]);
+  }, [cache, key, organizationId, roadmapId, taskId, revision, onDenied]);
 
   async function change(dependencyId?: number) {
     if (!manage || !data || pending.current) return;
@@ -71,7 +76,7 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
       setNotice(messageFor(error));
     } finally {
       setData(null);
-      setRevision((value) => value + 1);
+      cache.invalidate(dependencies);
       pending.current = false;
       setBusy(false);
     }
@@ -164,7 +169,7 @@ export default function RoadmapDependencies({ organizationId, roadmapId, taskId 
       {readError && (
         <p role="alert">
           {readError}{" "}
-          <button type="button" className="mm-button" onClick={() => setRevision((value) => value + 1)}>
+          <button type="button" className="mm-button" onClick={() => cache.invalidate(dependencies)}>
             Tentar novamente
           </button>
         </p>

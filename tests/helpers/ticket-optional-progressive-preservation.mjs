@@ -1,3 +1,4 @@
+import { restoreSectionSession } from './section-session-preservation.mjs';
 import assert from "node:assert/strict";
 
 // Exact inverse of the optional-module availability and access-loss correction
@@ -133,6 +134,7 @@ const changes = {
 };
 
 export function restoreTicketOptionalProgressiveLoading(path, source) {
+  source = restoreSectionSession(path.includes("/") ? path : "src/pages/Projects/components/" + path, source);
   const name = path.split("/").at(-1)?.replace(/\.tsx$/, "");
   for (const change of changes[name] || []) {
     assert.equal(source.split(change.after).length - 1, 1, `Reviewed optional availability edit drifted: ${name}`);

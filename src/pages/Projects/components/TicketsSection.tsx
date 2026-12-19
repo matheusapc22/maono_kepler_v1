@@ -1,3 +1,7 @@
+import TicketPanelGate from "./TicketPanelGate";
+import { usePanelAvailability } from "../../../lib/section-context";
+import { useSectionCache } from "../../../lib/section-cache";
+import { readTicketPage, rememberTicketResult, savedTicketResult, ticketPrefix, useTicketScroll } from "./ticket-session";
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
 import { isRegionAccessDenied, isRegionAuthenticationError } from "../../../components/loading/region-loading-policy";
 import TicketFeedbackPanel from "./TicketFeedbackPanel";
@@ -14,6 +18,7 @@ import { currentTicketEntry, isTicketLink, readTicketNavigation, rememberTicketF
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +41,6 @@ import TicketErrorNotice from "./TicketErrorNotice";
 import {
   getTicketDetails,
   runTicketCommand,
-  listTickets,
   TicketApiError,
   toTicketApiError,
   updateTicket,
@@ -50,6 +54,7 @@ import {
   type TicketDetailResponse,
   type TicketFacets,
   type TicketFilters,
+  type TicketListResponse,
   type TicketPagination,
   type TicketStatus,
   type TicketViewMode,
@@ -122,17 +127,39 @@ function TicketsSectionContent({
   const location = useLocation();
   const [entry] = useState(() => currentTicketEntry(organizationId, user?.id));
   const [navigation] = useState(() => readTicketNavigation(entry.url.href, entry.scope));
-  const snapshotRef = useRef<string | null>(null);
-  const snapshotQueryKeyRef = useRef<string | null>(null);
-  const [pageSize, setPageSize] = useState(10);
+  const permissionContext = useMemo(
+    () => ({
+      organizationId: organizationId ?? undefined,
+      organization: organizationId ? { id: organizationId } : undefined,
+    }),
+    [organizationId],
+  );
+
+  const canView = can(user, PERMISSION.TICKET_VIEW, permissionContext);
+  const canCreate = can(user, PERMISSION.TICKET_CREATE, permissionContext);
+  const canManage = can(user, PERMISSION.TICKET_MANAGE, permissionContext);
+  const canUpload = canCreate || canManage;
+  const cache = useSectionCache("tickets", organizationId, user);
+  const cacheRevision = cache.revision;
+  const [pageSize, setPageSize] = useState(() => cache.peek<number>("ui:ticket-size") ?? 10);
+  const [viewMode, setViewMode] = useState<TicketViewMode>(() =>
+    isTicketLink(entry.url) ? navigation.view : storedViewMode(organizationId),
+  );
+  // Restore before the loading presentation starts, including an empty query.
+  const [initial] = useState(() =>
+    canView && organizationId ? savedTicketResult(cache, navigation.filters, viewMode, pageSize) : undefined,
+  );
+  const snapshotRef = useRef<string | null>(initial?.pagination.snapshot ?? null);
+  const snapshotQueryKeyRef = useRef<string | null>(initial ? ticketQueryKey(navigation.filters) : null);
   const [exportOpenSignal, setExportOpenSignal] = useState(0);
+  const panelAvailability = usePanelAvailability();
   const [exportAvailable, setExportAvailable] = useState(false);
-  const [flowEnabled, setFlowEnabled] = useState(false);
-  const [queuePolicies, setQueuePolicies] = useState<import('./ticket-types').TicketQueuePolicy[]>([]);
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [triageEnabled, setTriageEnabled] = useState(false);
-  const [requestIntake, setRequestIntake] = useState<TicketIntakeCapability>();
-  const [lifecycleEnabled, setLifecycleEnabled] = useState(false);
+  const [flowEnabled, setFlowEnabled] = useState(initial?.flowEnabled === true);
+  const [queuePolicies, setQueuePolicies] = useState<import('./ticket-types').TicketQueuePolicy[]>(initial?.queuePolicies ?? []);
+  const [tickets, setTickets] = useState<Ticket[]>(initial?.tickets ?? []);
+  const [triageEnabled, setTriageEnabled] = useState(initial?.triageEnabled === true);
+  const [requestIntake, setRequestIntake] = useState<TicketIntakeCapability | undefined>(initial?.capabilities?.requestIntake);
+  const [lifecycleEnabled, setLifecycleEnabled] = useState(initial?.lifecycleEnabled === true);
   const [suggestedStatus, setSuggestedStatus] = useState<TicketStatus | null>(null);
   const [filters, setFilters] = useState<TicketFilters>(
     navigation.filters,
@@ -140,23 +167,20 @@ function TicketsSectionContent({
   const [debouncedFilters, setDebouncedFilters] = useState<TicketFilters>(
     navigation.filters,
   );
-  const [facets, setFacets] = useState<TicketFacets>(EMPTY_FACETS);
+  const [facets, setFacets] = useState<TicketFacets>(initial?.facets ?? EMPTY_FACETS);
   const [pagination, setPagination] =
-    useState<TicketPagination>(EMPTY_PAGINATION);
+    useState<TicketPagination>(initial?.pagination ?? EMPTY_PAGINATION);
   const [assignees, setAssignees] = useState<
     TicketDetailResponse["assignees"]
-  >([]);
+  >(initial?.assignees ?? []);
   const [attachmentLimits, setAttachmentLimits] =
-    useState<TicketAttachmentLimits>(DEFAULT_TICKET_ATTACHMENT_LIMITS);
-  const [viewMode, setViewMode] = useState<TicketViewMode>(() =>
-    isTicketLink(entry.url) ? navigation.view : storedViewMode(organizationId),
-  );
+    useState<TicketAttachmentLimits>(initial?.attachmentLimits ?? DEFAULT_TICKET_ATTACHMENT_LIMITS);
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
-  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(!initial);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasLoadedQuery, setHasLoadedQuery] = useState(false);
+  const [hasLoadedQuery, setHasLoadedQuery] = useState(Boolean(initial));
   const [error, setError] = useState<TicketApiError | null>(null);
   const [queryAccessRevoked, setQueryAccessRevoked] = useState(false);
   const queryAccessRevokedRef = useRef(false);
@@ -190,7 +214,8 @@ function TicketsSectionContent({
   const [toast, setToast] = useState<string | null>(null);
 
   const listRequestSequenceRef = useRef(0);
-  const listControllerRef = useRef<AbortController | null>(null);
+  const visibleTicketsRef = useRef(tickets);
+  visibleTicketsRef.current = tickets;
   const detailExitCheck = useRef<(() => boolean) | null>(null);
   const activeUrl = useRef(window.location.href);
   const detailRequestSequenceRef = useRef(0);
@@ -202,18 +227,6 @@ function TicketsSectionContent({
 
   organizationKeyRef.current = String(organizationId ?? "");
 
-  const permissionContext = useMemo(
-    () => ({
-      organizationId: organizationId ?? undefined,
-      organization: organizationId ? { id: organizationId } : undefined,
-    }),
-    [organizationId],
-  );
-
-  const canView = can(user, PERMISSION.TICKET_VIEW, permissionContext);
-  const canCreate = can(user, PERMISSION.TICKET_CREATE, permissionContext);
-  const canManage = can(user, PERMISSION.TICKET_MANAGE, permissionContext);
-  const canUpload = canCreate || canManage;
   const { structurePending, contentPending, stagePending } = useInitialLoadingPresentation({
     pending: initialLoading,
     hasData: hasLoadedQuery && snapshotQueryKeyRef.current === ticketQueryKey(debouncedFilters),
@@ -221,6 +234,11 @@ function TicketsSectionContent({
     failed: Boolean(error),
     cancelled: !organizationId || !canView || queryAccessRevoked,
   });
+  const sectionRef = useTicketScroll(
+    cache,
+    JSON.stringify([viewMode, debouncedFilters, viewMode === "list" && [pageSize, pagination.page]]),
+    hasLoadedQuery && !contentPending && !queryAccessRevoked && snapshotQueryKeyRef.current === ticketQueryKey(debouncedFilters),
+  );
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -249,12 +267,12 @@ function TicketsSectionContent({
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  useEffect(() => { setTriageEnabled(false); setLifecycleEnabled(false); }, [organizationId]);
+  useEffect(() => { cache.put("ui:ticket-size", pageSize); }, [cache, pageSize]);
 
   const invalidateQueryAccess = useCallback(() => {
+    cache.clear("ticket:");
     queryAccessRevokedRef.current = true;
     listRequestSequenceRef.current += 1;
-    listControllerRef.current?.abort();
     detailRequestSequenceRef.current += 1;
     detailControllerRef.current?.abort();
     setInitialLoading(false); setRefreshing(false); setLoadingMore(false); setDetailLoading(false);
@@ -263,7 +281,28 @@ function TicketsSectionContent({
     knownTicketsRef.current.clear(); setTicketChanges([]);
     setTickets([]); setFacets(EMPTY_FACETS); setPagination(EMPTY_PAGINATION); setAssignees([]);
     snapshotRef.current = null;
-  }, []);
+  }, [cache]);
+
+  const installTicketPage = useCallback((response: TicketListResponse) => {
+    queryAccessRevokedRef.current = false;
+    setHasLoadedQuery(true);
+    setQueryAccessRevoked(false);
+    for (const ticket of response.tickets) knownTicketsRef.current.set(String(ticket.id), ticket);
+    setTickets(response.tickets);
+    snapshotRef.current = response.pagination.snapshot || null;
+    snapshotQueryKeyRef.current = ticketQueryKey(debouncedFilters);
+    setFlowEnabled(response.flowEnabled === true);
+    setQueuePolicies(response.queuePolicies || []);
+    setTriageEnabled(response.triageEnabled === true);
+    setRequestIntake(response.capabilities?.requestIntake);
+    setLifecycleEnabled(response.lifecycleEnabled === true);
+    setFacets(response.facets);
+    setPagination(response.pagination);
+    setAssignees(response.assignees);
+    setAttachmentLimits(
+      response.attachmentLimits || DEFAULT_TICKET_ATTACHMENT_LIMITS,
+    );
+  }, [debouncedFilters]);
 
   const loadTicketsPage = useCallback(
     async (
@@ -280,9 +319,9 @@ function TicketsSectionContent({
       const requestSequence = listRequestSequenceRef.current;
       const requestRevision = mutationRevision.current;
       const requestOrganizationKey = String(organizationId);
-      listControllerRef.current?.abort();
-      const controller = new AbortController();
-      listControllerRef.current = controller;
+      const mode = viewModeRef.current;
+      const paging = { limit: viewModeRef.current === "list" ? pageSize : 50 };
+      const snapshot = targetPage > 1 || options.reuseSnapshot ? snapshotRef.current : null;
 
       setLoadingMore(Boolean(options.append));
       if (options.background || options.append || targetPage > 1) {
@@ -293,16 +332,9 @@ function TicketsSectionContent({
       if (!options.preserveError) setError(null);
 
       try {
-        const response = await listTickets(
-          organizationId,
-          debouncedFilters,
-          targetPage,
-          controller.signal,
-          {
-            limit: viewModeRef.current === "list" ? pageSize : 50,
-            includeUndated: true,
-            snapshot: targetPage > 1 || options.reuseSnapshot ? snapshotRef.current : null,
-          },
+        let response = await readTicketPage(
+          cache, organizationId, debouncedFilters, targetPage, { ...paging, snapshot },
+          options.background && !options.append && !options.reuseSnapshot,
         );
 
         if (
@@ -314,35 +346,15 @@ function TicketsSectionContent({
 
         if (!response.pagination.snapshot && response.pagination.page > response.pagination.totalPages) {
           const lastPage = Math.max(1, response.pagination.totalPages);
-          const clamped = await listTickets(organizationId, debouncedFilters, lastPage, controller.signal, {
-            limit: viewModeRef.current === "list" ? pageSize : 50, includeUndated: true,
-          });
+          response = await readTicketPage(cache, organizationId, debouncedFilters, lastPage, paging);
           if (requestSequence !== listRequestSequenceRef.current || requestRevision !== mutationRevision.current || !mounted.current || requestOrganizationKey !== organizationKeyRef.current) return;
-          Object.assign(response, clamped);
         }
 
-        queryAccessRevokedRef.current = false;
-        setHasLoadedQuery(true);
-        setQueryAccessRevoked(false);
-        for (const ticket of response.tickets) knownTicketsRef.current.set(String(ticket.id), ticket);
-        setTickets((current) =>
-          options.append
-            ? mergeTickets(current, response.tickets)
-            : response.tickets,
-        );
-        snapshotRef.current = response.pagination.snapshot || null;
-        snapshotQueryKeyRef.current = ticketQueryKey(debouncedFilters);
-        setFlowEnabled(response.flowEnabled === true);
-        setQueuePolicies(response.queuePolicies || []);
-        setTriageEnabled(response.triageEnabled === true);
-        setRequestIntake(response.capabilities?.requestIntake);
-        setLifecycleEnabled(response.lifecycleEnabled === true);
-        setFacets(response.facets);
-        setPagination(response.pagination);
-        setAssignees(response.assignees);
-        setAttachmentLimits(
-          response.attachmentLimits || DEFAULT_TICKET_ATTACHMENT_LIMITS,
-        );
+        const displayed = options.append
+          ? { ...response, tickets: mergeTickets(visibleTicketsRef.current, response.tickets) }
+          : response;
+        rememberTicketResult(cache, debouncedFilters, mode, displayed);
+        installTicketPage(displayed);
       } catch (requestError) {
         if (
           requestError instanceof DOMException &&
@@ -358,6 +370,13 @@ function TicketsSectionContent({
         }
 
         const listFailure = toTicketApiError(requestError, "Não foi possível carregar os chamados.");
+        if (snapshot && listFailure.code === "TICKET_QUERY_EXPIRED") {
+          cache.clear(ticketPrefix(debouncedFilters));
+          snapshotRef.current = null;
+          setBoardRefresh(current => current + 1);
+          void reloadListRef.current(1, { background: true });
+          return;
+        }
         if (isRegionAccessDenied(listFailure) || listFailure.status === 404) {
           invalidateQueryAccess();
         }
@@ -370,39 +389,45 @@ function TicketsSectionContent({
           setInitialLoading(false);
           setRefreshing(false);
           setLoadingMore(false);
-          listControllerRef.current = null;
         }
       }
     },
-    [canView, debouncedFilters, organizationId, pageSize, invalidateQueryAccess],
+    [cache, canView, debouncedFilters, organizationId, pageSize, invalidateQueryAccess, installTicketPage],
   );
 
-  useEffect(() => {
-    snapshotRef.current = null;
-    setHasLoadedQuery(false);
-    setTickets([]);
-    setPagination(EMPTY_PAGINATION);
-    setFacets(EMPTY_FACETS);
-    void loadTicketsPage(1);
+  const previousRevision = useRef(cacheRevision);
+  useLayoutEffect(() => {
+    const changed = previousRevision.current !== cacheRevision;
+    previousRevision.current = cacheRevision;
+    const saved = canView && organizationId ? savedTicketResult(cache, debouncedFilters, viewMode, pageSize) : undefined;
+    if (saved) {
+      installTicketPage(saved);
+      setInitialLoading(false);
+      setRefreshing(false);
+      setLoadingMore(false);
+      setError(null);
+    } else {
+      const background = changed && snapshotQueryKeyRef.current === ticketQueryKey(debouncedFilters);
+      snapshotRef.current = null;
+      if (!background) {
+        snapshotQueryKeyRef.current = null;
+        setHasLoadedQuery(false);
+        setTickets([]);
+        setPagination(EMPTY_PAGINATION);
+        setFacets(EMPTY_FACETS);
+      }
+      void loadTicketsPage(1, { background });
+    }
 
-    return () => {
-      listRequestSequenceRef.current += 1;
-      listControllerRef.current?.abort();
-    };
-  }, [loadTicketsPage]);
-
-  const previousView = useRef(viewMode);
-  useEffect(() => {
-    if (previousView.current === viewMode) return;
-    previousView.current = viewMode;
-    if (viewMode !== 'kanban') void loadTicketsPage(1, { background: true, reuseSnapshot: true });
-  }, [viewMode, loadTicketsPage]);
+    return () => { listRequestSequenceRef.current += 1; };
+  }, [cache, cacheRevision, canView, organizationId, debouncedFilters, viewMode, pageSize, installTicketPage, loadTicketsPage]);
 
   const reloadListRef = useRef(loadTicketsPage);
   reloadListRef.current = loadTicketsPage;
 
   const recordTicketChange = useCallback((previous: Ticket | null, ticket: Ticket | null, queryKey = queryKeyRef.current, retain = true) => {
     if (!mounted.current || queryAccessRevokedRef.current) return;
+    cache.clear("ticket:");
     const revision = ++mutationRevision.current;
     setTicketChanges(current => [...current, { revision, queryKey, previous, ticket, retain }]);
     if (ticket) knownTicketsRef.current.set(String(ticket.id), ticket);
@@ -414,7 +439,7 @@ function TicketsSectionContent({
       return ticket && matchesTicketFilters(ticket, liveFiltersRef.current) ? replaceTicket(without, ticket) : without;
     });
     setFacets(current => changeTicketFacets(current, previous, ticket, liveFiltersRef.current, Boolean(snapshotRef.current)));
-  }, []);
+  }, [cache]);
 
   function lockTicket(ticketId: number | string) {
     const id = String(ticketId);
@@ -422,7 +447,6 @@ function TicketsSectionContent({
     mutationLocks.current.add(id);
     setBusyTicketIds(new Set(mutationLocks.current));
     listRequestSequenceRef.current += 1;
-    listControllerRef.current?.abort();
     setRefreshing(false);
     if (selectedTicketKeyRef.current === id) {
       detailRequestSequenceRef.current += 1;
@@ -434,7 +458,10 @@ function TicketsSectionContent({
 
   function unlockTicket(ticketId: number | string) {
     mutationLocks.current.delete(String(ticketId));
-    if (!mounted.current) return;
+    if (!mounted.current) {
+      cache.invalidate("ticket:");
+      return;
+    }
     setBusyTicketIds(new Set(mutationLocks.current));
     if (!mutationLocks.current.size) void reloadListRef.current(1, { background: true, preserveError: true });
   }
@@ -503,6 +530,7 @@ function TicketsSectionContent({
           return;
         }
         if (detailFailure.status === 404 || isRegionAccessDenied(detailFailure)) {
+          cache.clear("ticket:");
           const removed = knownTicketsRef.current.get(String(ticketId));
           if (removed) {
             recordTicketChange(removed, null);
@@ -523,7 +551,7 @@ function TicketsSectionContent({
         }
       }
     },
-    [organizationId, recordTicketChange, invalidateQueryAccess],
+    [cache, organizationId, recordTicketChange, invalidateQueryAccess],
   );
 
   const openTicket = useCallback(
@@ -622,6 +650,7 @@ function TicketsSectionContent({
 
   function refreshTickets() {
     if (mutationLocks.current.size) return;
+    cache.clear(ticketPrefix(debouncedFilters));
     snapshotRef.current = null;
     setBoardRefresh(current => current + 1);
     setTicketChanges([]);
@@ -630,6 +659,10 @@ function TicketsSectionContent({
 
   function handleCreated(ticket: Ticket, failedFiles: File[]) {
     if (String(ticket.organizationId) !== organizationKeyRef.current) return;
+    if (!mounted.current) {
+      cache.invalidate("ticket:");
+      return;
+    }
     recordTicketChange(null, ticket);
     setToast(
       failedFiles.length > 0
@@ -713,7 +746,7 @@ function TicketsSectionContent({
   const showInitialSkeleton = contentPending;
 
   return (
-    <section className="ticket-center-shell ticket-center-final">
+    <section className="ticket-center-shell ticket-center-final" ref={sectionRef}>
       <TicketsToolbar
         structurePending={structurePending}
         contentPending={contentPending}
@@ -816,12 +849,22 @@ function TicketsSectionContent({
       <TicketNotifications key={`notifications:${organizationId}:${user?.id}`} organizationId={organizationId} userId={user?.id} operator={user?.role === "super_admin"} onOpen={(id) => {
         setSelectedTicketId(id); setSuggestedStatus(null); setDetail(null); void loadDetail(id);
       }} />
-      <TicketFeedbackPanel structurePending={structurePending} stagePending={stagePending} key={`feedback:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} onOpen={id=>{setSelectedTicketId(id);setSuggestedStatus(null);setDetail(null);void loadDetail(id);}} />
-      <TicketMetricsPanel structurePending={structurePending} stagePending={stagePending} organizationId={organizationId} canManage={canManage} />
-      <TicketKnowledgePanel structurePending={structurePending} stagePending={stagePending} key={`knowledge:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} reviewers={assignees} />
-      <TicketCasesPanel structurePending={structurePending} stagePending={stagePending} key={`cases:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} />
-      {can(user, PERMISSION.EXPORT_VIEW, permissionContext) && <TicketExportsPanel structurePending={structurePending} stagePending={stagePending} key={`exports:${organizationId}:${user?.id}`} organizationId={organizationId} canCreate={can(user, PERMISSION.EXPORT_CREATE, permissionContext)} canDownload={can(user, PERMISSION.EXPORT_DOWNLOAD, permissionContext)} openSignal={exportOpenSignal} onAvailabilityChange={setExportAvailable} />}
-      {flowEnabled && canManage ? <TicketFlowSettings organizationId={organizationId} policies={queuePolicies} onSaved={() => void loadTicketsPage(1, { background: true })} /> : null}
+      <TicketPanelGate name="feedback">
+        <TicketFeedbackPanel structurePending={structurePending} stagePending={stagePending} key={`feedback:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} onOpen={id=>{setSelectedTicketId(id);setSuggestedStatus(null);setDetail(null);void loadDetail(id);}} />
+      </TicketPanelGate>
+      <TicketPanelGate name="metrics">
+        <TicketMetricsPanel structurePending={structurePending} stagePending={stagePending} organizationId={organizationId} canManage={canManage} />
+      </TicketPanelGate>
+      <TicketPanelGate name="knowledge">
+        <TicketKnowledgePanel structurePending={structurePending} stagePending={stagePending} key={`knowledge:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} reviewers={assignees} />
+      </TicketPanelGate>
+      <TicketPanelGate name="cases">
+        <TicketCasesPanel structurePending={structurePending} stagePending={stagePending} key={`cases:${organizationId}:${user?.id}`} organizationId={organizationId} canManage={canManage} />
+      </TicketPanelGate>
+      {can(user, PERMISSION.EXPORT_VIEW, permissionContext) && <TicketPanelGate name="exports" activate={exportOpenSignal}>
+        <TicketExportsPanel structurePending={structurePending} stagePending={stagePending} key={`exports:${organizationId}:${user?.id}`} organizationId={organizationId} canCreate={can(user, PERMISSION.EXPORT_CREATE, permissionContext)} canDownload={can(user, PERMISSION.EXPORT_DOWNLOAD, permissionContext)} openSignal={exportOpenSignal} onAvailabilityChange={setExportAvailable} />
+      </TicketPanelGate>}
+      {flowEnabled && canManage ? <TicketFlowSettings organizationId={organizationId} policies={queuePolicies} onSaved={() => cache.invalidate()} /> : null}
       {hasLoadedQuery && !contentPending ? <p className="mm-sr-only" role="status">
         {viewMode === "kanban" ? "Carregamento por fila. " : ""}{pagination.total} acessíveis nesta consulta.
         {pagination.snapshotAt ? " Ordem preservada por até 15 minutos; use Atualizar consulta no menu para incluir novos chamados." : ""}
@@ -855,7 +898,7 @@ function TicketsSectionContent({
             onPageSizeChange={setPageSize}
             onRefresh={refreshTickets}
             canExport={can(user, PERMISSION.EXPORT_VIEW, permissionContext)}
-            exportAvailable={exportAvailable}
+            exportAvailable={panelAvailability?.exports ?? exportAvailable}
             onExport={() => setExportOpenSignal(current => current + 1)}
             onPageChange={(targetPage) =>
               void loadTicketsPage(targetPage, { background: true, reuseSnapshot: true })
@@ -868,7 +911,10 @@ function TicketsSectionContent({
             structurePending={structurePending}
             stagePending={stagePending}
             key={`${organizationId}:${ticketQueryKey(debouncedFilters)}`}
-            refreshKey={boardRefresh}
+            refreshKey={boardRefresh + cacheRevision}
+            cache={cache}
+            onAccessRevoked={failure => { invalidateQueryAccess(); setError(failure); }}
+            onSnapshotExpired={refreshTickets}
             organizationId={organizationId}
             filters={debouncedFilters}
             snapshot={boardRefresh || snapshotQueryKeyRef.current !== ticketQueryKey(debouncedFilters) ? null : pagination.snapshot}
@@ -957,8 +1003,14 @@ function TicketsSectionContent({
         }}
         onReload={() => {
           if (selectedTicketId) {
+            if (!mounted.current) {
+              cache.invalidate("ticket:");
+              return;
+            }
+            cache.clear("ticket:");
+            setBoardRefresh(current => current + 1);
             void loadDetail(selectedTicketId);
-            void loadTicketsPage(pagination.page, { background: true });
+            void loadTicketsPage(1, { background: true });
           }
         }}
         onUpdate={updateSelectedTicket}

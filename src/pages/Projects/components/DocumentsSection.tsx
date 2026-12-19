@@ -1,3 +1,4 @@
+import { useSectionCache, type SectionCache } from "../../../lib/section-cache";
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
 import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
@@ -31,6 +32,7 @@ import {
   type FileTransferProgress,
 } from "../../../lib/file-transfer";
 import { normalizeUserError } from "../../../lib/user-error-catalog";
+import { apiErrorDiagnostic } from "../../../lib/error-contract";
 
 import "./DocumentsTransferPanel.css";
 import "./DocumentsSection.css";
@@ -171,6 +173,34 @@ function toFileListQuery(
   };
 }
 
+
+type DocumentPage = Awaited<ReturnType<typeof listOrganizationFiles>>;
+type DocumentLocation = {
+  filters: DocumentFilterState;
+  state: "active" | "trash";
+  browsedFolderId: string;
+};
+
+function documentPageKey(query: ReturnType<typeof toFileListQuery>) {
+  return "files:" + JSON.stringify(query);
+}
+
+function useDocumentScroll(cache: SectionCache | undefined, key: string, ready: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!cache || !element || !ready) return;
+    const saved = cache.peek<{ top: number; left: number }>(key);
+    if (saved) {
+      element.scrollTop = saved.top;
+      element.scrollLeft = saved.left;
+    }
+    const remember = () => cache.put(key, { top: element.scrollTop, left: element.scrollLeft });
+    element.addEventListener("scroll", remember, { passive: true });
+    return () => element.removeEventListener("scroll", remember);
+  }, [cache, ready, key]);
+  return ref;
+}
 
 type DocumentFolderTreeEntry = {
   folder: OrganizationDocumentFolder;
@@ -412,59 +442,6 @@ function OrganizationDocuments({
   const folderSequenceRef = useRef(0);
   const accessDeniedRef = useRef(false);
   const mountedRef = useRef(true);
-  const [files, setFiles] = useState<OrganizationFile[]>([]);
-  const [permanentPurgeEnabled, setPermanentPurgeEnabled] = useState(false);
-  const [documentState, setDocumentState] = useState<"active" | "trash">("active");
-  const [folders, setFolders] = useState<OrganizationDocumentFolder[]>([]);
-  const [browsedFolderId, setBrowsedFolderId] = useState("root");
-  const [foldersLoading, setFoldersLoading] = useState(true);
-  const [foldersError, setFoldersError] = useState(false);
-  const [busyFolderId, setBusyFolderId] = useState<number | string | null>(null);
-  const [folderMoveDraft, setFolderMoveDraft] = useState<{
-    folder: OrganizationDocumentFolder;
-  } | null>(null);
-  const [fileMoveDraft, setFileMoveDraft] = useState<{
-    file: OrganizationFile;
-  } | null>(null);
-  const [previewFile, setPreviewFile] = useState<OrganizationFile | null>(null);
-  const [fileRenameDraft, setFileRenameDraft] = useState<OrganizationFile | null>(null);
-  const [createFolderDraft, setCreateFolderDraft] = useState<{ parentId: string | null } | null>(null);
-  const [filterDraft, setFilterDraft] = useState<DocumentFilterState>({
-    ...DEFAULT_DOCUMENT_FILTERS,
-  });
-  const [appliedFilters, setAppliedFilters] = useState<DocumentFilterState>({
-    ...DEFAULT_DOCUMENT_FILTERS,
-  });
-  const documentQueryRef = useRef({ filters: appliedFilters, state: documentState });
-  useLayoutEffect(() => {
-    // Mutations can finish after navigation. Their refresh must use the current
-    // view rather than the query captured when the action was started.
-    accessDeniedRef.current = false;
-    documentQueryRef.current = { filters: appliedFilters, state: documentState };
-    loadSequenceRef.current += 1;
-  }, [appliedFilters, documentState]);
-  const [facets, setFacets] = useState<OrganizationFileListFacets>(
-    EMPTY_DOCUMENT_FACETS,
-  );
-  const [pagination, setPagination] = useState<OrganizationFileListPagination>(
-    EMPTY_DOCUMENT_PAGINATION,
-  );
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [hasLoadedFiles, setHasLoadedFiles] = useState(false);
-  const trashSkeletonRows = useSkeletonCount({ layout: "table", itemHeight: 69, reservedHeight: 500, maxCount: 8 });
-  const [refreshing, setRefreshing] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [busyFileId, setBusyFileId] = useState<number | string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
-  const [transfer, setTransfer] = useState<TransferPanelState | null>(null);
-  const [pendingUpload, setPendingUpload] = useState<{
-    file: File;
-    idempotencyKey: string;
-    retryable: boolean;
-  } | null>(null);
-
   const permissionContext = useMemo(
     () => ({
       organizationId: organizationId ?? undefined,
@@ -478,6 +455,68 @@ function OrganizationDocuments({
   const canDownload = can(user, PERMISSION.DOCUMENT_DOWNLOAD, permissionContext);
   const canDelete = can(user, PERMISSION.DOCUMENT_DELETE, permissionContext);
   const canManage = can(user, PERMISSION.DOCUMENT_MANAGE, permissionContext);
+  const cache = useSectionCache("files", organizationId, user);
+  const revision = cache.revision;
+  const location = canView ? cache.peek<DocumentLocation>("ui:query") : undefined;
+  const initialFilters = location?.filters ?? DEFAULT_DOCUMENT_FILTERS;
+  const initialState = location?.state === "trash" && canDelete ? "trash" : "active";
+  const initialPage = canView ? cache.peek<DocumentPage>(documentPageKey(toFileListQuery(initialFilters, null, initialState))) : undefined;
+  const initialFolders = canView ? cache.peek<OrganizationDocumentFolder[]>("folders") : undefined;
+  const [files, setFiles] = useState<OrganizationFile[]>(initialPage?.files ?? []);
+  const [permanentPurgeEnabled, setPermanentPurgeEnabled] = useState(Boolean(initialPage?.capabilities?.permanentPurgeEnabled));
+  const [documentState, setDocumentState] = useState<"active" | "trash">(initialState);
+  const [folders, setFolders] = useState<OrganizationDocumentFolder[]>(initialFolders ?? []);
+  const [browsedFolderId, setBrowsedFolderId] = useState(location?.browsedFolderId ?? "root");
+  const [foldersLoading, setFoldersLoading] = useState(!initialFolders);
+  const [foldersError, setFoldersError] = useState(false);
+  const [busyFolderId, setBusyFolderId] = useState<number | string | null>(null);
+  const [folderMoveDraft, setFolderMoveDraft] = useState<{
+    folder: OrganizationDocumentFolder;
+  } | null>(null);
+  const [fileMoveDraft, setFileMoveDraft] = useState<{
+    file: OrganizationFile;
+  } | null>(null);
+  const [previewFile, setPreviewFile] = useState<OrganizationFile | null>(null);
+  useLayoutEffect(() => { setPreviewFile(null); }, [revision]);
+  const [fileRenameDraft, setFileRenameDraft] = useState<OrganizationFile | null>(null);
+  const [createFolderDraft, setCreateFolderDraft] = useState<{ parentId: string | null } | null>(null);
+  const [filterDraft, setFilterDraft] = useState<DocumentFilterState>(initialFilters);
+  const [appliedFilters, setAppliedFilters] = useState<DocumentFilterState>(initialFilters);
+  useLayoutEffect(() => {
+    if (canView && !accessDeniedRef.current) {
+      cache.put<DocumentLocation>("ui:query", { filters: appliedFilters, state: documentState, browsedFolderId });
+    }
+  }, [cache, canView, appliedFilters, documentState, browsedFolderId]);
+  const documentQueryRef = useRef({ filters: appliedFilters, state: documentState });
+  useLayoutEffect(() => {
+    // Mutations can finish after navigation. Their refresh must use the current
+    // view rather than the query captured when the action was started.
+    accessDeniedRef.current = false;
+    documentQueryRef.current = { filters: appliedFilters, state: documentState };
+    loadSequenceRef.current += 1;
+  }, [appliedFilters, documentState]);
+  const [facets, setFacets] = useState<OrganizationFileListFacets>(
+    initialPage?.facets ?? EMPTY_DOCUMENT_FACETS,
+  );
+  const [pagination, setPagination] = useState<OrganizationFileListPagination>(
+    initialPage?.pagination ?? EMPTY_DOCUMENT_PAGINATION,
+  );
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(!initialPage);
+  const [hasLoadedFiles, setHasLoadedFiles] = useState(Boolean(initialPage));
+  const trashSkeletonRows = useSkeletonCount({ layout: "table", itemHeight: 69, reservedHeight: 500, maxCount: 8 });
+  const [refreshing, setRefreshing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [busyFileId, setBusyFileId] = useState<number | string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const [transfer, setTransfer] = useState<TransferPanelState | null>(null);
+  const [pendingUpload, setPendingUpload] = useState<{
+    file: File;
+    idempotencyKey: string;
+    retryable: boolean;
+  } | null>(null);
+
   const { structurePending, contentPending } = useInitialLoadingPresentation({
     pending: initialLoading,
     hasData: hasLoadedFiles,
@@ -752,6 +791,7 @@ function OrganizationDocuments({
   function clearDeniedDocuments() {
     // Invalidate companion reads and mutation-triggered refreshes from this context.
     accessDeniedRef.current = true;
+    cache.clear();
     setPreviewFile(null);
     loadSequenceRef.current += 1;
     folderSequenceRef.current += 1;
@@ -762,6 +802,27 @@ function OrganizationDocuments({
     setPermanentPurgeEnabled(false);
   }
 
+  // A write may finish after navigation, including after a second instance mounted.
+  function invalidateDocuments(kind: "files" | "folders" | "both" = "files") {
+    const prefix = kind === "both" ? undefined : kind === "files" ? "files:" : "folders";
+    if (!mountedRef.current) {
+      cache.invalidate(prefix);
+      return;
+    }
+    if (kind !== "folders") cache.clear("files:");
+    if (kind !== "files") cache.clear("folders");
+  }
+
+  function reconcileDocumentFailure(error: unknown) {
+    if (isRegionAccessDenied(error)) {
+      if (mountedRef.current) clearDeniedDocuments();
+      else cache.invalidate();
+    } else if (apiErrorDiagnostic(error)?.status === 404) {
+      // A missing document or folder invalidates related names, paths and counts.
+      cache.invalidate();
+    }
+  }
+
   async function loadFolders() {
     if (accessDeniedRef.current) return;
     if (!organizationId || !canView) {
@@ -770,15 +831,22 @@ function OrganizationDocuments({
     }
 
     const sequence = ++folderSequenceRef.current;
-    setFoldersLoading(true);
+    const cached = cache.peek<OrganizationDocumentFolder[]>("folders");
+    if (!cached) setFoldersLoading(true);
     setFoldersError(false);
     try {
-      const response = await listOrganizationDocumentFolders(organizationId);
+      const data = cached ?? await cache.read("folders", async signal => {
+        const response = await listOrganizationDocumentFolders(organizationId, signal);
+        if (!Array.isArray(response.folders)) throw new Error("Não foi possível carregar as pastas.");
+        return response.folders;
+      });
       if (!mountedRef.current || sequence !== folderSequenceRef.current) return;
-      setFolders(response.folders ?? []);
+      setFolders(data);
     } catch (requestError) {
       if (!mountedRef.current || sequence !== folderSequenceRef.current) return;
+      if (requestError instanceof Error && requestError.name === "AbortError") return;
       if (isRegionAccessDenied(requestError)) clearDeniedDocuments();
+      else if (apiErrorDiagnostic(requestError)?.status === 404) clearDeniedDocuments();
       setFoldersError(true);
       setError(
         formatRequestError(
@@ -812,36 +880,40 @@ function OrganizationDocuments({
     }
 
     const sequence = ++loadSequenceRef.current;
-    const showAsRefresh = background || (!append && files.length > 0);
-
-    if (append) {
-      setLoadingMore(true);
-    } else if (showAsRefresh) {
-      setRefreshing(true);
-    } else {
-      setInitialLoading(true);
+    const state = documentQueryRef.current.state;
+    const query = toFileListQuery(filters, cursor, state);
+    const key = documentPageKey(query);
+    const cached = cache.peek<DocumentPage>(key);
+    if (!cached) {
+      if (append) setLoadingMore(true);
+      else if (background || files.length > 0) setRefreshing(true);
+      else setInitialLoading(true);
     }
     setError(null);
 
     try {
-      const response = await listOrganizationFiles(
-        organizationId,
-        toFileListQuery(filters, cursor, documentQueryRef.current.state),
-      );
+      const response = cached ?? await cache.read(key, async signal => {
+        const page = await listOrganizationFiles(organizationId, query, signal);
+        if (!Array.isArray(page.files)) throw new Error("Não foi possível carregar os documentos.");
+        return page;
+      });
       if (!mountedRef.current || sequence !== loadSequenceRef.current) return;
 
-      setFiles((current) =>
-        append ? [...current, ...(response.files ?? [])] : response.files ?? [],
-      );
+      const rows = append ? [...files, ...response.files] : response.files;
+      if (append) {
+        // Reopen the complete loaded range, including the server's last cursor.
+        cache.put(documentPageKey(toFileListQuery(filters, null, state)), { ...response, files: rows });
+      }
+      setFiles(rows);
       setHasLoadedFiles(true);
       setFacets(response.facets ?? EMPTY_DOCUMENT_FACETS);
       setPagination(response.pagination ?? EMPTY_DOCUMENT_PAGINATION);
-      setPermanentPurgeEnabled(
-        Boolean(response.capabilities?.permanentPurgeEnabled),
-      );
+      setPermanentPurgeEnabled(Boolean(response.capabilities?.permanentPurgeEnabled));
     } catch (requestError) {
       if (!mountedRef.current || sequence !== loadSequenceRef.current) return;
+      if (requestError instanceof Error && requestError.name === "AbortError") return;
       if (isRegionAccessDenied(requestError)) clearDeniedDocuments();
+      else if (apiErrorDiagnostic(requestError)?.status === 404) clearDeniedDocuments();
       setError(
         formatRequestError(
           requestError,
@@ -858,19 +930,7 @@ function OrganizationDocuments({
     }
   }
 
-  useEffect(() => {
-    setFeedback(null);
-    if (foldersError && !accessDeniedRef.current) void loadFolders();
-    void loadFiles();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [organizationId, canView, appliedFilters, documentState]);
-
-  useEffect(() => {
-    void loadFolders();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [organizationId, canView]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -880,6 +940,18 @@ function OrganizationDocuments({
       clearFeedbackTimer();
     };
   }, []);
+
+  useLayoutEffect(() => {
+    setFeedback(null);
+    if (foldersError && !accessDeniedRef.current) void loadFolders();
+    void loadFiles();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId, canView, appliedFilters, documentState, revision]);
+
+  useEffect(() => {
+    void loadFolders();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId, canView, revision]);
 
   async function handleUpload(file: File, retryKey?: string) {
     if (!organizationId || !canUpload || transferBusy || uploadInFlightRef.current) return;
@@ -922,6 +994,7 @@ function OrganizationDocuments({
         },
       );
 
+      invalidateDocuments();
       if (!mountedRef.current) return;
 
       // Refresh the settled upload immediately; progress interpolation is visual only.
@@ -935,6 +1008,7 @@ function OrganizationDocuments({
       showFeedback("success", "Documento enviado.", 3400);
       scheduleTransferDismiss();
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       if (!mountedRef.current) return;
       stopProcessingTimer();
       stopProgressTimer();
@@ -1004,6 +1078,7 @@ function OrganizationDocuments({
       showFeedback("success", "Download concluído.", 3400);
       scheduleTransferDismiss();
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       if (!mountedRef.current) return;
       stopProgressTimer();
       const formattedError = formatRequestError(
@@ -1040,6 +1115,7 @@ function OrganizationDocuments({
 
     try {
       await deleteOrganizationFile(organizationId, file.id);
+      invalidateDocuments();
       if (!mountedRef.current) return;
       setFiles((current) =>
         current.filter((item) => String(item.id) !== String(file.id)),
@@ -1048,6 +1124,7 @@ function OrganizationDocuments({
       if (!mountedRef.current) return;
       showFeedback("success", "Documento movido para a Lixeira.", 3400);
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       setFeedback(null);
       setError(
         formatRequestError(
@@ -1078,6 +1155,7 @@ function OrganizationDocuments({
         file.id,
         confirmation.trim(),
       );
+      invalidateDocuments();
       if (!mountedRef.current) return;
       setFiles((current) =>
         current.filter((item) => String(item.id) !== String(file.id)),
@@ -1086,6 +1164,7 @@ function OrganizationDocuments({
       if (!mountedRef.current) return;
       showFeedback("success", "Documento excluído permanentemente.", 4200);
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       setFeedback(null);
       setError(
         formatRequestError(
@@ -1107,6 +1186,7 @@ function OrganizationDocuments({
 
     try {
       const response = await restoreOrganizationFile(organizationId, file.id);
+      invalidateDocuments();
       if (!mountedRef.current) return;
       await loadFiles({ background: true });
       if (!mountedRef.current) return;
@@ -1120,6 +1200,7 @@ function OrganizationDocuments({
         4200,
       );
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       setFeedback(null);
       setError(
         formatRequestError(
@@ -1167,11 +1248,15 @@ function OrganizationDocuments({
         name,
         parentId: createFolderDraft.parentId,
       });
+      invalidateDocuments("folders");
       if (!mountedRef.current) return;
       await loadFolders();
       if (!mountedRef.current) return;
       setCreateFolderDraft(null);
       showFeedback("success", "Pasta criada.", 3000);
+    } catch (error) {
+      reconcileDocumentFailure(error);
+      throw error;
     } finally {
       if (mountedRef.current) setBusyFolderId(null);
     }
@@ -1186,10 +1271,12 @@ function OrganizationDocuments({
     setError(null);
     try {
       await updateOrganizationDocumentFolder(organizationId, folder.id, { name });
+      invalidateDocuments("folders");
       if (!mountedRef.current) return;
       await loadFolders();
       showFeedback("success", "Pasta renomeada.", 3000);
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       setError(
         formatRequestError(requestError, "Não foi possível renomear a pasta."),
       );
@@ -1211,11 +1298,15 @@ function OrganizationDocuments({
       await updateOrganizationDocumentFolder(organizationId, folder.id, {
         parentId: targetParentId === "root" ? null : targetParentId,
       });
+      invalidateDocuments("both");
       if (!mountedRef.current) return;
       await Promise.all([loadFolders(), loadFiles({ background: true })]);
       if (!mountedRef.current) return;
       setFolderMoveDraft(null);
       showFeedback("success", "Pasta movida.", 3000);
+    } catch (error) {
+      reconcileDocumentFailure(error);
+      throw error;
     } finally {
       if (mountedRef.current) setBusyFolderId(null);
     }
@@ -1232,12 +1323,14 @@ function OrganizationDocuments({
     setError(null);
     try {
       await deleteOrganizationDocumentFolder(organizationId, folder.id);
+      invalidateDocuments("both");
       if (!mountedRef.current) return;
       if (browsedFolderId === String(folder.id)) selectFolder("root");
       await loadFolders();
       await loadFiles({ background: true });
       showFeedback("success", "Pasta excluída.", 3000);
     } catch (requestError) {
+      reconcileDocumentFailure(requestError);
       setError(
         formatRequestError(
           requestError,
@@ -1254,11 +1347,15 @@ function OrganizationDocuments({
     setBusyFileId(file.id);
     try {
       await renameOrganizationFile(organizationId, file.id, name.trim());
+      invalidateDocuments();
       if (!mountedRef.current) return;
       await loadFiles({ background: true });
       if (!mountedRef.current) return;
       setFileRenameDraft(null);
       showFeedback("success", "Documento renomeado.", 3000);
+    } catch (error) {
+      reconcileDocumentFailure(error);
+      throw error;
     } finally {
       if (mountedRef.current) setBusyFileId(null);
     }
@@ -1278,11 +1375,15 @@ function OrganizationDocuments({
     setBusyFileId(file.id);
     try {
       await moveOrganizationFileToFolder(organizationId, file.id, folderId);
+      invalidateDocuments();
       if (!mountedRef.current) return;
       await Promise.all([loadFiles({ background: true }), loadFolders()]);
       if (!mountedRef.current) return;
       setFileMoveDraft(null);
       showFeedback("success", "Documento movido.", 3000);
+    } catch (error) {
+      reconcileDocumentFailure(error);
+      throw error;
     } finally {
       if (mountedRef.current) setBusyFileId(null);
     }
@@ -1342,6 +1443,7 @@ function OrganizationDocuments({
     });
   }
 
+  const trashScroll = useDocumentScroll(cache, "ui:trash-scroll", documentState === "trash" && files.length > 0 && !contentPending);
   if (!organizationId || !canView) {
     return <section className="documents-section mm-docs"><header className="mm-docs-header"><div className="mm-docs-heading"><div><h2>Arquivos e Documentos</h2><p>{!organizationId ? "Selecione uma organização." : "Acesso não permitido."}</p></div></div></header></section>;
   }
@@ -1455,6 +1557,7 @@ function OrganizationDocuments({
       {documentState === "active" && pendingUpload?.retryable && canUpload && !uploading && !transferBusy ? <button type="button" className="mm-docs-button is-outlined" onClick={() => void handleUpload(pendingUpload.file, pendingUpload.idempotencyKey)}>Tentar enviar novamente</button> : null}
 
       {documentState === "active" ? <ActiveDocumentsResults
+        cache={cache}
         queryKey={resultsKey}
         sort={appliedFilters.sort}
         onSort={sortDocuments}
@@ -1483,7 +1586,7 @@ function OrganizationDocuments({
         <div className="mm-docs-panel-header"><div className="mm-docs-panel-title"><DocumentIcon name="trash" /><div><h3 id="mm-docs-results-title"><StaticLoadingText pending={structurePending}>Documentos na Lixeira</StaticLoadingText></h3><p>{contentPending ? "Carregando documentos..." : error ? "A consulta precisa de atenção." : `${pagination.total} itens na Lixeira`}</p></div></div></div>
         <LoadingStatus loading={contentPending || initialLoading || refreshing || loadingMore} refreshing={files.length > 0 && !contentPending} label="Carregando documentos na Lixeira." refreshingLabel={loadingMore ? "Carregando mais documentos." : "Atualizando documentos."} />
         {!contentPending && files.length === 0 && !error ? <div className="mm-docs-empty"><DocumentIcon name="trash" /><p>{hasActiveFilters ? "Nenhum documento encontrado com os filtros atuais." : "A Lixeira está vazia."}</p></div> : !contentPending && files.length === 0 ? null : <>
-          <div className="mm-docs-table-scroll" role="region" aria-label="Tabela da Lixeira" tabIndex={0} aria-busy={contentPending || initialLoading || refreshing || loadingMore}>
+          <div className="mm-docs-table-scroll" role="region" aria-label="Tabela da Lixeira" tabIndex={0} ref={trashScroll} aria-busy={contentPending || initialLoading || refreshing || loadingMore}>
             <table className="mm-docs-table is-trash"><thead><tr>{TRASH_HEADERS.map(header => <th key={header} scope="col"><StaticLoadingText pending={structurePending}>{header}</StaticLoadingText></th>)}</tr></thead><tbody>{(contentPending ? [] : files).map(file => {
               const busy = String(busyFileId) === String(file.id);
               const expired = restoreExpired(file);
@@ -1501,7 +1604,10 @@ function OrganizationDocuments({
   </>;
 }
 
+type DocumentDisplay = { queryKey: string; viewMode: "list" | "grid"; pageSize: number; pageIndex: number };
+
 type ActiveDocumentsResultsProps = {
+  cache?: SectionCache;
   queryKey: string;
   sort: OrganizationFileSort;
   onSort: (sort: OrganizationFileSort) => void;
@@ -1572,14 +1678,19 @@ function ActiveDocumentsResults(props: ActiveDocumentsResultsProps) {
     queryKey,
     sort,
   } = props;
-  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
-  const [pageSize, setPageSize] = useState(10);
-  const [pageIndex, setPageIndex] = useState(0);
+  const { cache } = props;
+  const display = cache?.peek<DocumentDisplay>("ui:display");
+  const currentQuery = useRef(queryKey);
+  const [viewMode, setViewMode] = useState<"list" | "grid">(display?.viewMode ?? "list");
+  const [pageSize, setPageSize] = useState(display?.pageSize ?? 10);
+  const [pageIndex, setPageIndex] = useState(display?.queryKey === queryKey ? display.pageIndex : 0);
   const [pendingNext, setPendingNext] = useState(false);
   const skeletonCount = useSkeletonCount({ layout: viewMode === "grid" ? "grid" : "table", pageSize, itemHeight: viewMode === "grid" ? 200 : 69, reservedHeight: 500, maxCount: pageSize });
   const expansionCount = Math.min(skeletonCount, Math.max(0, pagination.total - files.length));
 
   useLayoutEffect(() => {
+    if (currentQuery.current === queryKey) return;
+    currentQuery.current = queryKey;
     setPageIndex(0);
     setPendingNext(false);
   }, [queryKey]);
@@ -1590,7 +1701,11 @@ function ActiveDocumentsResults(props: ActiveDocumentsResultsProps) {
   }, [error, loadingMore]);
 
   const totalPages = Math.max(1, Math.ceil(pagination.total / pageSize));
-  const safePageIndex = Math.min(pageIndex, totalPages - 1);
+  const safePageIndex = Math.min(pageIndex, totalPages - 1, Math.max(0, Math.ceil(files.length / pageSize) - 1));
+  useLayoutEffect(() => {
+    if (!initialLoading && !error) cache?.put<DocumentDisplay>("ui:display", { queryKey, viewMode, pageSize, pageIndex: safePageIndex });
+  }, [cache, queryKey, viewMode, pageSize, safePageIndex, initialLoading, error]);
+  const resultsScroll = useDocumentScroll(cache, "ui:scroll:" + JSON.stringify([queryKey, viewMode, pageSize, safePageIndex]), files.length > 0 && !contentPending);
   const start = safePageIndex * pageSize;
   const visibleFiles = files.slice(start, start + pageSize);
   const sortFailed = Boolean(error) && pagination.sort !== sort;
@@ -1630,12 +1745,12 @@ function ActiveDocumentsResults(props: ActiveDocumentsResultsProps) {
     </div>
     {sortFailed ? <div className="mm-docs-sort-retry"><button type="button" className="mm-docs-button is-outlined" onClick={() => props.onSort(sort)}>Tentar ordenar novamente</button></div> : null}
     {!contentPending && files.length === 0 && !error ? <div className="mm-docs-empty"><DocumentIcon name="folder" /><p>{hasActiveFilters ? "Nenhum documento encontrado com os filtros atuais." : "Nenhum documento."}</p></div> : !contentPending && files.length === 0 ? null : <>
-      {viewMode === "list" ? <div className="mm-docs-table-scroll" role="region" aria-label="Tabela de documentos" tabIndex={0} aria-busy={contentPending || initialLoading || refreshing || loadingMore || pendingNext}>
+      {viewMode === "list" ? <div className="mm-docs-table-scroll" role="region" aria-label="Tabela de documentos" tabIndex={0} ref={resultsScroll} aria-busy={contentPending || initialLoading || refreshing || loadingMore || pendingNext}>
         <table className="mm-docs-table"><thead><tr>{DOCUMENT_SORT_COLUMNS.map((column, index) => <DocumentSortHeading structurePending={structurePending} key={column} column={column} label={DOCUMENT_HEADERS[index]} sort={displayedSort} onSort={props.onSort} />)}<th scope="col"><StaticLoadingText pending={structurePending}>Ações</StaticLoadingText></th></tr></thead><tbody>{(contentPending ? [] : visibleFiles).map(file => {
           const busy = String(props.busyFileId) === String(file.id);
           return <tr key={file.id}><td><DocumentFileIdentity file={file} folderOrigin={props.folderOrigin?.(file)} onPreview={props.canDownload && !busy && !props.transferBusy ? () => props.onPreview(file) : undefined} /></td><td title={file.mimeType || undefined}><span className="mm-docs-type-badge">{file.fileType ? fileTypeLabel(file.fileType) : file.mimeType || "—"}</span></td><td>{formatBytes(file.size)}</td><td>{formatDate(file.updatedAt || file.createdAt)}</td><td><ActiveDocumentActions {...props} file={file} busy={busy} /></td></tr>;
         })}{contentPending || loadingMore ? <LoadingTableRows columns={DOCUMENT_HEADERS.length} count={loadingMore ? expansionCount : skeletonCount} /> : null}</tbody></table>
-      </div> : <div className="mm-docs-file-grid" role="list" aria-label="Grade de documentos" aria-busy={contentPending || initialLoading || refreshing || loadingMore || pendingNext}>{(contentPending ? [] : visibleFiles).map(file => {
+      </div> : <div className="mm-docs-file-grid" role="list" aria-label="Grade de documentos" ref={resultsScroll} aria-busy={contentPending || initialLoading || refreshing || loadingMore || pendingNext}>{(contentPending ? [] : visibleFiles).map(file => {
         const busy = String(props.busyFileId) === String(file.id);
         return <article className="mm-docs-file-card" role="listitem" key={file.id}><DocumentFileIdentity file={file} folderOrigin={props.folderOrigin?.(file)} onPreview={props.canDownload && !busy && !props.transferBusy ? () => props.onPreview(file) : undefined} /><div className="mm-docs-file-card-meta"><span><small>Tipo</small><strong>{file.fileType ? fileTypeLabel(file.fileType) : file.mimeType || "—"}</strong></span><span><small>Tamanho</small><strong>{formatBytes(file.size)}</strong></span><span><small>Atualizado em</small><strong>{formatDate(file.updatedAt || file.createdAt)}</strong></span></div><ActiveDocumentActions {...props} file={file} busy={busy} /></article>;
       })}{contentPending || loadingMore ? <DocumentGridSkeleton structurePending={structurePending} count={loadingMore ? expansionCount : skeletonCount} /> : null}</div>}

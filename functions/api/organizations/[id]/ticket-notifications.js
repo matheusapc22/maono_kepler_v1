@@ -1,8 +1,10 @@
+import { withRequestSchema } from '../../../_lib/request-schema.js';
 import { authorizeNotificationRequest } from '../../../_lib/ticket-notification-http.js';
 import { listTicketNotifications,markTicketNotification,changeTicketNotification } from '../../../_lib/ticket-notifications.js';
 import { jsonResponse,methodNotAllowed,readJsonBody } from '../../../_lib/organizations.js';
 import { ticketCenterErrorResponse } from '../../../_lib/ticket-center.js';
 export async function onRequest({env,request,params}) {
+    if (request.method === 'GET') env = withRequestSchema(env);
   if (!['GET','PATCH'].includes(request.method)) return methodNotAllowed(request.method,['GET','PATCH']);
   try {
     const {organizationId,user}=await authorizeNotificationRequest(env,request,params);

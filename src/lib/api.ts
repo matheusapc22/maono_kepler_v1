@@ -463,6 +463,7 @@ export function getProjectConfig(projectSlug: string) {
 export function listOrganizationFiles(
   organizationId: number | string,
   query: OrganizationFileListQuery = {},
+  signal?: AbortSignal,
 ) {
   const params = new URLSearchParams();
 
@@ -480,14 +481,17 @@ export function listOrganizationFiles(
   const queryString = params.toString();
   return requestJson<OrganizationFileListResponse>(
     `${organizationPath(organizationId)}/files${queryString ? `?${queryString}` : ""}`,
+    { signal },
   );
 }
 
 export function listOrganizationDocumentFolders(
   organizationId: number | string,
+  signal?: AbortSignal,
 ) {
   return requestJson<{ ok: boolean; folders: OrganizationDocumentFolder[] }>(
     `${organizationPath(organizationId)}/document-folders`,
+    { signal },
   );
 }
 

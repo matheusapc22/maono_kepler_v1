@@ -1,9 +1,11 @@
+import { withRequestSchema } from '../../../../_lib/request-schema.js';
 import { requireOrganizationPermission } from '../../../../_lib/permissions.js';
 import { getRouteParam, parsePositiveInteger, methodNotAllowed, jsonResponse } from '../../../../_lib/organizations.js';
 import { ticketCenterErrorResponse } from '../../../../_lib/ticket-center.js';
 import { metricsError } from '../../../../_lib/ticket-metrics-domain.js';
 import { readMetrics, replayMetrics, publishMetricDefinition } from '../../../../_lib/ticket-metrics.js';
 export async function onRequest({ env, request, params }) {
+    if (request.method === 'GET') env = withRequestSchema(env);
     if (!['GET', 'POST'].includes(request.method))
         return methodNotAllowed(request.method, ['GET', 'POST']);
     try {

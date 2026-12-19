@@ -1,8 +1,9 @@
+import {discardInboxAccess, inboxWriteCompleted, readInbox, watchInboxes} from "./inbox";
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Link} from 'react-router';
 import {requestJson} from '../../lib/api-transport';
-import {invalidateNotices, NOTICE_CHANGED, NOTICE_SESSION_READY, NOTICE_SESSION_RESET} from './notice-events';
+import {NOTICE_SESSION_READY, NOTICE_SESSION_RESET} from './notice-events';
 import './notice-board.css';
 
 type Notice = {id:number; ticketId:number; code:string; subject:string; internal:boolean; createdAt:string; readAt:string|null; dismissedAt:string|null; version:number};
@@ -25,27 +26,29 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
   const valid=hasIdentity && canView;
   const path=`/api/organizations/${encodeURIComponent(String(organizationId))}/ticket-notifications`;
   const clear=useCallback(()=>{sequence.current++;request.current?.abort();setPage(null);setError(false);setBusy(false);setOpen(false);},[]);
-  const load=useCallback(async(before?:string)=>{
+  const load=useCallback(async(before?:string,reuse=false)=>{
     if(!valid || blockedRef.current || mutating.current)return;
     const current=++sequence.current;request.current?.abort();const controller=new AbortController();request.current=controller;
     setBusy(true);setError(false);setPage(null); // revoked content is never retained behind a failed refresh
     try {
       const params=new URLSearchParams({folder});if(before)params.set('before',before);
-      const data=await requestJson<Inbox>(`${path}?${params}`,{signal:controller.signal,cache:'no-store'});
+      const data=await readInbox<Inbox>(scope,`${path}?${params}`,reuse);
       if(current===sequence.current && !controller.signal.aborted)setPage(data);
     } catch {if(current===sequence.current && !controller.signal.aborted)setError(true);}
     finally {if(current===sequence.current)setBusy(false);}
-  },[valid,path,folder]);
+  },[valid,path,folder,scope]);
   const invalidate=useCallback(()=>{sequence.current++;request.current?.abort();},[]);
-  useEffect(()=>{void load();return invalidate;},[load,invalidate]);
+  useEffect(()=>{void load(undefined,true);return invalidate;},[load,invalidate]);
   useEffect(()=>{
     const reset=()=>{blockedRef.current=true;setBlocked(true);clear();};
     const ready=(event:Event)=>{const matches=(event as CustomEvent<string>).detail===scope;blockedRef.current=!matches;setBlocked(!matches);clear();if(matches)void load();};
-    const refresh=()=>{if(!document.hidden)void load();};
+    const unsubscribe=watchInboxes(scope,event=>{
+      if(event==="discard"){setPage(null);return;}
+      if(event==="revalidate")clear();
+      if(!document.hidden)void load();
+    });
     window.addEventListener(NOTICE_SESSION_RESET,reset);window.addEventListener(NOTICE_SESSION_READY,ready);
-    window.addEventListener(NOTICE_CHANGED,refresh);window.addEventListener('focus',refresh);
-    document.addEventListener('visibilitychange',refresh);const timer=window.setInterval(refresh,60000);
-    return()=>{window.removeEventListener(NOTICE_SESSION_RESET,reset);window.removeEventListener(NOTICE_SESSION_READY,ready);window.removeEventListener(NOTICE_CHANGED,refresh);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);window.clearInterval(timer);};
+    return()=>{window.removeEventListener(NOTICE_SESSION_RESET,reset);window.removeEventListener(NOTICE_SESSION_READY,ready);unsubscribe();};
   },[scope,clear,load]);
   useEffect(()=>{
     const element=dialog.current;if(!element)return;
@@ -61,12 +64,17 @@ function ScopedNoticeBoard({userId,organizationId,canView,suspended=false}:Props
   }
   async function act(item:Notice,action:'read'|'dismiss'|'restore'){
     if(mutating.current||blockedRef.current||!valid)return;
-    mutating.current=true;const current=++sequence.current;request.current?.abort();const controller=new AbortController();request.current=controller;
+    mutating.current=true;const current=++sequence.current;request.current?.abort();
     setBusy(true);setError(false);
     try{
-      await requestJson(path,{method:'PATCH',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id,action,version:item.version})});
-      if(current===sequence.current){mutating.current=false;invalidateNotices();}
-    }catch{if(current===sequence.current&&!controller.signal.aborted){setPage(null);setError(true);}}
+      await requestJson(path,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id,action,version:item.version})});
+      mutating.current=false;
+      inboxWriteCompleted(scope);
+    }catch(cause){
+      const status=(cause as {status?:number})?.status;
+      if(status===401||status===403)discardInboxAccess(scope);
+      if(current===sequence.current){setPage(null);setError(true);}
+    }
     finally{mutating.current=false;if(current===sequence.current)setBusy(false);}
   }
   const unread=page?.enabled && !busy && !error && !blocked ? page.unread : null;

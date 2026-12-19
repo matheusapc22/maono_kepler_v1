@@ -1,6 +1,8 @@
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requestJson } from '../../../lib/api-transport';
+import { useTicketAuxiliaryCache } from '../../../lib/section-context';
+import { readSlaChoices, slaChoicesPrefix, type PolicyChoice, type ResponderChoice } from './ticket-sla-choices';
 import TicketErrorNotice from './TicketErrorNotice';
 import { toTicketApiError } from './tickets-api';
 import { TicketWorkspaceIcon as Icon } from './TicketWorkspaceIcon';
@@ -44,17 +46,6 @@ type Projection = {
     assignmentVersion: number;
     cycles: Cycle[];
 };
-type Policy = {
-    version: number;
-    name: string;
-    responseMinutes: number | null;
-    resolutionMinutes: number | null;
-    calendar: {
-        timeZone: string;
-        from: string;
-        through: string;
-    };
-};
 const labels: Record<string, string> = { awaiting_response: 'Sem primeira resposta', running: 'Em andamento', completed: 'Concluído', breached: 'Prazo excedido', no_sla: 'Sem SLA', unknown: 'Cálculo indisponível' };
 const duration = (ms: number | null) => ms === null ? 'Indisponível' : `${Math.round(ms / 60000)} min úteis`;
 const date = (s: string) => new Date(s).toLocaleString('pt-BR');
@@ -76,11 +67,9 @@ export function TicketSlaPanel({
     organizationId, ticketId, canManage, revision, dueAt, ticketStatus,
     onEditDueDate, onAvailabilityChange, onPendingChange,
 }: SlaProps) {
-    const [data, setData] = useState<Projection | null>(null), [policies, setPolicies] = useState<Policy[]>([]), [people, setPeople] = useState<{
-        id: number;
-        name?: string;
-        email: string;
-    }[]>([]), [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(false), [selected, setSelected] = useState(''), [reason, setReason] = useState('');
+    const cache = useTicketAuxiliaryCache();
+    const cacheRevision = cache?.revision;
+    const [data, setData] = useState<Projection | null>(null), [policies, setPolicies] = useState<PolicyChoice[]>([]), [people, setPeople] = useState<ResponderChoice[]>([]), [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(false), [selected, setSelected] = useState(''), [reason, setReason] = useState('');
     const [name, setName] = useState(''), [response, setResponse] = useState(''), [resolution, setResolution] = useState(''), [zone, setZone] = useState(''), [from, setFrom] = useState(''), [through, setThrough] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [days, setDays] = useState<number[]>([]), [holidays, setHolidays] = useState(''), [pauses, setPauses] = useState(''), [responders, setResponders] = useState<number[]>([]), [approved, setApproved] = useState(false), [policyReason, setPolicyReason] = useState('');
     const [uncertain, setUncertain] = useState(false);
     const [loading, setLoading] = useState(true);
@@ -115,17 +104,18 @@ export function TicketSlaPanel({
             setUnavailable(!next.enabled);
             setError(null);
             if (!next.enabled || !canManage) {
+                cache?.clear(slaChoicesPrefix);
                 setPolicies([]); setPeople([]);
                 return;
             }
-            const [policyList, users] = await Promise.allSettled([
-                requestJson<{ policies: Policy[] }>(base + '/sla-policies', { signal }),
-                requestJson<{ users: { id: number; name?: string; email: string }[] }>(
-                    `/api/organizations/${organizationId}/users`, { signal }),
-            ]);
+            const [policyList, users] = await readSlaChoices(cache, organizationId, signal);
             if (signal.aborted) return;
-            setPeople(users.status === 'fulfilled' ? users.value.users : []);
-            setPolicies(policyList.status === 'fulfilled' ? policyList.value.policies : []);
+            if (policyList.status === 'rejected' && [401, 403, 404].includes(toTicketApiError(policyList.reason).status)) {
+                throw policyList.reason;
+            }
+            if (users.status === 'rejected' && toTicketApiError(users.reason).status === 401) throw users.reason;
+            setPeople(users.status === 'fulfilled' ? users.value : []);
+            setPolicies(policyList.status === 'fulfilled' ? policyList.value : []);
             if (policyList.status === 'rejected') setError(policyList.reason);
         } catch (e) {
             if (signal.aborted) return;
@@ -133,6 +123,7 @@ export function TicketSlaPanel({
             const denied = status === 401 || status === 403 || status === 404;
             setUnavailable(denied);
             if (denied) {
+                cache?.clear(slaChoicesPrefix);
                 setSelected(''); setReason(''); clearPublication();
                 pending.current = null;
                 setUncertain(false);
@@ -144,13 +135,13 @@ export function TicketSlaPanel({
         } finally {
             if (!signal.aborted) setLoading(false);
         }
-    }, [url, base, canManage, organizationId]);
+    }, [url, cache, canManage, organizationId]);
     useEffect(() => {
         const focus = () => { if (!writing.current) void load(); };
         focus();
         window.addEventListener('focus', focus);
         return () => { reading.current?.abort(); window.removeEventListener('focus', focus); };
-    }, [load, revision]);
+    }, [load, revision, cacheRevision]);
     useEffect(() => () => { writing.current?.abort(); }, []);
 
     async function submit(attempt: SlaAttempt) {
@@ -158,6 +149,8 @@ export function TicketSlaPanel({
         const controller = new AbortController();
         writing.current = controller;
         pending.current = attempt;
+        // A write might reach the server even if closing the drawer aborts its response.
+        cache?.clear(slaChoicesPrefix);
         setBusy(true); setError(null);
         try {
             const result = await requestJson<{ ok: boolean }>(attempt.target, {
@@ -175,9 +168,14 @@ export function TicketSlaPanel({
             if (controller.signal.aborted) return;
             setError(e);
             const status = toTicketApiError(e).status;
+            if (status === 401 || status === 403 || status === 404) {
+                cache?.clear(slaChoicesPrefix);
+                setPolicies([]); setPeople([]); setSelected(''); clearPublication();
+            }
             if (!status || status >= 500 || status === 408) setUncertain(true);
             else { pending.current = null; setUncertain(false); }
         } finally {
+            if (controller.signal.aborted) cache?.clear(slaChoicesPrefix);
             if (!controller.signal.aborted) {
                 writing.current = null;
                 setBusy(false);
@@ -241,7 +239,7 @@ export function TicketSlaPanel({
  <details><summary>Publicar nova política</summary><p>Preencha somente condições aprovadas pela operação. Não há metas ou calendário predefinidos. Esta tela cadastra um expediente por dia; feriados ficam sem expediente.</p>
  <form onSubmit={e => { e.preventDefault(); publish(); }}><fieldset disabled={busy}><label>Nome<input required minLength={3} maxLength={120} value={name} onChange={e => setName(e.target.value)}/></label><label>Primeira resposta (minutos úteis; vazio = sem meta)<input type="number" min={1} max={525600} value={response} onChange={e => setResponse(e.target.value)}/></label><label>Resolução (minutos úteis; vazio = sem meta)<input type="number" min={1} max={525600} value={resolution} onChange={e => setResolution(e.target.value)}/></label><label>Fuso horário IANA<input required placeholder="Ex.: America/Sao_Paulo" value={zone} onChange={e => setZone(e.target.value)}/></label><label>Início da cobertura<input required type="date" value={from} onChange={e => setFrom(e.target.value)}/></label><label>Último dia da cobertura (até 366 dias)<input required type="date" value={through} onChange={e => setThrough(e.target.value)}/></label>
  <fieldset><legend>Dias de atendimento</legend>{['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d, i) => <label className="ticket-sla-check" key={d}><input type="checkbox" checked={days.includes(i)} onChange={e => setDays(e.target.checked ? [...days, i] : days.filter(x => x !== i))}/>{d}</label>)}</fieldset><label>Início do expediente<input required type="time" value={start} onChange={e => setStart(e.target.value)}/></label><label>Fim do expediente (no mesmo dia)<input required type="time" value={end} onChange={e => setEnd(e.target.value)}/></label><label>Feriados (uma data AAAA-MM-DD por linha)<textarea value={holidays} onChange={e => setHolidays(e.target.value)}/></label><label>Motivos que pausam o SLA (um por linha; correspondência exata)<textarea value={pauses} onChange={e => setPauses(e.target.value)}/></label>
- <fieldset><legend>Atendentes humanos elegíveis</legend>{people.length ? people.map(p => <label className="ticket-sla-check" key={p.id}><input type="checkbox" checked={responders.includes(p.id)} onChange={e => setResponders(e.target.checked ? [...responders, p.id] : responders.filter(x => x !== p.id))}/>{p.name || p.email}</label>) : <p>É necessário acesso à lista de usuários para escolher os atendentes.</p>}</fieldset><label>Justificativa da publicação<textarea required minLength={10} maxLength={1000} value={policyReason} onChange={e => setPolicyReason(e.target.value)}/></label><label className="ticket-sla-check"><input required type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/>Confirmo que metas, calendário, pausas e atendentes foram aprovados pela operação.</label><button type="submit" disabled={!approved || !responders.length || !days.length}>Publicar versão {1 + (policies[0]?.version || 0)}</button></fieldset></form></details></details>}
+ <fieldset><legend>Atendentes humanos elegíveis</legend>{people.length ? people.map(p => <label className="ticket-sla-check" key={p.id}><input type="checkbox" checked={responders.includes(p.id)} onChange={e => setResponders(e.target.checked ? [...responders, p.id] : responders.filter(x => x !== p.id))}/>{p.name}</label>) : <p>É necessário acesso à lista de usuários para escolher os atendentes.</p>}</fieldset><label>Justificativa da publicação<textarea required minLength={10} maxLength={1000} value={policyReason} onChange={e => setPolicyReason(e.target.value)}/></label><label className="ticket-sla-check"><input required type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/>Confirmo que metas, calendário, pausas e atendentes foram aprovados pela operação.</label><button type="submit" disabled={!approved || !responders.length || !days.length}>Publicar versão {1 + (policies[0]?.version || 0)}</button></fieldset></form></details></details>}
         </>}
         <div className="tdm-line tdm-deadline">
             <Icon name="calendar" size={32} />

@@ -32,6 +32,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
     const body = request.postData() ? JSON.parse(request.postData()!) as Record<string, unknown> : null;
     requests.push({ path, method, params: url.searchParams, body });
+    if (path.endsWith("/workspace-revision")) return route.fulfill({ json: { ok: true, revision: "1", accessRevision: "A" } });
     if (path === "/api/session") return route.fulfill({ json: session() });
     if (path === "/api/session/active-organization" && method === "PUT") { organizationId = Number(body?.organizationId); return route.fulfill({ json: { ok: true, ...session() } }); }
     if (["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path)) return route.fulfill({ json: { ok: true, projects: [] } });
@@ -718,7 +719,37 @@ test("late organization bundle and unmounted index responses cannot replace the 
   } finally { release(); }
 });
 
-test("leaving a delayed index and returning starts a fresh request without stale loading", async ({ page }) => {
+test("Roadmap session restores the selected page, view, comments and dependencies without new reads", async ({ page }) => {
+  const { requests } = await setup(page);
+  await expectPage(page, 10, 36, 1);
+  await nextPage(page).click();
+  await expectPage(page, 10, 36, 2);
+  await shell(page).getByRole("button", { name: "Lista", exact: true }).click();
+  const firstRow = shell(page).locator(".roadmap-list tbody tr").first();
+  const drawer = page.getByRole("dialog");
+  const reads = () => requests.filter(item => item.method === "GET" && item.path.includes("/roadmaps")).map(item => item.path);
+  await expect(firstRow).toContainText("Entrega 11");
+  await firstRow.click();
+  await expect(drawer.getByText("Nenhuma predecessora.")).toBeVisible();
+  await drawer.getByPlaceholder("Adicione um comentário...").fill("Comentário nesta sessão");
+  await drawer.getByRole("button", { name: "Comentar", exact: true }).click();
+  await expect(drawer.locator(".roadmap-comments")).toContainText("Comentário nesta sessão");
+  await drawer.getByRole("button", { name: "Fechar", exact: true }).click();
+  const initialReads = reads();
+  expect(initialReads).toHaveLength(4);
+  await shell(page).getByRole("navigation").getByRole("link", { name: "Início" }).click();
+  await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true })).toBeVisible();
+  await page.locator(".mm-sidebar-item").filter({ hasText: "Roadmap" }).click();
+  await expectPage(page, 10, 36, 2);
+  await expect(firstRow).toContainText("Entrega 11");
+  await expect(shell(page).locator(".roadmap-loading")).toHaveCount(0);
+  await firstRow.click();
+  await expect(drawer.locator(".roadmap-comments")).toContainText("Comentário nesta sessão");
+  await expect(drawer.getByText("Nenhuma predecessora.")).toBeVisible();
+  expect(reads()).toEqual(initialReads);
+});
+
+test("leaving a delayed index and returning shares a single pending request", async ({ page }) => {
   let release!: () => void, entered = false, completed = false, indexReads = 0;
   const delayed = new Promise<void>(resolve => { release = resolve; });
   await setup(page, { beforeIndex: async () => { indexReads += 1; if (indexReads === 1) { entered = true; await delayed; completed = true; } } });
@@ -728,12 +759,12 @@ test("leaving a delayed index and returning starts a fresh request without stale
     await shell(page).getByRole("navigation").getByRole("link", { name: "Início" }).click();
     await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true })).toBeVisible();
     await page.locator(".mm-sidebar-item").filter({ hasText: "Roadmap" }).click();
-    await expectPage(page, 10, 36, 1);
+    await expect(shell(page).locator(".roadmap-loading")).toBeVisible();
     release(); await expect.poll(() => completed).toBe(true);
     await expectPage(page, 10, 36, 1);
     await expect(shell(page).locator(".roadmap-loading")).toHaveCount(0);
     await expect(shell(page).getByRole("alert")).toHaveCount(0);
-    expect(indexReads).toBeGreaterThanOrEqual(2);
+    expect(indexReads).toBe(1);
   } finally { release(); }
 });
 

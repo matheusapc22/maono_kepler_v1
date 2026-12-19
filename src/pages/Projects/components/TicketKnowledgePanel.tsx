@@ -5,6 +5,7 @@ import { isRegionAccessDenied } from "../../../components/loading/region-loading
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { requestJson } from "../../../lib/api-transport";
+import { usePanelAvailability } from "../../../lib/section-context";
 import { toTicketApiError } from "./tickets-api";
 import TicketErrorNotice from "./TicketErrorNotice";
 import type { TicketPerson } from "./ticket-types";
@@ -612,6 +613,11 @@ export function TicketKnowledgeReuse({
 }: ReuseProps) {
   const endpoint = `/api/organizations/${organizationId}/ticket-knowledge`,
     { busy, error, run } = useKnowledgeRequest();
+  const panels = usePanelAvailability();
+  const [requested, setRequested] = useState(false);
+  // A verified capability can render the disclosure without reading any
+  // article titles. Older servers still need the original availability check.
+  const shouldLoad = panels === undefined || (panels?.knowledge && requested);
   // Keep confirmed availability while same-context payloads refresh or recover.
   const [available, setAvailable] = useState(false);
   const [list, setList] = useState<List | null>(null),
@@ -646,8 +652,8 @@ export function TicketKnowledgeReuse({
     [endpoint, query, run],
   );
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (shouldLoad) void load();
+  }, [load, shouldLoad]);
   function choose(item: Item) {
     const payload = {
       revisionId: item.revisionId,
@@ -723,14 +729,15 @@ export function TicketKnowledgeReuse({
       },
     );
   }
-  if (!available) return <TicketOptionalPanelState
+  if (panels === null || panels?.knowledge === false) return null;
+  if (!available && !(panels?.knowledge && !list && !error)) return <TicketOptionalPanelState
     title="Usar resposta revisada"
     error={list?.enabled === false ? null : error}
     onRetry={() => void (pending.current && !isRegionAccessDenied(error) ? send() : load())}
     onRefresh={pending.current && !isRegionAccessDenied(error) ? () => { pending.current = null; setSelection(null); setBody(""); setReviewed(false); void load(); onSent(); } : undefined}
   />;
   return (
-    <details className="ticket-knowledge">
+    <details className="ticket-knowledge" onToggle={event => { if (event.currentTarget.open) setRequested(true); }}>
       <summary>Usar resposta revisada</summary>
       {error && <TicketErrorNotice error={error} onRetry={pending.current ? undefined : () => void load()} />}
       <fieldset disabled={busy || !!pending.current}>

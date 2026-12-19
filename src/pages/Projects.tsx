@@ -31,6 +31,8 @@ import ProjectsSidebar, {
 } from "./ProjectsSidebar";
 import AdminShortcutSection from "./Projects/components/AdminShortcutSection";
 import AuditShortcutSection from "./Projects/components/AuditShortcutSection";
+import { SectionBoundary } from "../lib/SectionBoundary";
+import { invalidateSection } from "../lib/section-cache";
 import DocumentsSection from "./Projects/components/DocumentsSection";
 import RoadmapSection from "./Projects/components/RoadmapSection";
 import LimitsPlansSection from "./Projects/components/LimitsPlansSection";
@@ -587,6 +589,7 @@ const ProjectsPage: React.FC = () => {
 
   const handleProjectUpdated = useCallback(
     (updatedProject: ProjectListItem) => {
+      invalidateSection("files");
       setAllProjects((current) =>
         mergeProjectSnapshot(current, updatedProject),
       );
@@ -815,30 +818,23 @@ function ProjectsSectionRouter({
   switch (section) {
     case "files":
       return (
-        <DocumentsSection
-          user={accessControlUser}
-          organizationId={organizationId}
-        />
+        <SectionBoundary section="files" organizationId={organizationId} user={accessControlUser}>
+          <DocumentsSection user={accessControlUser} organizationId={organizationId} />
+        </SectionBoundary>
       );
 
     case "requests":
       return (
-        <TicketsSection
-          user={accessControlUser}
-          organizationId={organizationId}
-          organizationName={organizationName}
-          onHome={onHome}
-        />
+        <SectionBoundary section="tickets" organizationId={organizationId} user={accessControlUser}>
+          <TicketsSection user={accessControlUser} organizationId={organizationId} organizationName={organizationName} onHome={onHome} />
+        </SectionBoundary>
       );
 
     case "roadmap":
       return (
-        <RoadmapSection
-          user={accessControlUser}
-          organizationId={organizationId}
-          organizationName={organizationName}
-          onHome={onHome}
-        />
+        <SectionBoundary section="roadmap" organizationId={organizationId} user={accessControlUser}>
+          <RoadmapSection user={accessControlUser} organizationId={organizationId} organizationName={organizationName} onHome={onHome} />
+        </SectionBoundary>
       );
 
     case "users":

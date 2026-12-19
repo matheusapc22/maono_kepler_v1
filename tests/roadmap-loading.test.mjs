@@ -29,8 +29,8 @@ test("Roadmap stages known text and volatile data with separate presentation-onl
 });
 
 test("Roadmap requests are abortable and scoped, while current data remains during refresh", () => {
-  assert.match(source, /listRoadmaps\(organizationId, controller.signal\)/);
-  assert.match(source, /getRoadmap\(organizationId, roadmapId, filters, controller.signal\)/);
+  assert.match(source, /cache\.read\("index", signal => listRoadmaps\(organizationId, signal\)/);
+  assert.match(source, /cache\.read\(key, async signal => \{[\s\S]*?getRoadmap\(organizationId, roadmapId, filters, signal\)/);
   assert.match(source, /!controller.signal.aborted && mountedRef.current/);
   assert.match(source, /currentRequestRef.current.scopeKey === scopeKey/);
   assert.match(source, /currentRequestRef.current.queryKey === queryKey/);

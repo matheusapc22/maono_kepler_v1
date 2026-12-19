@@ -19,6 +19,7 @@ async function setup(page: Page, options: Fixture = {}) {
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     requests.push(url);
+    if (path.endsWith("/workspace-revision")) return route.fulfill({ json: { ok: true, revision: "1", accessRevision: "A" } });
     if (path === "/api/session") return route.fulfill({ json: session() });
     if (path === "/api/session/active-organization" && request.method() === "PUT") { organizationId = Number(request.postDataJSON().organizationId); return route.fulfill({ json: { ok: true, ...session() } }); }
     if ((options.allowStatusMove || options.expireRetainedPin) && request.method() === "PATCH" && path === "/api/organizations/1/tickets/1") {
@@ -130,6 +131,33 @@ test("Documents: sorting refresh keeps existing rows, breadcrumb and input focus
   await page.screenshot({ path: info.outputPath('documents-partial-refresh.png'), fullPage: true });
   gate.release(); await expect(docs(page).locator('[aria-busy="true"]')).toHaveCount(0); await expect(input).toBeFocused();
   hold = false;
+});
+
+test("Documents session restores filter, grid and cursor page without repeating files or folders", async ({ page }) => {
+  const requests = await setup(page);
+  await open(page, "Arquivos e Documentos");
+  await expect(docs(page)).toContainText("Documento 001.pdf");
+  const search = page.locator(".mm-docs-search input");
+  await search.fill("Documento");
+  await page.getByRole("button", { name: "Aplicar", exact: true }).click();
+  await expect.poll(() => requests.some(url => url.searchParams.get("search") === "Documento")).toBe(true);
+  await expect(docs(page)).toContainText("Documento 001.pdf");
+  await docs(page).locator(".mm-docs-page-controls select").selectOption("50");
+  await docs(page).getByRole("button", { name: "Próxima página", exact: true }).click();
+  await expect(docs(page)).toContainText("Documento 051.pdf");
+  await page.getByRole("button", { name: "Visualização em grade" }).click();
+  await expect(docs(page).locator(".mm-docs-file-card")).toHaveCount(12);
+  const reads = () => requests.filter(url => url.pathname.endsWith("/files") || url.pathname.endsWith("/document-folders"));
+  expect(reads()).toHaveLength(4);
+  await open(page, "Central de Chamados");
+  await open(page, "Arquivos e Documentos");
+  await expect(search).toHaveValue("Documento");
+  await expect(docs(page).locator(".mm-docs-file-card")).toHaveCount(12);
+  await expect(docs(page)).toContainText("Documento 051.pdf");
+  await expect(docs(page)).toContainText("Documento 062.pdf");
+  await expect(docs(page).locator(".mm-skeleton")).toHaveCount(0);
+  await frames(page);
+  expect(reads()).toHaveLength(4);
 });
 
 test("Documents: cursor load retains current page with expansion-only placeholders", async ({ page }) => {

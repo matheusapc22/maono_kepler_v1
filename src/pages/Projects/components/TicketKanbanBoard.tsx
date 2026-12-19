@@ -2,7 +2,9 @@ import { isRegionAccessDenied, isRegionAuthenticationError } from "../../../comp
 import { useEffect, useRef, useState } from 'react';
 import TicketKanbanView from './TicketKanbanView';
 import TicketErrorNotice from './TicketErrorNotice';
-import { getTicketDetails, listTickets, toTicketApiError, type TicketApiError } from './tickets-api';
+import type { SectionCache } from "../../../lib/section-cache";
+import { readTicketPage, ticketPrefix, snapshotExpired } from "./ticket-session";
+import { getTicketDetails, toTicketApiError, type TicketApiError } from './tickets-api';
 import { matchesTicketFilters, projectTicketColumn, ticketQueryKey, type TicketChange } from './ticket-live-state';
 import type { Ticket, TicketFilters, TicketPagination, TicketStatus } from './ticket-types';
 
@@ -10,13 +12,24 @@ const queues = ['open', 'in_progress', 'in_review', 'closed'];
 type Column = { tickets: Ticket[]; total: number; hasMore: boolean; loading: boolean; loadingMore?: boolean; revision: number; pagination?: TicketPagination; error?: TicketApiError };
 const emptyColumn = (): Column => ({ tickets: [], total: 0, hasMore: false, loading: false, revision: 0 });
 
-export default function TicketKanbanBoard({ organizationId, snapshot, refreshKey = 0, structurePending = false, stagePending = false, cancelledQueuePresentations, onCancelQueuePresentations, filters, changes, canManage, busyTicketIds, onOpen, onStatusChange }: {
+export default function TicketKanbanBoard({ cache, onAccessRevoked, onSnapshotExpired, organizationId, snapshot, refreshKey = 0, structurePending = false, stagePending = false, cancelledQueuePresentations, onCancelQueuePresentations, filters, changes, canManage, busyTicketIds, onOpen, onStatusChange }: {
+  cache: SectionCache; onAccessRevoked: (failure: TicketApiError) => void; onSnapshotExpired: () => void;
   structurePending?: boolean; stagePending?: boolean;
   cancelledQueuePresentations?: ReadonlySet<string>; onCancelQueuePresentations?: (queues: string[]) => void;
   organizationId: number | string; snapshot?: string | null; refreshKey?: number; filters: TicketFilters; changes: TicketChange[]; canManage: boolean;
   busyTicketIds: ReadonlySet<string>; onOpen: (ticket: Ticket) => void; onStatusChange: (ticket: Ticket, status: TicketStatus) => void;
 }) {
-  const [columns, setColumns] = useState<Record<string, Column>>(() => Object.fromEntries(queues.map(queue => [queue, { ...emptyColumn(), loading: true }])));
+  const boardKey = ticketPrefix(filters) + 'board';
+  function savedBoard() {
+    if (changes.some(change => change.queryKey === ticketQueryKey(filters))) return;
+    const saved = cache.peek<Record<string, Column>>(boardKey);
+    if (saved && queues.every(queue => saved[queue]?.pagination && !snapshotExpired(saved[queue].pagination))) {
+      return saved;
+    }
+  }
+  const [columns, setColumns] = useState<Record<string, Column>>(() =>
+    savedBoard() ?? Object.fromEntries(queues.map(queue => [queue, { ...emptyColumn(), loading: true }])),
+  );
   const [accessRevoked, setAccessRevoked] = useState(false);
   const [verifiedPins, setVerifiedPins] = useState(new Map<string, Ticket>());
   const current = useRef(columns); current.current = columns;
@@ -29,6 +42,7 @@ export default function TicketKanbanBoard({ organizationId, snapshot, refreshKey
   function invalidateAccess(failure: TicketApiError, queue: string) {
     generation.current += 1;
     for (const active of controllers.current.values()) active.abort();
+    onAccessRevoked(failure);
     setAccessRevoked(true); setVerifiedPins(new Map());
     setColumns(Object.fromEntries(queues.map(id => [id, { ...emptyColumn(), ...(id === queue ? { error: failure } : {}) }])));
   }
@@ -48,19 +62,28 @@ export default function TicketKanbanBoard({ organizationId, snapshot, refreshKey
     let loaded = more ? previous.tickets : [];
     try {
       for (let nextPage = page; nextPage <= lastPage; nextPage += 1) {
-        const data = await listTickets(organizationId, filters, nextPage, controller.signal, { limit: 25, includeUndated: true, queue, snapshot: querySnapshot });
+        const data = await readTicketPage(cache, organizationId, filters, nextPage, { limit: 25, queue, snapshot: querySnapshot });
         if (controller.signal.aborted || epoch !== generation.current || requestRevision !== latestRevision.current || pending.current) return;
         loaded = [...new Map([...loaded, ...data.tickets].map(ticket => [String(ticket.id), ticket])).values()];
         querySnapshot = data.pagination.snapshot;
         if (nextPage === lastPage || !data.pagination.hasMore) {
           const column = { tickets: loaded, total: data.pagination.total, hasMore: data.pagination.hasMore, loading: false, loadingMore: false, pagination: data.pagination, revision: more ? previous.revision : requestRevision };
           if (commit) setColumns(state => ({ ...state, [queue]: column }));
+          if (more) {
+            const saved = cache.peek<Record<string, Column>>(boardKey);
+            if (saved) cache.put(boardKey, { ...saved, [queue]: { ...column, revision: 0 } });
+          }
           return { snapshot: data.pagination.snapshot || null, column };
         }
       }
     } catch (error) {
       if (controller.signal.aborted || epoch !== generation.current || requestRevision !== latestRevision.current) return;
       const failure = toTicketApiError(error);
+      if (querySnapshot && failure.code === "TICKET_QUERY_EXPIRED") {
+        generation.current += 1;
+        onSnapshotExpired();
+        return;
+      }
       if (isRegionAccessDenied(failure) || failure.status === 404) {
         invalidateAccess(failure, queue);
         return;
@@ -114,6 +137,11 @@ export default function TicketKanbanBoard({ organizationId, snapshot, refreshKey
       }
     }
     if (controller.signal.aborted || epoch !== generation.current || requestRevision !== latestRevision.current || pending.current) return;
+    // Keep only server pages. Local overlays and private detail responses
+    // cannot be replayed in a future mount or mutation generation.
+    if (queues.every(queue => !next[queue].error)) {
+      cache.put(boardKey, Object.fromEntries(queues.map(queue => [queue, { ...next[queue], revision: 0 }])));
+    }
     setAccessRevoked(false);
     setVerifiedPins(pins);
     setColumns(next);
@@ -124,7 +152,7 @@ export default function TicketKanbanBoard({ organizationId, snapshot, refreshKey
     generation.current += 1;
     for (const controller of activeControllers.values()) controller.abort();
     setColumns(state => Object.fromEntries(Object.entries(state).map(([queue, column]) => [queue, { ...column, loading: false }])));
-    if (!pending.current) void reconcile(refreshKey > 0);
+    if (!pending.current && !savedBoard()) void reconcile(refreshKey > 0);
     return () => { generation.current += 1; for (const controller of activeControllers.values()) controller.abort(); };
     // Query/organization remount the board; same-query refresh and mutations reconcile in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -239,7 +239,7 @@ export function parseOrganizationFileListQuery(request) {
   };
 }
 
-function baseWhere(organizationId, canViewGeoJson, state = "active", internalIds = []) {
+export function baseWhere(organizationId, canViewGeoJson, state = "active", internalIds = []) {
   const where = ["f.organization_id = ?"];
   const bindings = [organizationId];
 

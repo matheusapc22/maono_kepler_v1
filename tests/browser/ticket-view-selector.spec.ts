@@ -2,16 +2,18 @@ import { expect, test, type Page } from "@playwright/test";
 
 // The actual compiled /projects route. Every API is intercepted locally; no
 // production account, data mutation or substitute HTML component is exercised.
-async function openCentral(page: Page) {
+async function openCentral(page: Page, total = 2) {
   const errors: string[] = [];
   const writes: string[] = [];
   const queries: URLSearchParams[] = [];
+  const revision = { value: "1", access: "A", checks: 0 };
   const tickets = [
     { id: 1, code: "CH-0001", subject: "Revisar o mapa", status: "in_progress", priority: "high", assignedTo: { id: 2, name: "Ana Souza" } },
     { id: 2, code: "CH-0002", subject: "Atualizar o título", status: "new", priority: "low", assignedTo: null },
   ].map(ticket => ({ ...ticket, organizationId: 1, description: "Atendimento de demonstração.", category: "map", dueAt: null,
     createdAt: "2026-10-01T09:00:00.000Z", updatedAt: "2026-10-02T12:00:00.000Z", createdBy: { id: 1, name: "Operador de demonstração" },
     attachmentsCount: 0, version: 1, etag: `"ticket-${ticket.id}-v1"`, visibility: "organization" }));
+  for (let id = 3; id <= total; id++) tickets.push({ ...tickets[0], id, code: "CH-" + String(id).padStart(4, "0") });
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.clock.setFixedTime(new Date("2026-10-04T12:00:00.000Z"));
@@ -27,17 +29,28 @@ async function openCentral(page: Page) {
       projects: [], organizations: [{ id: 1, name: "Organização de demonstração", slug: "demo", active: true }],
       activeOrganization: { id: 1, name: "Organização de demonstração", slug: "demo", active: true },
     } });
+    if (path === "/api/organizations/1/workspace-revision") {
+      revision.checks++;
+      return route.fulfill({ json: {
+        ok: true, revision: revision.value, accessRevision: revision.access,
+        panels: { feedback: false, knowledge: false, cases: false, metrics: false, exports: false },
+      } });
+    }
     if (path === "/api/organizations/1/tickets") {
       const params = new URL(request.url()).searchParams;
       queries.push(params);
-      const visible = tickets.filter(ticket =>
+      const limit = Number(params.get("limit") || 10);
+      const currentPage = Number(params.get("page") || 1);
+      const matching = tickets.filter(ticket =>
+        (!params.get("queue") || params.get("queue") === (ticket.status === "new" ? "open" : ticket.status)) &&
         (!params.get("status") || ticket.status === params.get("status")) &&
         (!params.get("priority") || ticket.priority === params.get("priority")) &&
         (!params.get("assigneeId") || String(ticket.assignedTo?.id) === params.get("assigneeId")));
+      const visible = matching.slice((currentPage - 1) * limit, currentPage * limit);
       return route.fulfill({ json: {
       ok: true, tickets: visible, assignees: [{ id: 2, name: "Ana Souza", email: "ana@example.test" }],
       facets: { byStatus: { new: visible.filter(ticket => ticket.status === "new").length, open: 0, in_progress: visible.filter(ticket => ticket.status === "in_progress").length, in_review: 0, closed: 0 }, overdue: 0 },
-      pagination: { page: 1, limit: 10, total: visible.length, totalPages: 1, hasMore: false, snapshot: null, snapshotAt: null, loaded: visible.length },
+      pagination: { page: currentPage, limit, total: matching.length, totalPages: Math.max(1, Math.ceil(matching.length / limit)), hasMore: currentPage * limit < matching.length, snapshot: "snapshot-" + revision.value, snapshotAt: null, loaded: visible.length },
       attachmentLimits: { maxFiles: 5, maxFileBytes: 83886080, maxTicketBytes: 157286400, chunkBytes: 8388608 },
       range: { from: null, to: null }, flowEnabled: false, lifecycleEnabled: false, triageEnabled: false, queuePolicies: [],
       } });
@@ -48,7 +61,7 @@ async function openCentral(page: Page) {
   await page.goto("/projects");
   await page.locator(".mm-sidebar-item").filter({ hasText: "Central de Chamados" }).click();
   await expect(page.getByRole("heading", { name: "Central de Chamados", exact: true, level: 1 })).toBeVisible();
-  return { errors, writes, queries };
+  return { errors, writes, queries, revision, tickets };
 }
 
 const control = (page: Page) => page.getByRole("combobox", { name: "Visualização dos chamados", exact: true });
@@ -59,6 +72,96 @@ async function chooseView(page: Page, label: string) {
   await expect(control(page)).toHaveValue(({ Lista: "list", Kanban: "kanban", Calendário: "calendar" } as Record<string, string>)[label]);
   await expect(control(page)).toHaveAttribute("aria-expanded", "false");
 }
+
+async function returnToCentral(page: Page) {
+  await page.locator(".mm-sidebar-item").filter({ hasText: "Todos os Projetos" }).click();
+  await expect(page.locator(".ticket-center-shell")).toHaveCount(0);
+  await page.locator(".mm-sidebar-item").filter({ hasText: "Central de Chamados" }).click();
+  await expect(page.locator(".ticket-center-shell")).toBeVisible();
+  await expect(page.locator(".ticket-metrics")).toHaveAttribute("aria-busy", "false");
+}
+
+test("Central reuses pages, empty filters, calendar and Kanban until a revision changes", async ({ page }) => {
+  const { errors, writes, queries, revision, tickets } = await openCentral(page, 12);
+  const rows = page.locator(".ticket-list-table .ticket-code");
+  await expect(rows).toHaveCount(10);
+  await expect.poll(() => revision.checks).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Próxima página", exact: true }).click();
+  await expect(rows).toHaveText(["CH-0011", "CH-0012"]);
+  expect(queries.at(-1)?.get("snapshot")).toBe("snapshot-1");
+  await returnToCentral(page);
+  await expect(rows).toHaveText(["CH-0011", "CH-0012"]);
+  expect(queries).toHaveLength(2);
+
+  const closed = page.locator(".ticket-metrics button").filter({ hasText: "Concluídos" });
+  await closed.click();
+  await expect(page.getByText("Nenhum chamado encontrado", { exact: true })).toBeVisible();
+  await returnToCentral(page);
+  await expect(page.getByText("Nenhum chamado encontrado", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Limpar filtros", exact: true }).click();
+  await expect(rows).toHaveText(["CH-0011", "CH-0012"]);
+  expect(queries).toHaveLength(3);
+
+  await chooseView(page, "Kanban");
+  await expect(page.locator(".ticket-kanban-card")).toHaveCount(12);
+  await expect.poll(() => queries.filter(query => query.has("queue")).length).toBe(4);
+  await returnToCentral(page);
+  await expect(page.locator(".ticket-kanban-card")).toHaveCount(12);
+  expect(queries).toHaveLength(7);
+  await chooseView(page, "Calendário");
+  await expect(page.locator(".ticket-calendar-undated button")).toHaveCount(12);
+  await returnToCentral(page);
+  await expect(page.locator(".ticket-calendar-undated button")).toHaveCount(12);
+  await chooseView(page, "Lista");
+  await expect(rows).toHaveText(["CH-0011", "CH-0012"]);
+  expect(queries).toHaveLength(8);
+
+  tickets[0].subject = "Atualizado por outra pessoa";
+  revision.value = "2";
+  await page.clock.setFixedTime(new Date("2026-10-04T12:00:35.000Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(".ticket-list-table")).toContainText(tickets[0].subject);
+  expect(queries).toHaveLength(9);
+  await returnToCentral(page);
+  await expect(page.locator(".ticket-list-table")).toContainText(tickets[0].subject);
+  expect(queries).toHaveLength(9);
+  expect(errors).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test("Central shares an unfinished query and clears the old view after an access change", async ({ page }) => {
+  const { errors, writes, queries, revision, tickets } = await openCentral(page);
+  await expect(page.locator(".ticket-list-table .ticket-code")).toHaveCount(2);
+  let release!: () => void;
+  const deferred = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route("**/api/organizations/1/tickets?*", async route => {
+    requests++;
+    await deferred;
+    await route.fallback();
+  });
+  await chooseView(page, "Calendário");
+  await expect.poll(() => requests).toBe(1);
+  await page.locator(".mm-sidebar-item").filter({ hasText: "Todos os Projetos" }).click();
+  await expect(page.locator(".ticket-center-shell")).toHaveCount(0);
+  await page.locator(".mm-sidebar-item").filter({ hasText: "Central de Chamados" }).click();
+  await expect(control(page)).toHaveValue("calendar");
+  release();
+  await expect(page.locator(".ticket-calendar-undated button")).toHaveCount(2);
+  expect(requests).toBe(1);
+  expect(queries).toHaveLength(2);
+
+  revision.access = "B";
+  tickets.splice(0, 1);
+  await page.clock.setFixedTime(new Date("2026-10-04T12:00:35.000Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(".ticket-calendar-undated button")).toHaveCount(1);
+  await chooseView(page, "Lista");
+  await expect(page.locator(".ticket-list-table .ticket-code")).toHaveText(["CH-0002"]);
+  expect(queries).toHaveLength(4);
+  expect(errors).toEqual([]);
+  expect(writes).toEqual([]);
+});
 
 test("view dropdown uses dark Maõno options, selected gold and the same centered chevron", async ({ page }, testInfo) => {
   const { errors, writes } = await openCentral(page);

@@ -20,11 +20,11 @@ export async function listRoadmaps(
   organizationId: number | string,
   signal?: AbortSignal,
 ) {
-  return (
-    await request<{ roadmaps: RoadmapSummary[] }>(base(organizationId), {
-      signal,
-    })
-  ).roadmaps || [];
+  const { roadmaps } = await request<{ roadmaps: RoadmapSummary[] }>(base(organizationId), { signal });
+  if (!Array.isArray(roadmaps) || roadmaps.some(item => String(item.organizationId) !== String(organizationId))) {
+    throw new Error("Não foi possível carregar os roadmaps.");
+  }
+  return roadmaps;
 }
 
 export async function createRoadmap(
@@ -122,12 +122,14 @@ export async function listTaskComments(
   organizationId: number | string,
   roadmapId: number,
   taskId: number,
+  signal?: AbortSignal,
 ) {
-  return (
-    await request<{ comments: RoadmapComment[] }>(
-      `${base(organizationId)}/${roadmapId}/tasks/${taskId}/comments`,
-    )
-  ).comments || [];
+  const { comments } = await request<{ comments: RoadmapComment[] }>(
+    `${base(organizationId)}/${roadmapId}/tasks/${taskId}/comments`,
+    { signal },
+  );
+  if (!Array.isArray(comments)) throw new Error("Não foi possível carregar os comentários.");
+  return comments;
 }
 
 export async function createTaskComment(
@@ -136,12 +138,12 @@ export async function createTaskComment(
   taskId: number,
   content: string,
 ) {
-  return (
-    await request<{ comments: RoadmapComment[] }>(
-      `${base(organizationId)}/${roadmapId}/tasks/${taskId}/comments`,
-      { method: "POST", body: JSON.stringify({ content }) },
-    )
-  ).comments || [];
+  const { comments } = await request<{ comments: RoadmapComment[] }>(
+    `${base(organizationId)}/${roadmapId}/tasks/${taskId}/comments`,
+    { method: "POST", body: JSON.stringify({ content }) },
+  );
+  if (!Array.isArray(comments)) throw new Error("Não foi possível carregar os comentários.");
+  return comments;
 }
 
 

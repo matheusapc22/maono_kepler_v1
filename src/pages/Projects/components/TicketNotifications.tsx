@@ -1,10 +1,11 @@
+import {discardInboxAccess, inboxWriteCompleted, readInbox, watchInboxes} from "../../../components/notices/inbox";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requestJson } from '../../../lib/api-transport';
 import TicketErrorNotice from './TicketErrorNotice';
 import { toTicketApiError } from './tickets-api';
 import './ticket-notifications.css';
 import TicketNotificationOperations from './TicketNotificationOperations';
-import {invalidateNotices, NOTICE_CHANGED, NOTICE_SESSION_RESET, NOTICE_SESSION_READY} from '../../../components/notices/notice-events';
+import {NOTICE_SESSION_RESET, NOTICE_SESSION_READY} from '../../../components/notices/notice-events';
 
 type Notification = {id:number;ticketId:number;code:string;subject:string;internal:boolean;createdAt:string;readAt:string|null};
 type Inbox = {enabled:boolean;items:Notification[];unread:number;nextCursor:string|null};
@@ -20,38 +21,50 @@ function ScopedTicketNotifications({organizationId,userId,onOpen,operator=false}
   const sequence=useRef(0);
   const blocked=useRef(false);
   const mutating=useRef(false);
+  const scope=`${userId ?? ''}:${organizationId}`;
   const path=`/api/organizations/${encodeURIComponent(String(organizationId))}/ticket-notifications`;
-  const load=useCallback(async(before?:string)=>{
-    if(blocked.current)return;
+  const load=useCallback(async(before?:string,reuse=false)=>{
+    if(blocked.current||mutating.current)return;
     const current=++sequence.current;
     setBusy(true);setError(null);
     try {
-      const data=await requestJson<Inbox>(`${path}${before?`?before=${encodeURIComponent(before)}`:''}`);
+      const data=await readInbox<Inbox>(scope,`${path}${before?`?before=${encodeURIComponent(before)}`:''}`,reuse);
       if(current===sequence.current) setPage(data);
     } catch(cause) { if(current===sequence.current) {setPage(null);setError(cause);} }
     finally {if(current===sequence.current)setBusy(false);}
-  },[path]);
+  },[path,scope]);
   const invalidate=useCallback(()=>{sequence.current++;},[]);
-  useEffect(()=>{setPage(null);setOpen(false);void load();return invalidate;},[load,invalidate]);
+  useEffect(()=>{setPage(null);setOpen(false);void load(undefined,true);return invalidate;},[load,invalidate]);
   useEffect(()=>{
-    const refresh=()=>{if(!document.hidden)void load();};
-    window.addEventListener('focus',refresh);
-    window.addEventListener(NOTICE_CHANGED,refresh);
-    const reset=()=>{blocked.current=true;invalidate();setPage(null);setOpen(false);setBusy(false);setError(null);};
-    const ready=(event:Event)=>{if((event as CustomEvent<string>).detail===`${userId ?? ''}:${organizationId}`){blocked.current=false;void load();}};
+    const clear=()=>{invalidate();setPage(null);setOpen(false);setBusy(false);setError(null);};
+    const unsubscribe=watchInboxes(scope,event=>{
+      if(event==="discard"){setPage(null);return;}
+      if(event==="revalidate")clear();
+      if(!document.hidden)void load();
+    });
+    const reset=()=>{blocked.current=true;clear();};
+    const ready=(event:Event)=>{
+      blocked.current=(event as CustomEvent<string>).detail!==scope;
+      clear();
+      if(!blocked.current)void load();
+    };
     window.addEventListener(NOTICE_SESSION_RESET,reset);
     window.addEventListener(NOTICE_SESSION_READY,ready);
-    const timer=window.setInterval(refresh,60000);
-    return()=>{window.removeEventListener('focus',refresh);window.removeEventListener(NOTICE_CHANGED,refresh);window.removeEventListener(NOTICE_SESSION_RESET,reset);window.removeEventListener(NOTICE_SESSION_READY,ready);window.clearInterval(timer);};
-  },[load,invalidate,userId,organizationId]);
+    return()=>{window.removeEventListener(NOTICE_SESSION_RESET,reset);window.removeEventListener(NOTICE_SESSION_READY,ready);unsubscribe();};
+  },[load,invalidate,scope]);
   async function mark(item:Notification,read:boolean) {
     if(blocked.current||mutating.current)return;
     mutating.current=true;
     const current=++sequence.current;setBusy(true);setError(null);
     try {
       await requestJson(path,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id,read})});
-      if(current===sequence.current) {invalidateNotices();}
-    } catch(cause) { if(current===sequence.current){setPage(null);setError(cause);} }
+      mutating.current=false;
+      inboxWriteCompleted(scope);
+    } catch(cause) {
+      const status=(cause as {status?:number})?.status;
+      if(status===401||status===403)discardInboxAccess(scope);
+      if(current===sequence.current){setPage(null);setError(cause);}
+    }
     finally{mutating.current=false;if(current===sequence.current)setBusy(false);}
   }
   if(page?.enabled===false || page===null && error===null)return null;

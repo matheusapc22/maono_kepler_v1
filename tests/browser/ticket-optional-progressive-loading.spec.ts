@@ -432,3 +432,31 @@ for (const key of ["feedback", "metrics"] as const) test(`manual ${key} refresh 
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
   await checkDiagnostics(state);
 });
+
+test("Central session loads only the requested panel and removes all content on denied verification", async ({ page }) => {
+  const calls: Key[] = [];
+  const state = await setup(page, async key => { calls.push(key); return { enabled: true }; });
+  let denied = false;
+  await page.route("**/api/organizations/1/workspace-revision?*", route => denied
+    ? route.fulfill({ status: 403, json: { ok: false, error: "Acesso negado" } })
+    : route.fulfill({ json: { ok: true, revision: "r1", accessRevision: "a1",
+      panels: { feedback: false, metrics: true, exports: true, knowledge: false, cases: false } } }));
+  await openCentral(page);
+  const metrics = page.locator(".ticket-metrics-panel");
+  await expect(metrics).toBeVisible();
+  await expect(page.locator(".ticket-knowledge, .ticket-cases, .ticket-feedback-panel")).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await metrics.locator("summary").click();
+  await expect(metrics.locator(".ticket-metrics-controls")).toBeVisible();
+  expect(calls).toEqual(["metrics"]);
+  denied = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText(/Acesso indisponível/)).toBeVisible();
+  await expect(page.locator(".ticket-center-shell")).toHaveCount(0);
+  denied = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(".ticket-center-shell")).toBeVisible();
+  await expect(metrics).toBeVisible();
+  expect(calls).toEqual(["metrics"]);
+  await checkDiagnostics(state);
+});

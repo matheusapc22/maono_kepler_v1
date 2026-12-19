@@ -28,6 +28,7 @@ import {
 import { normalizeUserError } from "../lib/user-error-catalog";
 import { fetchAuthLoginWithDeadline } from "./login-resilience";
 import {publishNoticeSession, resetNoticeSession} from "../components/notices/notice-events";
+import { syncSectionSession } from "../lib/section-cache";
 import { syncQuerySession } from "../lib/query-session";
 import {
   classifySessionResponse,
@@ -456,6 +457,7 @@ function publishSessionToWindow(session: PublicSession, reason: "session" | "log
   }
 
   const previous = window.__MAONO_SESSION__;
+  syncSectionSession(session.activeOrganization?.id, session.authenticated ? session.user : null);
   syncQuerySession(session.authenticated ? session.user?.id ?? null : null);
   if (String(previous?.user?.id ?? "") !== String(session.user?.id ?? "") || String(previous?.activeOrganization?.id ?? "") !== String(session.activeOrganization?.id ?? "") || !session.authenticated) {
     activateProjectThumbnailCacheContext(null);
@@ -684,6 +686,9 @@ export const SessionProvider = ({ children }: { children: React.ReactNode }) => 
           if (responseStatus === null) {
             setHealth("degraded");
           }
+          if (authenticatedRef.current && responseStatus !== 401) {
+            publishNoticeSession(user?.id, activeOrganization?.id);
+          }
           setOrganizationSwitchError(
             normalizeUserError(requestFailure).message,
           );
@@ -697,7 +702,7 @@ export const SessionProvider = ({ children }: { children: React.ReactNode }) => 
         }
       }
     },
-    [activeOrganization?.id, applySession],
+    [activeOrganization?.id, applySession, user?.id],
   );
 
   const login = useCallback(

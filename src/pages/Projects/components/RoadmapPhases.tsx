@@ -11,6 +11,7 @@ type Props = {
   organizationId: number | string;
   roadmapId: number;
   onRefresh: () => Promise<RoadmapPhase[] | undefined>;
+  onDetachedWrite: () => void;
   onClose: () => void;
 };
 
@@ -20,7 +21,7 @@ function comparableName(name: string) {
   return name.normalize("NFC").trim().replace(/\s+/gu, " ").toLocaleLowerCase("pt-BR");
 }
 
-export default function RoadmapPhases({ open, phases, organizationId, roadmapId, onRefresh, onClose }: Props) {
+export default function RoadmapPhases({ open, phases, organizationId, roadmapId, onRefresh, onDetachedWrite, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const session = useRef<AbortSignal | null>(null);
@@ -93,6 +94,7 @@ export default function RoadmapPhases({ open, phases, organizationId, roadmapId,
           return;
         }
       }
+      if (signal.aborted) { onDetachedWrite(); return; }
       setPending(phase);
       await reconcile(phase, signal);
     });

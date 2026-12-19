@@ -1,3 +1,4 @@
+import { restoreSectionSession } from './section-session-preservation.mjs';
 import assert from "node:assert/strict";
 const changes = [
   {
@@ -50,6 +51,7 @@ const changes = [
   }
 ];
 export function restoreDocumentPreview(source) {
+  source = restoreSectionSession('src/pages/Projects/components/DocumentsSection.tsx', source);
  for (const { before, after } of changes) {
   assert.equal(source.split(after).length - 1, 1, "exact document preview integration change");
   source = source.replace(after, before);
