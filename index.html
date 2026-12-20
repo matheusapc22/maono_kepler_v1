@@ -78,8 +78,20 @@
           "Segoe UI", sans-serif;
       }
 
-      body:has(#app-boot-fallback) {
+      body:not([data-login-entry]):has(#app-boot-fallback) {
         overflow: hidden;
+      }
+
+      body[data-login-entry] {
+        background: #050505 url("/images/Piramides_Maono.png") center / cover no-repeat;
+      }
+
+      body[data-login-entry] #app-boot-fallback:not(.mm-boot-failed) {
+        display: none;
+      }
+
+      body[data-login-entry] .mm-boot-failed {
+        background: var(--mm-boot-bg);
       }
 
       .mm-loading-overlay {
@@ -252,6 +264,12 @@
     </style>
   </head>
   <body>
+    <script>
+      // Select the entry presentation before the initial status can be painted.
+      if (/^\/(?:login\/*)?$/i.test(window.location.pathname)) {
+        document.body.setAttribute("data-login-entry", "");
+      }
+    </script>
     <div id="root"></div>
     <main
       id="app-boot-fallback"
@@ -269,7 +287,7 @@
     <script>
       (function () {
         if (window.location.pathname === "/") {
-          window.history.replaceState(null, "", "/login");
+          window.history.replaceState(null, "", "/login" + window.location.search + window.location.hash);
         }
 
         function showBootFailure() {

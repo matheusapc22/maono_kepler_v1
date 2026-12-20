@@ -89,6 +89,7 @@ export function completeInitialBootLoader() {
     return false;
   }
 
+  fallback.parentElement?.removeAttribute("data-login-entry");
   fallback.remove();
   return true;
 }

@@ -63,9 +63,13 @@ test("runtime substitui watchdog do bundle por watchdog de readiness", async () 
 test("readiness terminal limpa watchdog e remove o fallback", async () => {
   const env = installBootEnvironment();
   try {
+    const removedAttributes = [];
+    env.fallback.parentElement = { removeAttribute: name => removedAttributes.push(name) };
     assert.equal(acknowledgeInitialBootRuntime(30), true);
+    assert.deepEqual(removedAttributes, []);
     assert.equal(completeInitialBootLoader(), true);
     assert.equal(hasInitialBootLoader(), false);
+    assert.deepEqual(removedAttributes, ["data-login-entry"]);
     await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
     assert.equal(env.failures(), 0);
     assert.equal(globalThis.window.__MAONO_BOOT_READINESS_TIMEOUT__, undefined);

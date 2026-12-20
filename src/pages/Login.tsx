@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
-import LoginPageBackground from "../assets/images/login-background-maono.webp";
 import Logo from "../assets/images/Logo_Maono.png";
 import { useSession } from "../auth/session.ts";
 import {
@@ -15,8 +14,8 @@ import { normalizeUserError } from "../lib/user-error-catalog";
 import LoginIcon from "./LoginIcon";
 import "./login.css";
 
-const LOGIN_BACKGROUND_URL =
-  "https://pub-56c14c350e6c453c98cb6275d38db861.r2.dev/Piramides_Maono.png";
+// Use the same asset as the initial HTML so React reuses the first request.
+const LOGIN_BACKGROUND_URL = "/images/Piramides_Maono.png";
 
 function safeNextPath(value: string | null) {
   if (!value || !value.startsWith("/") || value.startsWith("//")) {
@@ -116,6 +115,7 @@ const LoginPage: React.FC = () => {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting || redirecting || directLoginControllerRef.current) return;
 
     const form = event.currentTarget;
     const email = formField(form, "email").trim().toLowerCase();
@@ -128,7 +128,6 @@ const LoginPage: React.FC = () => {
       return;
     }
 
-    directLoginControllerRef.current?.abort();
     const directController = new AbortController();
     directLoginControllerRef.current = directController;
     setSubmitting(true);
@@ -170,6 +169,7 @@ const LoginPage: React.FC = () => {
       if (!directController.signal.aborted) {
         setError(normalizeUserError(loginFailure).message);
         setSubmitting(false);
+        form.querySelector<HTMLInputElement>('[name="password"]')?.focus();
       }
     } finally {
       if (directLoginControllerRef.current === directController) {
@@ -180,8 +180,29 @@ const LoginPage: React.FC = () => {
 
   const pageStyle = {
     "--maono-login-background": `url("${LOGIN_BACKGROUND_URL}")`,
-    background: `#050505 url("${LoginPageBackground}") center / cover no-repeat`,
+    background: "#050505",
   } as CSSProperties;
+
+  // An existing session goes straight to its destination. During a manual
+  // sign-in keep the same form mounted through the follow-up session read.
+  if (!submitting && (session.loading || session.authenticated || redirecting)) {
+    return <main className="maono-login-page maono-login-page--redesigned" style={pageStyle} />;
+  }
+
+  if (!submitting && session.health === "degraded") {
+    return (
+      <main className="maono-login-page maono-login-page--redesigned" style={pageStyle}>
+        <section className="maono-login-page__card">
+          <div className="maono-login-page__content maono-login-page__content--floating">
+            <p role="alert">Não foi possível verificar sua sessão.</p>
+            <button type="button" className="maono-login-page__submit" onClick={() => void session.refreshSession()}>
+              <span>Tentar novamente</span>
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="maono-login-page maono-login-page--redesigned" style={pageStyle}>
@@ -193,7 +214,10 @@ const LoginPage: React.FC = () => {
             <p className="maono-login-page__intro">Entre para continuar na Maõno Maps.</p>
           </div>
 
-          <form onSubmit={handleSubmit} className="maono-login-page__form" autoComplete="on">
+          <span role="status" className="mm-sr-only">
+            {submitting ? "Verificando credenciais." : ""}
+          </span>
+          <form onSubmit={handleSubmit} className="maono-login-page__form" autoComplete="on" aria-busy={submitting}>
             {searchParams.get("passwordChanged") === "1" && <p role="status">Senha alterada e sessões anteriores encerradas. Entre com a nova senha.</p>}
             <div className="maono-login-page__fields">
               <div className="maono-login-page__field">

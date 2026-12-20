@@ -6,17 +6,33 @@ const read = path => readFile(new URL(`../${path}`, import.meta.url));
 const [login, css, accent, icons] = await Promise.all(['src/pages/Login.tsx', 'src/pages/login.css', 'src/pages/maono-login-accent.css', 'src/pages/LoginIcon.tsx'].map(async path => String(await read(path))));
 const hash = value => createHash('sha256').update(value).digest('hex');
 
-test('visual redesign preserves every original auth/validation/session/redirect function byte for byte', () => {
-  const logic = login.slice(login.indexOf('function safeNextPath'), login.indexOf('  const pageStyle'));
+test('login preserves the original auth and redirect flow with repeat-submit and error-focus guards', () => {
+  let logic = login.slice(login.indexOf('function safeNextPath'), login.indexOf('  const pageStyle'));
+  // Reverse only the reviewed submit guard, redundant pre-submit abort and error
+  // focus change. All other logic, including abort on unmount, keeps its original digest.
+  const submit = '    event.preventDefault();';
+  const controller = '    const directController = new AbortController();';
+  const restore = '        setSubmitting(false);';
+  for (const [current, original] of [
+    [`${submit}\n    if (submitting || redirecting || directLoginControllerRef.current) return;`, submit],
+    [controller, `    directLoginControllerRef.current?.abort();\n${controller}`],
+    [`${restore}\n        form.querySelector<HTMLInputElement>('[name="password"]')?.focus();`, restore],
+  ]) {
+    assert.equal(logic.split(current).length, 2, `expected exactly one occurrence of ${current.trim()}`);
+    logic = logic.replace(current, original);
+  }
   assert.equal(hash(logic), 'a9f37670a53e97b8320dd8b2e4f92b0b3b16cc9c10ea976c2ab72bef0bccf8cd');
   assert.match(login, /<form onSubmit=\{handleSubmit\}/);
   assert.match(login, /disabled=\{submitting \|\| redirecting\}/);
 });
 
-test('approved logo and background source files and remote URL are unchanged', async () => {
+test('login uses the original logo and a byte-identical local copy of the approved background', async () => {
   assert.equal(hash(await read('src/assets/images/Logo_Maono.png')), 'd139b392a12fad6edcbfe0695305c6722977c77215462271800099e5e9ae8082');
   assert.equal(hash(await read('src/assets/images/login-background-maono.webp')), 'd72bca3b68c35b7502ae367207c18d0d00d3a585eb82cfb796757a8b0b34735d');
-  assert.match(login, /https:\/\/pub-56c14c350e6c453c98cb6275d38db861\.r2\.dev\/Piramides_Maono\.png/);
+  // Original artwork from https://pub-56c14c350e6c453c98cb6275d38db861.r2.dev/Piramides_Maono.png
+  assert.equal(hash(await read('public/images/Piramides_Maono.png')), '5cb18c9b53cf0e1480c96753712f3c87da62d0317cfb4edc648dbf459369d7b2');
+  assert.ok(login.includes('"/images/Piramides_Maono.png"'));
+  assert.ok(String(await read('index.html')).includes('url("/images/Piramides_Maono.png")'));
 });
 
 test('minimal copy, semantic labels and icon-only visibility button follow the approved design', () => {

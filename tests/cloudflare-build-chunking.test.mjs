@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const packageJson = JSON.parse(
   await readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -66,6 +67,21 @@ test("application displays a visible boot state instead of a blank page", () => 
   assert.match(mainEntry, /Elemento raiz da aplicação não foi encontrado/);
 });
 
+test("only the login entry suppresses the loader before the fallback is parsed", () => {
+  const beforeRoot = indexHtml.slice(0, indexHtml.indexOf('<div id="root">'));
+  const script = beforeRoot.match(/<body>\s*<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script, "the entry decision must run before the first visible element");
+  for (const pathname of ["/", "/login", "/login/", "/LOGIN", "/projects", "/admin", "/login/reset"]) {
+    const markers = new Set();
+    runInNewContext(script, {
+      window: { location: { pathname } },
+      document: { body: { setAttribute: name => markers.add(name) } },
+    });
+    const login = ["/", "/login", "/login/", "/LOGIN"].includes(pathname);
+    assert.equal(markers.has("data-login-entry"), login, pathname);
+  }
+});
+
 test("boot screen releases vertical page scrolling after React mounts", () => {
   assert.doesNotMatch(
     indexHtml,
@@ -73,9 +89,15 @@ test("boot screen releases vertical page scrolling after React mounts", () => {
     "the permanent body rule must not lock scrolling across application routes",
   );
   assert.match(indexHtml, /body\s*\{[^}]*overflow-x:\s*hidden\s*;/s);
+  assert.doesNotMatch(indexHtml, /body:has\(#app-boot-fallback\)\s*\{[^}]*overflow:\s*hidden/);
   assert.match(
     indexHtml,
-    /body:has\(#app-boot-fallback\)\s*\{[^}]*overflow:\s*hidden\s*;/s,
-    "scroll locking must exist only while the boot fallback is mounted",
+    /body\[data-login-entry\]\s+#app-boot-fallback:not\(\.mm-boot-failed\)\s*\{[^}]*display:\s*none\s*;/,
+    "login removes the initial overlay from hit testing without hiding the failure action",
+  );
+  assert.match(
+    indexHtml,
+    /body:not\(\[data-login-entry\]\):has\(#app-boot-fallback\)\s*\{[^}]*overflow:\s*hidden\s*;/s,
+    "only a mounted boot fallback outside login may lock scrolling",
   );
 });

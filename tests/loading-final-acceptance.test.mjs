@@ -49,6 +49,9 @@ test("cold load de /login usa componente canônico e libera boot por readiness",
   assert.match(boot, /<div id="root"><\/div>\s*<main[\s\S]*id="app-boot-fallback"/);
   assert.match(boot, /data-loading-owner="initial-boot"/);
   assert.match(provider, /initialBootActive/);
+  assert.ok(provider.includes(String.raw`const loginRoute = /^\/login\/*$/i.test(location.pathname);`));
+  assert.match(provider, /const isVisible = !loginRoute && overlayVisible;/);
+  assert.match(provider, /if \(loginRoute\) \{\s*clearShowTimer\(\);\s*clearHideTimer\(\);\s*if \(overlayVisible\) setIsVisible\(false\);\s*return;\s*\}/);
   assert.match(provider, /active=\{isVisible && !initialBootActive\}/);
   assert.match(provider, /completeInitialBootLoading/);
   assert.doesNotMatch(provider, /controller\.activeCount > 0[\s\S]*return false/);

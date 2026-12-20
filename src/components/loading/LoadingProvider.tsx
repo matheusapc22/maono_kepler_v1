@@ -58,7 +58,9 @@ export function LoadingProvider({
   const controller = controllerRef.current;
   const handoffController = handoffControllerRef.current;
   const [activeCount, setActiveCount] = useState(controller.activeCount);
-  const [isVisible, setIsVisible] = useState(false);
+  const loginRoute = /^\/login\/*$/i.test(location.pathname);
+  const [overlayVisible, setIsVisible] = useState(false);
+  const isVisible = !loginRoute && overlayVisible;
   const [initialBootActive, setInitialBootActive] = useState(() =>
     hasInitialBootLoader(),
   );
@@ -122,6 +124,15 @@ export function LoadingProvider({
       }
     };
 
+    // Keep ownership and navigation handoffs, without carrying a visibility
+    // timer or minimum display duration from login to the next screen.
+    if (loginRoute) {
+      clearShowTimer();
+      clearHideTimer();
+      if (overlayVisible) setIsVisible(false);
+      return;
+    }
+
     if (activeCount > 0) {
       clearHideTimer();
 
@@ -163,7 +174,7 @@ export function LoadingProvider({
     return () => {
       clearHideTimer();
     };
-  }, [activeCount, isVisible, minVisibleMs, showAfterMs]);
+  }, [activeCount, isVisible, loginRoute, minVisibleMs, overlayVisible, showAfterMs]);
 
   useLayoutEffect(() => {
     const currentLocation = `${location.pathname}${location.search}`;
