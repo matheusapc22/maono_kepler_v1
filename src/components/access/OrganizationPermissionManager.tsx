@@ -1,11 +1,10 @@
-import {loadAccessGovernance,type AccessGovernanceCapabilities} from './access-governance';
+import { readPermissions, type AccessRead } from "./permission-manager-data";
 export type {AccessGovernanceCapabilities} from './access-governance';
 import { MaonoSelect } from "../selection/MaonoSelect";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   grantOrganizationUserPermission,
-  listOrganizationUsers,
   revokeOrganizationUserPermission,
   type OrganizationUser,
 } from "../../lib/api";
@@ -13,6 +12,7 @@ import {
   accessFromCode,
   profileFromTechnical,
 } from "../../pages/Projects/components/user-access-commercial";
+import { apiErrorDiagnostic } from "../../lib/error-contract";
 import { normalizeUserError } from "../../lib/user-error-catalog";
 import "./OrganizationPermissionManager.css";
 
@@ -90,24 +90,36 @@ function sameId(left: ApiId | undefined, right: ApiId | undefined): boolean {
   );
 }
 
-export default function OrganizationPermissionManager({
-  organizationId,
-  actorUserId,
-  initialTargetUserId,
-  mode,
-  onClose,
-  onSaved,
-}: {
+function effectivePermissionsFor(target: OrganizationUser) {
+  const denied = new Set(target.deniedPermissions ?? []);
+  const native = hasAdminOrOwnerNativeProfile(target) ? ADMIN_OWNER_NATIVE_ACCESS_CODES : [];
+  return [...new Set([...(target.permissions ?? []), ...native])].filter(code => !denied.has(code));
+}
+
+type SavedChanges = { userId: ApiId; additions: string[]; removals: string[] };
+
+type ManagerProps = {
   organizationId: ApiId;
   actorUserId?: ApiId;
   initialTargetUserId?: ApiId;
   mode: "admin" | "delegated";
   onClose: () => void;
   onSaved?: () => void | Promise<void>;
-}) {
-  const [people, setPeople] = useState<OrganizationUser[]>([]);
-  const [governance, setGovernance] =
-    useState<AccessGovernanceCapabilities | null>(null);
+};
+
+export default function OrganizationPermissionManager(props: ManagerProps) {
+  const scope = [props.mode, props.organizationId, props.actorUserId, props.initialTargetUserId];
+  return <PermissionDialog key={JSON.stringify(scope)} {...props} />;
+}
+
+function PermissionDialog({
+  organizationId, actorUserId, initialTargetUserId, mode, onClose, onSaved,
+}: ManagerProps) {
+  const [read, setRead] = useState<AccessRead>({ status: "loading" });
+  const inFlight = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  const saveVersion = useRef(0);
+  const governance = read.status === "ready" ? read.governance : null;
   const [targetId, setTargetId] = useState<ApiId | "">(
     initialTargetUserId ?? "",
   );
@@ -115,43 +127,65 @@ export default function OrganizationPermissionManager({
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const [geoJsonAcknowledged, setGeoJsonAcknowledged] = useState(false);
   const [geoJsonJustification, setGeoJsonJustification] = useState("");
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{
     kind: "error" | "success";
     text: string;
   } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (saved?: SavedChanges) => {
+    inFlight.current?.abort();
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setRead({ status: "loading" });
     setMessage(null);
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      const [peopleResult, capabilities] = await Promise.all([
-        listOrganizationUsers(organizationId),
-        loadAccessGovernance(organizationId),
-      ]);
-      setPeople(peopleResult.users ?? []);
-      setGovernance(capabilities);
-    } catch (error) {
-      setMessage({ kind: "error", text: errorText(error) });
+      const result = await readPermissions(organizationId, mode, controller.signal);
+      if (inFlight.current !== controller) return;
+      if (saved && result.status === "failed") {
+        setRead({ ...result, text: `Alterações salvas. ${result.text}` });
+        return;
+      }
+      if (saved && result.status === "ready") {
+        const person = result.people.find(item => sameId(item.id, saved.userId));
+        const actual = new Set(person ? effectivePermissionsFor(person) : []);
+        if (!person?.active || saved.additions.some(code => !actual.has(code)) ||
+            saved.removals.some(code => actual.has(code))) {
+          setRead({
+            status: "failed", retry: true,
+            text: "A gravação foi registrada, mas os acessos atuais não correspondem às alterações. Consulte novamente.",
+          });
+          return;
+        }
+        setMessage({ kind: "success", text: "Funcionalidades atualizadas." });
+      }
+      setRead(result);
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeout);
+      if (inFlight.current === controller) inFlight.current = null;
     }
-  }, [organizationId]);
+  }, [organizationId, mode]);
 
   useEffect(() => {
+    mounted.current = true;
     void load();
+    return () => {
+      mounted.current = false;
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
   }, [load]);
 
   const eligiblePeople = useMemo(() => {
-    if (!governance) return [];
-    return people.filter((person) => {
+    if (read.status !== "ready" || !governance) return [];
+    return read.people.filter((person) => {
       if (person.active === false) return false;
       if (mode === "delegated" && sameId(person.id, actorUserId)) return false;
       if (governance.mode === "super_admin") return true;
       return governance.allowedTargetLevels.includes(targetLevel(person));
     });
-  }, [actorUserId, governance, mode, people]);
+  }, [actorUserId, governance, mode, read]);
 
   useEffect(() => {
     if (initialTargetUserId !== undefined) {
@@ -182,19 +216,12 @@ export default function OrganizationPermissionManager({
       return;
     }
 
-    const denied = new Set(target.deniedPermissions ?? []);
-    const nativePermissions = hasAdminOrOwnerNativeProfile(target)
-      ? Array.from(ADMIN_OWNER_NATIVE_ACCESS_CODES)
-      : [];
-    const effectivePermissions = Array.from(
-      new Set([...(target.permissions ?? []), ...nativePermissions]),
-    ).filter((code) => !denied.has(code));
+    const effectivePermissions = effectivePermissionsFor(target);
 
     setBaselinePermissions(effectivePermissions);
     setSelectedPermissions(effectivePermissions);
     setGeoJsonAcknowledged(false);
     setGeoJsonJustification("");
-    setMessage(null);
   }, [target]);
 
   const grantPermissions = useMemo(
@@ -244,7 +271,7 @@ export default function OrganizationPermissionManager({
   }
 
   async function save() {
-    if (!target || !governance || !changed) return;
+    if (saving || !target || !governance?.canManageAdditionalAccesses || !changed) return;
 
     const before = baselinePermissions;
     const additions = selectedPermissions.filter(
@@ -267,11 +294,13 @@ export default function OrganizationPermissionManager({
       return;
     }
 
+    const version = ++saveVersion.current;
+    let confirmed = 0;
     setSaving(true);
     setMessage(null);
     try {
       for (const code of additions) {
-        await grantOrganizationUserPermission(
+        const result = await grantOrganizationUserPermission(
           organizationId,
           target.id,
           code,
@@ -282,20 +311,60 @@ export default function OrganizationPermissionManager({
               }
             : undefined,
         );
+        if (result?.ok !== true || !matchesReceipt(result.grant, code)) throw new Error("Unconfirmed grant");
+        confirmed++;
+        if (!mounted.current) return;
       }
       for (const code of removals) {
-        await revokeOrganizationUserPermission(organizationId, target.id, code);
+        const result = await revokeOrganizationUserPermission(organizationId, target.id, code);
+        if (result?.ok !== true || !matchesReceipt(result.revoke, code)) throw new Error("Unconfirmed revoke");
+        confirmed++;
+        if (!mounted.current) return;
       }
-      await load();
-      await onSaved?.();
-      setMessage({
-        kind: "success",
-        text: "Funcionalidades atualizadas. Negações nativas prevalecem sobre o perfil até serem restauradas pelo Super Admin.",
-      });
     } catch (error) {
-      setMessage({ kind: "error", text: errorText(error) });
-    } finally {
+      if (!mounted.current) return;
+      const status = apiErrorDiagnostic(error)?.status;
+      if (confirmed || !status || status >= 500 || [401, 403, 404, 408].includes(status)) {
+        const text = confirmed
+          ? "Algumas alterações foram salvas. Consulte os acessos atuais antes de continuar."
+          : status && [401, 403, 404].includes(status)
+            ? errorText(error)
+            : "Não foi possível confirmar a gravação. Consulte os acessos atuais antes de continuar.";
+        setRead({ status: "failed", text, retry: status !== 401 });
+        // Retrying reads must never replay an uncertain or partially completed write.
+        void refreshParent(version);
+      } else {
+        setMessage({ kind: "error", text: errorText(error) });
+      }
       setSaving(false);
+      return;
+    }
+
+    // A failed read after a successful write must not be reported as a failed grant.
+    await load({ userId: target.id, additions, removals });
+    if (!mounted.current) return;
+    setSaving(false);
+    // The outer list has independent reads, some unrelated to this user.
+    void refreshParent(version);
+  }
+
+  function matchesReceipt(
+    receipt: { organizationId?: ApiId; userId?: ApiId; permission?: string } | undefined,
+    permission: string,
+  ) {
+    return sameId(receipt?.organizationId, organizationId) && sameId(receipt?.userId, target?.id) &&
+      receipt?.permission === permission;
+  }
+
+  async function refreshParent(version: number) {
+    try {
+      await onSaved?.();
+    } catch {
+      if (!mounted.current || saveVersion.current !== version) return;
+      // The dialog has its own read result. Preserve any more specific error.
+      setMessage(current => current?.kind === "success"
+        ? { kind: "error", text: "Alterações salvas. Não foi possível atualizar a lista de usuários." }
+        : current);
     }
   }
 
@@ -327,22 +396,37 @@ export default function OrganizationPermissionManager({
                 : "Gestão delegada em Projects, restrita à organização ativa e à whitelist concedida."}
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Fechar">
+          <button type="button" onClick={onClose} disabled={saving} aria-label="Fechar">
             ×
           </button>
         </header>
 
         <div className="org-permission-body">
-          {loading && <p role="status">Carregando política e equipe...</p>}
+          {read.status === "loading" && <p role="status">Carregando política e equipe...</p>}
 
-          {!loading && !governance?.canManageAdditionalAccesses && (
-            <div className="org-permission-notice error" role="alert">
-              Esta conta não possui uma delegação ativa para gerenciar acessos
-              nesta organização.
+          {read.status === "failed" && (
+            <div className="org-permission-notice error">
+              <span role="alert">{read.text}</span>
+              {read.retry && (
+                <button
+                  type="button"
+                  className="mm-btn org-permission-retry"
+                  disabled={saving}
+                  onClick={() => void load()}
+                >
+                  Tentar novamente
+                </button>
+              )}
             </div>
           )}
 
-          {!loading && governance?.canManageAdditionalAccesses && (
+          {governance && initialTargetUserId !== undefined && !target && (
+            <div className="org-permission-notice error" role="alert">
+              Esta pessoa não está disponível para gestão de acessos nesta organização.
+            </div>
+          )}
+
+          {governance && (initialTargetUserId === undefined || target) && (
             <>
               <div className="org-permission-scope" role="status">
                 <strong>
@@ -362,7 +446,7 @@ export default function OrganizationPermissionManager({
                 <MaonoSelect
                   value={String(targetId)}
                   disabled={initialTargetUserId !== undefined || saving}
-                  onChange={(event) => setTargetId(event.target.value)}
+                  onChange={(event) => { setMessage(null); setTargetId(event.target.value); }}
                 >
                   {eligiblePeople.length === 0 && (
                     <option value="">Nenhum perfil elegível</option>
@@ -484,7 +568,7 @@ export default function OrganizationPermissionManager({
             </>
           )}
 
-          {message && (
+          {message && read.status === "ready" && target && (
             <div
               className={"org-permission-notice " + message.kind}
               role={message.kind === "error" ? "alert" : "status"}

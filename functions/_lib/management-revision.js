@@ -23,6 +23,19 @@ function forbidden() {
 // names this organization. Validate the live profile at the end of each read.
 // Include the actor's effective rights only in the server-side digest.
 export async function checkManagementAccess(env, org, user, permission, revision = false) {
+  // The users and access-governance GETs can target another organization in
+  // Admin. A super admin needs no delegation or membership for these reads.
+  // Projects revision digests still include the complete access snapshot.
+  if (!revision && user.role === "super_admin" &&
+      (permission === undefined || permission === permissions.users)) {
+    const actor = await getDb(env).prepare(`
+      SELECT u.role FROM users u JOIN organizations o ON o.id = ? AND o.active = 1
+      WHERE u.id = ? AND u.active = 1
+    `).bind(org, user.id).first();
+    if (!actor || normalizeRole(actor.role) !== user.role) throw forbidden();
+    return actor;
+  }
+
   const { organization_users: members } = await managementColumns(env);
   const active = members.has("active") ? " AND (ou.active = 1 OR ou.active IS NULL)" : "";
   const now = new Date().toISOString();

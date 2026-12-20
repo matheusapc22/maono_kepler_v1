@@ -70,6 +70,86 @@ test("management views and revisions enforce membership, current context and act
   }
 });
 
+test("super admin modal reads another active organization without actor membership or delegation schema", async t => {
+  const f = await fixture(t);
+  const opts = { cookie: f.sessionCookie(7, 1), org: 2 };
+  f.sqlite.exec(`INSERT INTO user_permission_denials(user_id,organization_id,permission) VALUES(4,2,'ticket.view');
+    INSERT INTO user_permissions(user_id,organization_id,permission) VALUES(4,2,'document.manage');
+    ALTER TABLE organization_access_delegations RENAME TO unavailable_delegations;`);
+  const people = await (await get(f, "users", opts)).json();
+  assert.deepEqual(people.users.map(person => person.id).sort(), [1, 4]);
+  const target = people.users.find(person => person.id === 4);
+  assert.deepEqual(target.deniedPermissions, ["ticket.view"]);
+  assert.deepEqual(target.permissions, ["document.manage"]);
+
+  // Projects revisions must still track the actor's grants and expiry.
+  const revision = await read(f, "users", true, 7);
+  f.sqlite.exec("INSERT INTO user_permissions(user_id,organization_id,permission,expires_at) VALUES(7,1,'document.view','2098-01-01T00:00:00.000Z')");
+  const changed = await read(f, "users", true, 7);
+  assert.notEqual(changed.accessRevision, revision.accessRevision);
+  assert.equal(changed.expiresAt, "2098-01-01T00:00:00.000Z");
+
+  // The actor check needs neither a denial table on legacy snapshots nor
+  // plan metrics. Existing denials on the selected team still display above.
+  f.sqlite.exec("ALTER TABLE user_permission_denials RENAME TO unavailable_denials");
+  const offset = f.statements.length;
+  const policy = await get(f, "governance", opts);
+  assert.equal(policy.status, 200);
+  const { capabilities } = await policy.json();
+  assert.equal(capabilities.mode, "super_admin");
+  assert.equal(capabilities.organizationId, 2);
+  assert.equal(capabilities.canManageAdditionalAccesses, true);
+  assert(!f.statements.slice(offset).some(row => /pragma_table_info|organization_users|delegation|user_permission/i.test(row.sql)));
+  assert.equal((await get(f, "users", opts)).status, 200);
+});
+
+test("both modal reads recheck the current actor and reject paused organizations", async t => {
+  const f = await fixture(t);
+  const opts = { cookie: f.sessionCookie(7), org: 2 };
+  const prepare = f.env.DB.prepare.bind(f.env.DB);
+  let changeAfterSession;
+  f.env.DB.prepare = sql => {
+    if (changeAfterSession && f.statements.at(-1)?.sql.includes("FROM sessions")) {
+      f.sqlite.exec(changeAfterSession);
+      changeAfterSession = null;
+    }
+    return prepare(sql);
+  };
+  for (const route of ["users", "governance"]) {
+    assert.equal((await get(f, route, { user: null })).status, 401);
+    f.sqlite.exec("UPDATE organizations SET active=0 WHERE id=2");
+    assert([403, 404].includes((await get(f, route, opts)).status));
+    f.sqlite.exec("UPDATE organizations SET active=1 WHERE id=2");
+    for (const change of ["role='admin'", "active=0"]) {
+      changeAfterSession = `UPDATE users SET ${change} WHERE id=7`;
+      const response = await get(f, route, opts);
+      assert.equal(changeAfterSession, null);
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, "FORBIDDEN");
+      f.sqlite.exec("UPDATE users SET role='super_admin', active=1 WHERE id=7");
+    }
+  }
+});
+
+test("delegated modal reads retain organization, membership and explicit denial checks", async t => {
+  const f = await fixture(t);
+  const cookie = f.sessionCookie(1);
+  f.sqlite.exec(`INSERT INTO organization_access_delegations(id,organization_id,delegate_user_id,granted_by,updated_by)
+    VALUES (1,1,1,7,7);
+    INSERT INTO delegation_permissions(delegation_id,permission,can_grant) VALUES(1,'document.view',1);
+    INSERT INTO delegation_target_levels(delegation_id,access_level) VALUES(1,'viewer')`);
+  const policy = async () => (await (await get(f, "governance", { cookie })).json()).capabilities;
+  assert.deepEqual((await policy()).grantPermissions, ["document.view"]);
+  for (const route of ["users", "governance"]) {
+    assert.equal((await get(f, route, { cookie, org: 2 })).status, 403);
+  }
+  f.sqlite.exec("INSERT INTO user_permission_denials(user_id,organization_id,permission) VALUES(1,1,'document.view'),(1,1,'users.view')");
+  assert.equal((await policy()).canManageAdditionalAccesses, false);
+  assert.equal((await get(f, "users", { cookie })).status, 403);
+  f.sqlite.exec("DELETE FROM organization_users WHERE user_id=1 AND organization_id=1");
+  assert.equal((await get(f, "governance", { cookie })).status, 403);
+});
+
 test("shared limits revision changes only on authorized plan usage or pending requests", async t => {
   const f = await fixture(t);
   const team = await read(f, "users");

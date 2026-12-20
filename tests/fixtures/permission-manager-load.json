@@ -1,0 +1,90 @@
+{
+  "base": "4fc86aa13793d7270097c2f2ca0e34974a321d74",
+  "baseHashes": {
+    "src/components/access/OrganizationPermissionManager.tsx": "64afbfbfd740368b6f538eb5a0a351154ee63e9f60393eae5c7e719e29ea6f6c"
+  },
+  "changes": {
+    "src/components/access/OrganizationPermissionManager.tsx": [
+      {
+        "before": "import {loadAccessGovernance,type AccessGovernanceCapabilities} from './access-governance';\nexport type {AccessGovernanceCapabilities} from './access-governance';\nimport { MaonoSelect } from \"../selection/MaonoSelect\";\nimport { useCallback, useEffect, useMemo, useState } from \"react\";\n\n",
+        "after": "import { readPermissions, type AccessRead } from \"./permission-manager-data\";\nexport type {AccessGovernanceCapabilities} from './access-governance';\nimport { MaonoSelect } from \"../selection/MaonoSelect\";\nimport { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\n\n"
+      },
+      {
+        "before": "  grantOrganizationUserPermission,\n  listOrganizationUsers,\n  revokeOrganizationUserPermission,\n",
+        "after": "  grantOrganizationUserPermission,\n  revokeOrganizationUserPermission,\n"
+      },
+      {
+        "before": "} from \"../../pages/Projects/components/user-access-commercial\";\nimport { normalizeUserError } from \"../../lib/user-error-catalog\";\n",
+        "after": "} from \"../../pages/Projects/components/user-access-commercial\";\nimport { apiErrorDiagnostic } from \"../../lib/error-contract\";\nimport { normalizeUserError } from \"../../lib/user-error-catalog\";\n"
+      },
+      {
+        "before": "\nexport default function OrganizationPermissionManager({\n  organizationId,\n  actorUserId,\n  initialTargetUserId,\n  mode,\n  onClose,\n  onSaved,\n}: {\n  organizationId: ApiId;\n",
+        "after": "\nfunction effectivePermissionsFor(target: OrganizationUser) {\n  const denied = new Set(target.deniedPermissions ?? []);\n  const native = hasAdminOrOwnerNativeProfile(target) ? ADMIN_OWNER_NATIVE_ACCESS_CODES : [];\n  return [...new Set([...(target.permissions ?? []), ...native])].filter(code => !denied.has(code));\n}\n\ntype SavedChanges = { userId: ApiId; additions: string[]; removals: string[] };\n\ntype ManagerProps = {\n  organizationId: ApiId;\n"
+      },
+      {
+        "before": "  onSaved?: () => void | Promise<void>;\n}) {\n  const [people, setPeople] = useState<OrganizationUser[]>([]);\n  const [governance, setGovernance] =\n    useState<AccessGovernanceCapabilities | null>(null);\n  const [targetId, setTargetId] = useState<ApiId | \"\">(\n",
+        "after": "  onSaved?: () => void | Promise<void>;\n};\n\nexport default function OrganizationPermissionManager(props: ManagerProps) {\n  const scope = [props.mode, props.organizationId, props.actorUserId, props.initialTargetUserId];\n  return <PermissionDialog key={JSON.stringify(scope)} {...props} />;\n}\n\nfunction PermissionDialog({\n  organizationId, actorUserId, initialTargetUserId, mode, onClose, onSaved,\n}: ManagerProps) {\n  const [read, setRead] = useState<AccessRead>({ status: \"loading\" });\n  const inFlight = useRef<AbortController | null>(null);\n  const mounted = useRef(false);\n  const saveVersion = useRef(0);\n  const governance = read.status === \"ready\" ? read.governance : null;\n  const [targetId, setTargetId] = useState<ApiId | \"\">(\n"
+      },
+      {
+        "before": "  const [geoJsonJustification, setGeoJsonJustification] = useState(\"\");\n  const [loading, setLoading] = useState(true);\n  const [saving, setSaving] = useState(false);\n",
+        "after": "  const [geoJsonJustification, setGeoJsonJustification] = useState(\"\");\n  const [saving, setSaving] = useState(false);\n"
+      },
+      {
+        "before": "\n  const load = useCallback(async () => {\n    setLoading(true);\n    setMessage(null);\n    try {\n      const [peopleResult, capabilities] = await Promise.all([\n        listOrganizationUsers(organizationId),\n        loadAccessGovernance(organizationId),\n      ]);\n      setPeople(peopleResult.users ?? []);\n      setGovernance(capabilities);\n    } catch (error) {\n      setMessage({ kind: \"error\", text: errorText(error) });\n    } finally {\n      setLoading(false);\n    }\n  }, [organizationId]);\n\n  useEffect(() => {\n    void load();\n  }, [load]);\n",
+        "after": "\n  const load = useCallback(async (saved?: SavedChanges) => {\n    inFlight.current?.abort();\n    const controller = new AbortController();\n    inFlight.current = controller;\n    setRead({ status: \"loading\" });\n    setMessage(null);\n    const timeout = window.setTimeout(() => controller.abort(), 15000);\n    try {\n      const result = await readPermissions(organizationId, mode, controller.signal);\n      if (inFlight.current !== controller) return;\n      if (saved && result.status === \"failed\") {\n        setRead({ ...result, text: `Alterações salvas. ${result.text}` });\n        return;\n      }\n      if (saved && result.status === \"ready\") {\n        const person = result.people.find(item => sameId(item.id, saved.userId));\n        const actual = new Set(person ? effectivePermissionsFor(person) : []);\n        if (!person?.active || saved.additions.some(code => !actual.has(code)) ||\n            saved.removals.some(code => actual.has(code))) {\n          setRead({\n            status: \"failed\", retry: true,\n            text: \"A gravação foi registrada, mas os acessos atuais não correspondem às alterações. Consulte novamente.\",\n          });\n          return;\n        }\n        setMessage({ kind: \"success\", text: \"Funcionalidades atualizadas.\" });\n      }\n      setRead(result);\n    } finally {\n      window.clearTimeout(timeout);\n      if (inFlight.current === controller) inFlight.current = null;\n    }\n  }, [organizationId, mode]);\n\n  useEffect(() => {\n    mounted.current = true;\n    void load();\n    return () => {\n      mounted.current = false;\n      inFlight.current?.abort();\n      inFlight.current = null;\n    };\n  }, [load]);\n"
+      },
+      {
+        "before": "  const eligiblePeople = useMemo(() => {\n    if (!governance) return [];\n    return people.filter((person) => {\n      if (person.active === false) return false;\n",
+        "after": "  const eligiblePeople = useMemo(() => {\n    if (read.status !== \"ready\" || !governance) return [];\n    return read.people.filter((person) => {\n      if (person.active === false) return false;\n"
+      },
+      {
+        "before": "    });\n  }, [actorUserId, governance, mode, people]);\n\n",
+        "after": "    });\n  }, [actorUserId, governance, mode, read]);\n\n"
+      },
+      {
+        "before": "\n    const denied = new Set(target.deniedPermissions ?? []);\n    const nativePermissions = hasAdminOrOwnerNativeProfile(target)\n      ? Array.from(ADMIN_OWNER_NATIVE_ACCESS_CODES)\n      : [];\n    const effectivePermissions = Array.from(\n      new Set([...(target.permissions ?? []), ...nativePermissions]),\n    ).filter((code) => !denied.has(code));\n\n",
+        "after": "\n    const effectivePermissions = effectivePermissionsFor(target);\n\n"
+      },
+      {
+        "before": "    setGeoJsonJustification(\"\");\n    setMessage(null);\n  }, [target]);\n",
+        "after": "    setGeoJsonJustification(\"\");\n  }, [target]);\n"
+      },
+      {
+        "before": "  async function save() {\n    if (!target || !governance || !changed) return;\n\n",
+        "after": "  async function save() {\n    if (saving || !target || !governance?.canManageAdditionalAccesses || !changed) return;\n\n"
+      },
+      {
+        "before": "\n    setSaving(true);\n",
+        "after": "\n    const version = ++saveVersion.current;\n    let confirmed = 0;\n    setSaving(true);\n"
+      },
+      {
+        "before": "      for (const code of additions) {\n        await grantOrganizationUserPermission(\n          organizationId,\n",
+        "after": "      for (const code of additions) {\n        const result = await grantOrganizationUserPermission(\n          organizationId,\n"
+      },
+      {
+        "before": "        );\n      }\n      for (const code of removals) {\n        await revokeOrganizationUserPermission(organizationId, target.id, code);\n      }\n      await load();\n      await onSaved?.();\n      setMessage({\n        kind: \"success\",\n        text: \"Funcionalidades atualizadas. Negações nativas prevalecem sobre o perfil até serem restauradas pelo Super Admin.\",\n      });\n    } catch (error) {\n      setMessage({ kind: \"error\", text: errorText(error) });\n    } finally {\n      setSaving(false);\n    }\n",
+        "after": "        );\n        if (result?.ok !== true || !matchesReceipt(result.grant, code)) throw new Error(\"Unconfirmed grant\");\n        confirmed++;\n        if (!mounted.current) return;\n      }\n      for (const code of removals) {\n        const result = await revokeOrganizationUserPermission(organizationId, target.id, code);\n        if (result?.ok !== true || !matchesReceipt(result.revoke, code)) throw new Error(\"Unconfirmed revoke\");\n        confirmed++;\n        if (!mounted.current) return;\n      }\n    } catch (error) {\n      if (!mounted.current) return;\n      const status = apiErrorDiagnostic(error)?.status;\n      if (confirmed || !status || status >= 500 || [401, 403, 404, 408].includes(status)) {\n        const text = confirmed\n          ? \"Algumas alterações foram salvas. Consulte os acessos atuais antes de continuar.\"\n          : status && [401, 403, 404].includes(status)\n            ? errorText(error)\n            : \"Não foi possível confirmar a gravação. Consulte os acessos atuais antes de continuar.\";\n        setRead({ status: \"failed\", text, retry: status !== 401 });\n        // Retrying reads must never replay an uncertain or partially completed write.\n        void refreshParent(version);\n      } else {\n        setMessage({ kind: \"error\", text: errorText(error) });\n      }\n      setSaving(false);\n      return;\n    }\n\n    // A failed read after a successful write must not be reported as a failed grant.\n    await load({ userId: target.id, additions, removals });\n    if (!mounted.current) return;\n    setSaving(false);\n    // The outer list has independent reads, some unrelated to this user.\n    void refreshParent(version);\n  }\n\n  function matchesReceipt(\n    receipt: { organizationId?: ApiId; userId?: ApiId; permission?: string } | undefined,\n    permission: string,\n  ) {\n    return sameId(receipt?.organizationId, organizationId) && sameId(receipt?.userId, target?.id) &&\n      receipt?.permission === permission;\n  }\n\n  async function refreshParent(version: number) {\n    try {\n      await onSaved?.();\n    } catch {\n      if (!mounted.current || saveVersion.current !== version) return;\n      // The dialog has its own read result. Preserve any more specific error.\n      setMessage(current => current?.kind === \"success\"\n        ? { kind: \"error\", text: \"Alterações salvas. Não foi possível atualizar a lista de usuários.\" }\n        : current);\n    }\n"
+      },
+      {
+        "before": "          </div>\n          <button type=\"button\" onClick={onClose} aria-label=\"Fechar\">\n            ×\n",
+        "after": "          </div>\n          <button type=\"button\" onClick={onClose} disabled={saving} aria-label=\"Fechar\">\n            ×\n"
+      },
+      {
+        "before": "        <div className=\"org-permission-body\">\n          {loading && <p role=\"status\">Carregando política e equipe...</p>}\n\n          {!loading && !governance?.canManageAdditionalAccesses && (\n            <div className=\"org-permission-notice error\" role=\"alert\">\n              Esta conta não possui uma delegação ativa para gerenciar acessos\n              nesta organização.\n            </div>\n",
+        "after": "        <div className=\"org-permission-body\">\n          {read.status === \"loading\" && <p role=\"status\">Carregando política e equipe...</p>}\n\n          {read.status === \"failed\" && (\n            <div className=\"org-permission-notice error\">\n              <span role=\"alert\">{read.text}</span>\n              {read.retry && (\n                <button\n                  type=\"button\"\n                  className=\"mm-btn org-permission-retry\"\n                  disabled={saving}\n                  onClick={() => void load()}\n                >\n                  Tentar novamente\n                </button>\n              )}\n            </div>\n"
+      },
+      {
+        "before": "\n          {!loading && governance?.canManageAdditionalAccesses && (\n            <>\n",
+        "after": "\n          {governance && initialTargetUserId !== undefined && !target && (\n            <div className=\"org-permission-notice error\" role=\"alert\">\n              Esta pessoa não está disponível para gestão de acessos nesta organização.\n            </div>\n          )}\n\n          {governance && (initialTargetUserId === undefined || target) && (\n            <>\n"
+      },
+      {
+        "before": "                  disabled={initialTargetUserId !== undefined || saving}\n                  onChange={(event) => setTargetId(event.target.value)}\n                >\n",
+        "after": "                  disabled={initialTargetUserId !== undefined || saving}\n                  onChange={(event) => { setMessage(null); setTargetId(event.target.value); }}\n                >\n"
+      },
+      {
+        "before": "\n          {message && (\n            <div\n",
+        "after": "\n          {message && read.status === \"ready\" && target && (\n            <div\n"
+      }
+    ]
+  }
+}

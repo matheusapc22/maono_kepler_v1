@@ -11,7 +11,8 @@ test("interface atual usa vocabulário comercial e encaminha gestão ao painel/d
   for (const text of ["Gerenciar no Painel Admin", "Delegação limitada ativa", "Consulta operacional", "Pessoas com acesso", "Vagas disponíveis", "Acessos suspensos"]) {
     assert.match(component, new RegExp(text));
   }
-  assert.match(component, /isSuperAdmin && \([\s\S]*href=\{"\/admin\?section=users&organization="/);
+  assert.match(component, /organizationId && canView && isSuperAdmin && \(\s*<Link[^>]*to="\/admin\?section=users"\s+state=\{\{ adminActiveOrganization: true \}\}/);
+  assert.doesNotMatch(component, /\/admin\?section=users&organization=/);
   assert.match(component, /managementTargetUserId !== null && delegatedAlternative && \([\s\S]*<OrganizationPermissionManager/);
   assert.doesNotMatch(component, />Role</);
   assert.doesNotMatch(component, />AccessLevel</);

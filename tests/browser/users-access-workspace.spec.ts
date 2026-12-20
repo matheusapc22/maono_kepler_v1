@@ -520,6 +520,84 @@ async function openManager(page: Page, action: "Mapa" | "Gerenciar", input: "mou
   return dialog;
 }
 
+test("delegated manager shows a delegation denial only after a successful permissions response", async ({ page }) => {
+  const data = await setup(page); await expectPage(page, 10, 36, 1);
+  let attempts = 0;
+  await page.route("**/api/organizations/1/access-governance", route => {
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 503, json: { ok: false } });
+    return route.fulfill({ json: { ok: true, capabilities: {
+      ...governance, canManageAdditionalAccesses: false, canGrant: false, canRevoke: false,
+      allowedPermissions: [], grantPermissions: [], revokePermissions: [], allowedTargetLevels: [],
+      delegation: null, reason: "DELEGATION_REQUIRED",
+    } } });
+  });
+  await personTrigger(page, 3).click();
+  await menu(page).getByRole("menuitem", { name: "Gerenciar", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Gerenciar funcionalidades e acessos", exact: true });
+  const alert = dialog.getByRole("alert");
+  const retry = dialog.getByRole("button", { name: "Tentar novamente" });
+  const save = dialog.getByRole("button", { name: "Salvar acessos" });
+  await expect(alert).toHaveText("Não foi possível carregar as permissões.");
+  await expect(save).toBeDisabled();
+  await retry.click();
+  await expect(alert).toHaveText("Esta conta não possui uma delegação ativa para gerenciar acessos nesta organização.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  expect(attempts).toBe(2);
+  expect(data.requests.filter(r => r.method !== "GET")).toHaveLength(0);
+});
+
+test("an unconfirmed grant can be checked without resending the write", async ({ page }) => {
+  await setup(page); await expectPage(page, 10, 36, 1);
+  let writes = 0;
+  await page.route("**/api/organizations/1/users/3/permissions", route => {
+    expect(route.request().method()).toBe("POST");
+    writes++;
+    return route.fulfill({ json: { ok: true, grant: { organizationId: 2, userId: 3, permission: "project.create" } } });
+  });
+  const dialog = await openManager(page, "Gerenciar");
+  const create = dialog.getByRole("checkbox", { name: /Criar novos projetos/ });
+  const save = dialog.getByRole("button", { name: "Salvar acessos" });
+  await create.check();
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Não foi possível confirmar a gravação.");
+  await expect(create).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(create).toBeEnabled();
+  await expect(create).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(writes).toBe(1);
+});
+
+test("a grant receipt alone cannot confirm an access missing from the next read", async ({ page }) => {
+  await setup(page); await expectPage(page, 10, 36, 1);
+  let writes = 0;
+  await page.route("**/api/organizations/1/users/3/permissions", route => {
+    expect(route.request().method()).toBe("POST");
+    writes++;
+    // A saved record may already be expired in the current permissions list.
+    return route.fulfill({ status: 201, json: {
+      ok: true, grant: { organizationId: 1, userId: 3, permission: "project.create" },
+    } });
+  });
+  const dialog = await openManager(page, "Gerenciar");
+  const create = dialog.getByRole("checkbox", { name: /Criar novos projetos/ });
+  const save = dialog.getByRole("button", { name: "Salvar acessos" });
+  await create.check();
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("os acessos atuais não correspondem às alterações");
+  await expect(dialog).not.toContainText("Funcionalidades atualizadas.");
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(create).toBeEnabled();
+  await expect(create).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(writes).toBe(1);
+});
+
 test("both managers return focus to the same person after mouse and keyboard opening", async ({ page }) => {
   await setup(page); await expectPage(page, 10, 36, 1);
   for (const action of ["Mapa", "Gerenciar"] as const) for (const input of ["mouse", "keyboard"] as const) {
