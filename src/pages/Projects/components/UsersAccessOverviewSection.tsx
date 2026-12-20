@@ -1,5 +1,7 @@
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
-import { isRegionAccessDenied, isRegionAuthenticationError } from "../../../components/loading/region-loading-policy";
+import { isRegionAuthenticationError } from "../../../components/loading/region-loading-policy";
+import { useSectionCache } from "../../../lib/section-cache";
+import { discardDenied, readLimits, useManagementScroll, type LimitSnapshot } from "./management-session";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import {
   useCallback,
@@ -18,7 +20,6 @@ import { paginateUsers, reconcileUsersPagination, type UsersPaginationState } fr
 import "./users-access-workspace.css";
 
 import {
-  getOrganizationLimits,
   listOrganizationUsers,
   type OrganizationLimits,
   type OrganizationUser,
@@ -59,12 +60,14 @@ function userPermissions(user: MaonoUser | null): string[] {
 function hasPermission(user: MaonoUser | null, permission: string): boolean {
   const role = roleOf(user);
   if (role === "super_admin") return true;
+  if (Array.isArray(user?.deniedPermissions) && user.deniedPermissions.includes(permission)) return false;
   if ((role === "owner" || role === "client") && ["users.view", "limits.view"].includes(permission)) return true;
   return userPermissions(user).includes(permission);
 }
 
 function canViewTeam(user: MaonoUser | null): boolean {
   const role = roleOf(user);
+  if (role !== "super_admin" && Array.isArray(user?.deniedPermissions) && user.deniedPermissions.includes("users.view")) return false;
   return ["super_admin", "admin", "owner", "client"].includes(role) || hasPermission(user, "users.view");
 }
 
@@ -97,31 +100,41 @@ type Props = {
   onHome?: () => void;
 };
 
+type TeamView = { query: string; status: string; profileFilter: string; pagination: UsersPaginationState };
+type TeamGovernance = Pick<AccessGovernanceCapabilities, "mode" | "canManageAdditionalAccesses" | "allowedTargetLevels">;
+
 export default function UsersAccessOverviewSection({ user, organizationId: organizationIdProp, onHome }: Props) {
   const organizationId = organizationIdProp ?? fallbackOrganizationId(user);
   // A new authorization context remounts the workspace before rendering any old
   // rows, popovers or management targets, including an in-flight prior response.
-  const contextKey = JSON.stringify([organizationId, user?.id, roleOf(user), userPermissions(user)]);
+  const contextKey = JSON.stringify([organizationId, user?.id, roleOf(user), userPermissions(user), user?.deniedPermissions, user?.scopes]);
   return <UsersAccessWorkspace key={contextKey} user={user} organizationId={organizationId} onHome={onHome} />;
 }
 
 function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
-  const [people, setPeople] = useState<OrganizationUser[]>([]);
-  const [limits, setLimits] = useState<OrganizationLimits | null>(null);
-  const [governance, setGovernance] = useState<AccessGovernanceCapabilities | null>(null);
+  const cache = useSectionCache("management", organizationId, user);
+  const cacheRevision = cache.revision;
+  const canView = canViewTeam(user);
+  const canReadLimits = canView && hasPermission(user, "limits.view") && cache.peek("guard:limits") !== false;
+  const roster = canView && organizationId ? cache.peek<OrganizationUser[]>("people") : undefined;
+  const view = canView && organizationId ? cache.peek<TeamView>("ui:team") : undefined;
+  const [people, setPeople] = useState<OrganizationUser[]>(roster ?? []);
+  const [limits, setLimits] = useState<OrganizationLimits | null>(() =>
+    canReadLimits && organizationId ? cache.peek<LimitSnapshot>("limits")?.limits ?? null : null);
+  const [governance, setGovernance] = useState<TeamGovernance | null>(() =>
+    canView && organizationId ? cache.peek<TeamGovernance>("governance") ?? null : null);
   const [managementTargetUserId, setManagementTargetUserId] = useState<ApiId | null>(null);
   const [mapAccessTargetUserId, setMapAccessTargetUserId] = useState<ApiId | null>(null);
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("all");
-  const [profileFilter, setProfileFilter] = useState("all");
-  const [loading, setLoading] = useState(Boolean(organizationId && canViewTeam(user)));
-  const [loaded, setLoaded] = useState(false);
-  const [limitsLoading, setLimitsLoading] = useState(Boolean(organizationId && canViewTeam(user) && hasPermission(user, "limits.view")));
-  const [governanceLoading, setGovernanceLoading] = useState(Boolean(organizationId && canViewTeam(user)));
+  const [query, setQuery] = useState(view?.query ?? "");
+  const [status, setStatus] = useState(view?.status ?? "all");
+  const [profileFilter, setProfileFilter] = useState(view?.profileFilter ?? "all");
+  const [loading, setLoading] = useState(Boolean(organizationId && canView && !roster));
+  const [loaded, setLoaded] = useState(roster !== undefined);
+  const [limitsLoading, setLimitsLoading] = useState(Boolean(organizationId && canReadLimits && !limits));
+  const [governanceLoading, setGovernanceLoading] = useState(Boolean(organizationId && canView && !governance));
   const requestRef = useRef(0);
-  const workspaceRef = useRef<HTMLElement>(null);
   const focusReturnFrameRef = useRef<number | null>(null);
-  const [pagination, setPagination] = useState<UsersPaginationState>({ queryKey: "", pageIndex: 0, pageSize: 10 });
+  const [pagination, setPagination] = useState<UsersPaginationState>(view?.pagination ?? { queryKey: "", pageIndex: 0, pageSize: 10 });
   const [message, setMessage] = useState<{ kind: "error" | "success"; text: string } | null>(null);
 
   // Resolve the current row after React removes the dialog. A saved DOM node
@@ -151,7 +164,6 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
     if (focusReturnFrameRef.current !== null) window.cancelAnimationFrame(focusReturnFrameRef.current);
   }, []);
 
-  const canView = canViewTeam(user);
   const isSuperAdmin = roleOf(user) === "super_admin";
 
   const presentationScope = String(organizationId);
@@ -177,38 +189,56 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
     };
     const clearDeniedContext = (error: unknown) => {
       if (!current()) return;
+      cache.clear();
       reportReadError(normalizeUserError(error).message);
       requestRef.current += 1;
       setPeople([]); setLoaded(false); setLimits(null); setGovernance(null);
       setLoading(false); setLimitsLoading(false); setGovernanceLoading(false);
       setManagementTargetUserId(null); setMapAccessTargetUserId(null);
     };
-    setLoading(true);
-    setLimitsLoading(hasPermission(user, "limits.view"));
-    setGovernanceLoading(true);
+    setLoading(!cache.peek("people"));
+    setLimitsLoading(canReadLimits && !cache.peek("limits"));
+    setGovernanceLoading(!cache.peek("governance"));
     setMessage(null);
     // Requests start together; each region commits as soon as its own data is ready.
     await Promise.all([
-      listOrganizationUsers(organizationId).then(peopleResult => {
+      cache.read("people", async signal => {
+        const result = await listOrganizationUsers(organizationId, signal);
+        if (!result.ok || !Array.isArray(result.users) ||
+            result.users.some(item => String(item.organizationId) !== String(organizationId))) {
+          throw new Error("Não foi possível confirmar a equipe desta organização.");
+        }
+        // Keep only fields used by the list, its filters and its action gates.
+        return result.users.map(({ id, organizationId, name, email, role, accessLevel, active, permissions, updatedAt, createdAt }) =>
+          ({ id, organizationId, name, email, role, accessLevel, active, permissions, updatedAt, createdAt }));
+      }).then(result => {
         if (!current()) return;
-        setPeople(peopleResult.users ?? []);
+        setPeople(result);
         setLoaded(true);
       }).catch(error => {
-        if (isRegionAccessDenied(error)) clearDeniedContext(error);
+        if (!current()) return;
+        if (discardDenied(cache, "people", error)) clearDeniedContext(error);
         else reportReadError(normalizeUserError(error).message);
       })
         .finally(() => { if (current()) setLoading(false); }),
-      hasPermission(user, "limits.view")
-        ? getOrganizationLimits(organizationId).then(limitResult => {
+      canReadLimits
+        ? readLimits(cache, organizationId).then(limitResult => {
           if (current()) setLimits(limitResult?.limits ?? null);
         }).catch(error => {
           if (isRegionAuthenticationError(error)) { clearDeniedContext(error); return; }
-          if (current() && isRegionAccessDenied(error)) setLimits(null);
+          if (current() && discardDenied(cache, "limits", error)) setLimits(null);
           reportReadError("Os limites não puderam ser atualizados. A equipe continua disponível para consulta.");
         })
           .finally(() => { if (current()) setLimitsLoading(false); })
         : Promise.resolve(null),
-      loadAccessGovernance(organizationId).then(governanceResult => {
+      cache.read<TeamGovernance>("governance", async signal => {
+        const result = await loadAccessGovernance(organizationId, signal);
+        if (String(result.organizationId) !== String(organizationId) || !Array.isArray(result.allowedTargetLevels)) {
+          throw new Error("Não foi possível confirmar as configurações de acesso.");
+        }
+        const { mode, canManageAdditionalAccesses, allowedTargetLevels } = result;
+        return { mode, canManageAdditionalAccesses, allowedTargetLevels };
+      }).then(governanceResult => {
         if (current()) setGovernance(governanceResult);
       }).catch(error => {
         if (!current()) return;
@@ -217,15 +247,17 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
         reportReadError("A equipe continua disponível para consulta, mas as configurações de acesso não puderam ser carregadas. Tente novamente.");
       }).finally(() => { if (current()) setGovernanceLoading(false); }),
     ]);
-  }, [canView, organizationId, user]);
+  }, [cache, canView, canReadLimits, organizationId]);
 
   useEffect(() => {
     void load();
     return () => { requestRef.current += 1; };
-  }, [load]);
+  }, [load, cacheRevision]);
+
+  const refreshPeople = useCallback(() => cache.invalidate("people"), [cache]);
 
   const delegatedAlternative = Boolean(
-    governance?.mode === "organization" && governance.canManageAdditionalAccesses,
+    !governanceLoading && governance?.mode === "organization" && governance.canManageAdditionalAccesses,
   );
 
   const canManagePerson = useCallback(
@@ -273,7 +305,15 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
   const resolvedPagination = reconcileUsersPagination(pagination, queryKey, filtered.length);
   const page = paginateUsers(filtered, resolvedPagination.pageIndex, resolvedPagination.pageSize);
   const hasFilters = Boolean(query || status !== "all" || profileFilter !== "all");
-  useEffect(() => { setPagination(current => reconcileUsersPagination(current, queryKey, filtered.length)); }, [queryKey, filtered.length]);
+  const workspaceRef = useManagementScroll(cache, "users", visiblePeople, JSON.stringify([queryKey, page.pageIndex, page.pageSize]));
+  useEffect(() => {
+    // Preserve the selected page while the roster is unavailable. Clamp only
+    // once the authorized result (including a valid empty list) is known.
+    if (!loaded) return;
+    const next = reconcileUsersPagination(pagination, queryKey, filtered.length);
+    setPagination(next);
+    cache.put<TeamView>("ui:team", { query, status, profileFilter, pagination: next });
+  }, [cache, loaded, query, status, profileFilter, pagination, queryKey, filtered.length]);
   function changePage(pageIndex: number, pageSize: number = page.pageSize) { setPagination({ queryKey, pageIndex, pageSize }); }
 
   return (
@@ -370,7 +410,7 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
           initialTargetUserId={managementTargetUserId}
           mode="delegated"
           onClose={() => { setManagementTargetUserId(null); restorePersonActionFocus(managementTargetUserId); }}
-          onSaved={load}
+          onSaved={refreshPeople}
         />
       )}
 
@@ -379,7 +419,7 @@ function UsersAccessWorkspace({ user, organizationId, onHome }: Props) {
           organizationId={organizationId}
           userId={mapAccessTargetUserId}
           onClose={() => { setMapAccessTargetUserId(null); restorePersonActionFocus(mapAccessTargetUserId); }}
-          onSaved={load}
+          onSaved={refreshPeople}
         />
       )}
       </>}

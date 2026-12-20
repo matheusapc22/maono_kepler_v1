@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSelector, useStore } from "react-redux";
 import { useNavigate, useParams } from "react-router";
+import { invalidateSection } from "../../../lib/section-cache";
 import { useSession } from "../../../auth/session.ts";
 import { buildApiError } from "../../../lib/api-transport";
 import { normalizeUserError } from "../../../lib/user-error-catalog";
@@ -208,6 +209,11 @@ const MaonoSaveButton: React.FC = () => {
     setFeedback(null); setSaved(false);
   }
   async function accepted(result: ProjectUpdateFlowResult, recovery: boolean, route: string) {
+    // Creation, update and recovery share this confirmed server receipt.
+    invalidateSection("projects", "catalog");
+    invalidateSection("files");
+    invalidateSection("management", "limits");
+    if (result.snapshot.attempt.operation === "create") invalidateSection("management", "organization");
     if (contextRef.current !== route) return;
     const snapshot = result.snapshot;
     const revision = receiptRevision(result.data);
@@ -333,9 +339,11 @@ const MaonoSaveButton: React.FC = () => {
         onStage: stage => { if (contextRef.current === route) setCreationStage(stage); }, onPhase: () => { if (contextRef.current === route) phaseChanged(); }, onStall: () => { if (contextRef.current === route) emitSaveTelemetry("map_save_stalled", { saveId: attempt.saveId, operation: "create" }); },
         onPrepared: prepared => emitSaveTelemetry("map_save_serialized", { operation: "create", saveId: attempt.saveId, payloadBytes: prepared.configPayloadBytes, serializeDurationMs: prepared.serializeDurationMs, transport: prepared.large ? "stream" : "inline" }),
       });
-      if (contextRef.current !== route) return;
-      setCreationStage("success"); setCreatePanelOpen(false); setCreatedSlug(result.createdSlug);
+      if (contextRef.current === route) {
+        setCreationStage("success"); setCreatePanelOpen(false); setCreatedSlug(result.createdSlug);
+      }
       await accepted(result, false, route);
+      if (contextRef.current !== route) return;
       if (confirmationMatchesEditor(result.snapshot, editorSessionId.current, editGeneration.current)) navigate(`/projects/${encodeURIComponent(result.createdSlug)}/edit`, { replace: true });
     } catch (error) {
       if (contextRef.current !== route) return;

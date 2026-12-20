@@ -1,5 +1,8 @@
+import {
+  catalogValidUntil, catalogView, checkCatalog, currentCatalog, loadCatalogView, patchCatalog,
+} from "./Projects/project-catalog";
 import {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isRegionAccessDenied } from "../components/loading/region-loading-policy";
 import { useLocation, useNavigate } from "react-router";
 import { currentTicketEntry, isTicketLink, leaveTicketUrl, readTicketNavigation, ticketNavigationUrl } from "./Projects/components/ticket-navigation";
@@ -31,8 +34,9 @@ import ProjectsSidebar, {
 } from "./ProjectsSidebar";
 import AdminShortcutSection from "./Projects/components/AdminShortcutSection";
 import AuditShortcutSection from "./Projects/components/AuditShortcutSection";
+import { ManagementBoundary } from "../lib/ManagementBoundary";
 import { SectionBoundary } from "../lib/SectionBoundary";
-import { invalidateSection } from "../lib/section-cache";
+import { invalidateSection, useSectionCache } from "../lib/section-cache";
 import DocumentsSection from "./Projects/components/DocumentsSection";
 import RoadmapSection from "./Projects/components/RoadmapSection";
 import LimitsPlansSection from "./Projects/components/LimitsPlansSection";
@@ -42,7 +46,6 @@ import UsersAccessSection from "./Projects/components/UsersAccessSection";
 import ProjectsSection from "./Projects/components/ProjectsSection";
 import { ProjectPagesHeader } from "./Projects/components/ProjectPagesUi";
 import {
-  fetchProjects,
   setProjectFavorite,
   type ProjectListItem,
   type ProjectSectionKey,
@@ -107,7 +110,7 @@ type ProjectsSectionMetadataProps = React.ComponentProps<
   typeof ProjectsSection
 > & {
   canProjectEdit: (project: ProjectListItem) => boolean;
-  onProjectUpdated: (project: ProjectListItem) => void;
+  onProjectUpdated: (project: ProjectListItem, metadata?: boolean) => void;
 };
 
 const ProjectsSectionWithMetadata =
@@ -322,21 +325,31 @@ const ProjectsPage: React.FC = () => {
   }, [loading, authenticated, location, activeOrganizationId, user, organizationContext]);
 
   const activeOrganizationKey = String(activeOrganizationId ?? "");
+  const catalogCache = useSectionCache("projects", activeOrganizationId, user);
+  const catalogRevision = catalogCache.revision;
+  const [accessEpoch, setAccessEpoch] = useState(0);
   const activeOrganizationKeyRef = useRef(activeOrganizationKey);
   activeOrganizationKeyRef.current = activeOrganizationKey;
   const favoriteContextEpochRef = useRef({ organizationKey: activeOrganizationKey, value: 0 });
   if (favoriteContextEpochRef.current.organizationKey !== activeOrganizationKey) {
     favoriteContextEpochRef.current = { organizationKey: activeOrganizationKey, value: favoriteContextEpochRef.current.value + 1 };
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Drop optimistic results from the previous session context.
     favoriteOverridesRef.current.clear();
     setFavoriteBusySlugs({});
     setProjectActionError(null);
-  }, [activeOrganizationKey]);
+    favoriteContextEpochRef.current.value += 1;
+    setProjectsContextKey(null);
+    setAllProjectsReadState(null);
+    setProjectDataKey(null);
+    setLoadedProjectSection(null);
+    setAllProjects([]);
+    setProjectItems([]);
+  }, [activeOrganizationKey, catalogCache]);
 
   const loadProjectSection = useCallback(
-    async (section: ProjectSectionKey) => {
+    async (section: ProjectSectionKey, mode: "enter" | "view" | "verify" | "retry" = "enter") => {
       if (!activeOrganizationId) {
         setAllProjects([]);
         setAllProjectsReadState(null);
@@ -359,22 +372,9 @@ const ProjectsPage: React.FC = () => {
         if (!override.pending) favoriteOverridesRef.current.delete(slug);
       }
       const requestFavoriteOverrides = new Map(favoriteOverridesRef.current);
-      setProjectsContextKey(requestOrganizationKey);
-      setProjectsLoading(true);
-      setProjectsError(null);
-
-      try {
-        const projects = await fetchProjects(section, {
-          signal: controller.signal,
-        });
-
-        if (
-          requestSequence !== projectsRequestSequenceRef.current ||
-          requestOrganizationKey !== activeOrganizationKeyRef.current
-        ) {
-          return;
-        }
-
+      const current = () => requestSequence === projectsRequestSequenceRef.current &&
+        requestOrganizationKey === activeOrganizationKeyRef.current && !controller.signal.aborted;
+      function install(projects: ProjectListItem[], all?: ProjectListItem[]) {
         const overrides = new Map([...requestFavoriteOverrides, ...favoriteOverridesRef.current]);
         const reconciled = projects.map(project => {
           const override = overrides.get(project.slug);
@@ -388,13 +388,77 @@ const ProjectsPage: React.FC = () => {
             }
           }
         }
-        if (section === "all") {
-          setAllProjects(reconciled);
+        if (section === "all" || all) {
+          setAllProjects(section === "all" ? reconciled : all ?? []);
           setAllProjectsReadState({ organizationKey: requestOrganizationKey, status: "ready" });
         }
         setProjectItems(reconciled);
         setProjectDataKey(requestDataKey);
         setLoadedProjectSection(section);
+        setProjectsLoading(false);
+        setProjectsError(null);
+      }
+      const forgetAccess = () => {
+        catalogCache.clear("catalog");
+        favoriteContextEpochRef.current.value += 1;
+        favoriteOverridesRef.current.clear();
+        requestFavoriteOverrides.clear();
+        setFavoriteBusySlugs({});
+        setProjectActionError(null);
+        setAllProjects([]);
+        setAllProjectsReadState({ organizationKey: requestOrganizationKey, status: "denied" });
+        setProjectItems([]);
+        setProjectDataKey(null);
+        setAccessEpoch(x => x + 1);
+      };
+      setProjectsContextKey(requestOrganizationKey);
+      if (mode === "retry") catalogCache.clear("catalog");
+      const snapshot = currentCatalog(catalogCache);
+      const saved = section === "favorites" && snapshot?.membership.favoriteIds === null ? undefined : snapshot;
+      // A degraded favorites response cannot extend the validity of a previous
+      // catalog. Renew the baseline once when its deadline is reached.
+      if (snapshot && !saved && Date.now() >= catalogValidUntil(snapshot)) catalogCache.clear("catalog");
+      const reusable = saved && Date.now() < catalogValidUntil(saved);
+      try {
+        if (saved) {
+          if (saved.membership.favoriteIds === null) setProjectActionError("Favoritos indisponíveis. Tente novamente em instantes.");
+          if (reusable && (mode === "enter" || mode === "view")) {
+            install(catalogView(saved, section), saved.projects);
+            // Rapid navigation between projections of the same catalog does
+            // not need a new version scan for each click.
+            if (mode === "view" && Date.now() - saved.checked < 10_000) return;
+          }
+          if (!reusable) {
+            setProjectsLoading(true);
+            if (mode !== "verify" || Date.now() >= saved.expires) {
+              setProjectItems([]);
+              setProjectDataKey(null);
+            }
+          }
+          let state;
+          try {
+            state = await checkCatalog(catalogCache, activeOrganizationId, saved);
+          } catch (error) {
+            if (!current()) return;
+            if (isRegionAccessDenied(error) || (error as { status?: number })?.status === 404) throw error;
+            // A conventional GET is also an authorization check. Never keep
+            // reusing an unverified catalog after a failed version request.
+            state = "content";
+          }
+          if (!current() || currentCatalog(catalogCache) !== saved) return;
+          if (state === "same") {
+            if (!reusable) install(catalogView(saved, section), saved.projects);
+            return;
+          }
+          if (state === "access") forgetAccess();
+          catalogCache.clear("catalog");
+        }
+        setProjectsLoading(true);
+        setProjectsError(null);
+        const result = await loadCatalogView(catalogCache, activeOrganizationId, section, controller.signal);
+        if (!current()) return;
+        install(result.projects, result.catalog?.projects);
+        if (result.favoritesUnavailable) setProjectActionError("Favoritos indisponíveis. Tente novamente em instantes.");
       } catch (requestFailure) {
         if (
           requestFailure instanceof DOMException &&
@@ -412,9 +476,10 @@ const ProjectsPage: React.FC = () => {
 
         const failure = requestFailure as { status?: number; category?: string; code?: string };
         const status = Number(failure?.status || 0);
-        const accessDenied = isRegionAccessDenied(requestFailure);
+        const accessDenied = isRegionAccessDenied(requestFailure) || status === 404;
+        if (accessDenied) forgetAccess();
         const transient = !accessDenied && (status === 0 || status >= 500 || [408, 425, 429].includes(status));
-        const retainCurrentData = transient && projectDataKeyRef.current === requestDataKey;
+        const retainCurrentData = transient && (!saved || Date.now() < saved.expires) && projectDataKeyRef.current === requestDataKey;
         if (!retainCurrentData) {
           setProjectItems([]);
           setProjectDataKey(null);
@@ -435,26 +500,65 @@ const ProjectsPage: React.FC = () => {
         }
       }
     },
-    [activeOrganizationId],
+    [activeOrganizationId, catalogCache],
   );
 
-  useEffect(() => {
+  const inCatalog = useRef(false);
+  useLayoutEffect(() => {
     if (!loading && authenticated && isProjectSection(sidebarSection)) {
-      void loadProjectSection(sidebarSection);
+      void loadProjectSection(sidebarSection, inCatalog.current ? "view" : "enter");
+      inCatalog.current = true;
+    } else {
+      inCatalog.current = false;
     }
 
     return () => {
       projectsRequestSequenceRef.current += 1;
       projectsRequestControllerRef.current?.abort();
     };
-  }, [authenticated, loadProjectSection, loading, sidebarSection]);
+  }, [authenticated, loadProjectSection, loading, sidebarSection, catalogRevision]);
+
+  useEffect(() => {
+    if (!authenticated || loading || !isProjectSection(sidebarSection)) return;
+    let timer: number | undefined;
+    let active = true;
+    let checking = false;
+    const schedule = () => {
+      const data = currentCatalog(catalogCache);
+      if (!active || !data || document.hidden) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(verify, Math.max(100, catalogValidUntil(data) - Date.now()));
+    };
+    async function verify() {
+      if (document.hidden || checking || projectsRequestControllerRef.current ||
+          !isProjectSection(sidebarSection) || !currentCatalog(catalogCache)) {
+        if (!document.hidden && !checking) schedule();
+        return;
+      }
+      checking = true;
+      try { await loadProjectSection(sidebarSection, "verify"); }
+      finally { checking = false; schedule(); }
+    }
+    schedule();
+    window.addEventListener("focus", verify);
+    document.addEventListener("visibilitychange", verify);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", verify);
+      document.removeEventListener("visibilitychange", verify);
+    };
+  }, [authenticated, loading, sidebarSection, catalogCache, loadProjectSection, projectItems, projectsLoading]);
 
   const projectContextIsCurrent =
     projectsContextKey === activeOrganizationKey;
+  const prepared = isProjectSection(sidebarSection) && currentCatalog(catalogCache);
+  const hasUsableCatalog = Boolean(prepared && Date.now() < catalogValidUntil(prepared) &&
+    (sidebarSection !== "favorites" || prepared.membership.favoriteIds !== null));
   const projectPresentation = useInitialLoadingPresentation({
     pending: !loading && authenticated && Boolean(activeOrganizationId) && isProjectSection(sidebarSection) &&
       (projectsLoading || (loadedProjectSection !== sidebarSection && !projectsError)),
-    hasData: projectContextIsCurrent && projectDataKey === JSON.stringify([activeOrganizationKey, sidebarSection]),
+    hasData: hasUsableCatalog || (projectContextIsCurrent && projectDataKey === JSON.stringify([activeOrganizationKey, sidebarSection])),
     scopeKey: JSON.stringify([user?.id, activeOrganizationKey, sidebarSection]),
     failed: projectContextIsCurrent && loadedProjectSection === sidebarSection && Boolean(projectsError),
     cancelled: !authenticated || !activeOrganizationId || !isProjectSection(sidebarSection),
@@ -588,8 +692,13 @@ const ProjectsPage: React.FC = () => {
   }
 
   const handleProjectUpdated = useCallback(
-    (updatedProject: ProjectListItem) => {
-      invalidateSection("files");
+    (updatedProject: ProjectListItem, metadata = false) => {
+      patchCatalog(catalogCache, updatedProject);
+      if (metadata) {
+        invalidateSection("files");
+        // Membership of Recentes is server-defined, including after a rename.
+        catalogCache.invalidate("catalog");
+      }
       setAllProjects((current) =>
         mergeProjectSnapshot(current, updatedProject),
       );
@@ -597,7 +706,7 @@ const ProjectsPage: React.FC = () => {
         mergeProjectSnapshot(current, updatedProject),
       );
     },
-    [],
+    [catalogCache],
   );
 
   async function handleFavoriteToggle(project: ProjectListItem) {
@@ -628,6 +737,7 @@ const ProjectsPage: React.FC = () => {
       const favorite = updatedProject.favorite ?? updatedProject.favorited ?? nextFavorite;
       const snapshot = mergeProjectSnapshot([project], { ...updatedProject, favorite, favorited: favorite })[0];
       favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite, pending: false, project: snapshot });
+      patchCatalog(catalogCache, snapshot);
       setAllProjects(current => mergeProjectSnapshot(current, snapshot));
       setProjectItems(current => {
         const updated = mergeProjectSnapshot(current, snapshot);
@@ -736,7 +846,8 @@ const ProjectsPage: React.FC = () => {
               </section>
             ) : isProjectSection(sidebarSection) ? (
               <ProjectsSectionWithMetadata
-                key={`${activeOrganizationKey}:${sidebarSection}`}
+                key={`${catalogCache.scope}:${sidebarSection}:${accessEpoch}`}
+                cache={catalogCache}
                 section={sidebarSection}
                 projects={visibleProjectItems}
                 searchQuery={searchQuery}
@@ -760,7 +871,7 @@ const ProjectsPage: React.FC = () => {
                 }
                 onFavoriteToggle={handleFavoriteToggle}
                 onProjectUpdated={handleProjectUpdated}
-                onRetry={() => loadProjectSection(sidebarSection)}
+                onRetry={() => loadProjectSection(sidebarSection, "retry")}
               />
             ) : (
               <ProjectsSectionRouter
@@ -839,32 +950,38 @@ function ProjectsSectionRouter({
 
     case "users":
       return (
-        <UsersAccessSectionWithProps
-          onHome={onHome}
-          user={user}
-          organizationId={organizationId}
-          projects={projects}
-        />
+        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>
+          <UsersAccessSectionWithProps
+            onHome={onHome}
+            user={user}
+            organizationId={organizationId}
+            projects={projects}
+          />
+        </ManagementBoundary>
       );
 
     case "organization":
       return (
-        <OrganizationSectionWithProps
-          user={user}
-          organizationId={organizationId}
-          projects={projects}
-          projectsCount={projects.length}
-        />
+        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>
+          <OrganizationSectionWithProps
+            user={user}
+            organizationId={organizationId}
+            projects={projects}
+            projectsCount={projects.length}
+          />
+        </ManagementBoundary>
       );
 
     case "limits":
       return (
-        <LimitsPlansSectionWithProps
-          user={user}
-          organizationId={organizationId}
-          projects={projects}
-          projectsCount={projects.length}
-        />
+        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>
+          <LimitsPlansSectionWithProps
+            user={user}
+            organizationId={organizationId}
+            projects={projects}
+            projectsCount={projects.length}
+          />
+        </ManagementBoundary>
       );
 
     case "audit":

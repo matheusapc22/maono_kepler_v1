@@ -1,0 +1,411 @@
+{
+  "base": "d0c9813a2d0fa3f6f19375ee4eb21f4dc389dd9b",
+  "baseHashes": {
+    "src/pages/Projects.tsx": "185108780da08e6a1cba7597977c3599cac26be0da7fd09de29248e3396f21d0",
+    "src/lib/api.ts": "b7092b7665097c6ac82c64e12abbbd15e29faedbdd7d96342c26de58b86a05f1",
+    "functions/_lib/project-list.js": "343c5c6772f20460f19bc51a3956179a0dd0fee8098a270d458543fc20423bd1",
+    "src/pages/Projects/components/ProjectsSection.tsx": "79815635502022b6d2cde864f5ca02708bf813b9f9a808ea4a7183f430bfc9c2",
+    "src/pages/Projects/components/UsersAccessOverviewSection.tsx": "7f33383d74e6374d11e305da32fb49f6cd62e81f595ff0844eebbc0df419d617",
+    "src/pages/Projects/components/LimitsPlansSection.tsx": "9d3a8dba07bbcdac48a9445532470c7fe35bbdc6aa4ea04ab1d5099b96fba3e2",
+    "src/pages/Projects/components/OrganizationSection.tsx": "5107de608d04bd09741ed2f00a2434afe879decf0e288091c767de98ece74dcb",
+    "functions/api/projects/recent.js": "5899804a88b2cb49f0ae66cc607a3285f0890c5dcb048c592777689b5f176b44"
+  },
+  "changes": {
+    "src/pages/Projects.tsx": [
+      {
+        "before": "import {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';\nimport React, { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\nimport { isRegionAccessDenied } from \"../components/loading/region-loading-policy\";\n",
+        "after": "import {\n  catalogValidUntil, catalogView, checkCatalog, currentCatalog, loadCatalogView, patchCatalog,\n} from \"./Projects/project-catalog\";\nimport {sameProject,mergeProjectSnapshot} from './Projects/project-snapshot';\nimport React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from \"react\";\nimport { isRegionAccessDenied } from \"../components/loading/region-loading-policy\";\n"
+      },
+      {
+        "before": "import AuditShortcutSection from \"./Projects/components/AuditShortcutSection\";\nimport { SectionBoundary } from \"../lib/SectionBoundary\";\nimport { invalidateSection } from \"../lib/section-cache\";\nimport DocumentsSection from \"./Projects/components/DocumentsSection\";\n",
+        "after": "import AuditShortcutSection from \"./Projects/components/AuditShortcutSection\";\nimport { ManagementBoundary } from \"../lib/ManagementBoundary\";\nimport { SectionBoundary } from \"../lib/SectionBoundary\";\nimport { invalidateSection, useSectionCache } from \"../lib/section-cache\";\nimport DocumentsSection from \"./Projects/components/DocumentsSection\";\n"
+      },
+      {
+        "before": "import {\n  fetchProjects,\n  setProjectFavorite,\n",
+        "after": "import {\n  setProjectFavorite,\n"
+      },
+      {
+        "before": "  canProjectEdit: (project: ProjectListItem) => boolean;\n  onProjectUpdated: (project: ProjectListItem) => void;\n};\n",
+        "after": "  canProjectEdit: (project: ProjectListItem) => boolean;\n  onProjectUpdated: (project: ProjectListItem, metadata?: boolean) => void;\n};\n"
+      },
+      {
+        "before": "  const activeOrganizationKey = String(activeOrganizationId ?? \"\");\n  const activeOrganizationKeyRef = useRef(activeOrganizationKey);\n",
+        "after": "  const activeOrganizationKey = String(activeOrganizationId ?? \"\");\n  const catalogCache = useSectionCache(\"projects\", activeOrganizationId, user);\n  const catalogRevision = catalogCache.revision;\n  const [accessEpoch, setAccessEpoch] = useState(0);\n  const activeOrganizationKeyRef = useRef(activeOrganizationKey);\n"
+      },
+      {
+        "before": "  }\n  useEffect(() => {\n    // Drop optimistic results from the previous session context.\n",
+        "after": "  }\n  useLayoutEffect(() => {\n    // Drop optimistic results from the previous session context.\n"
+      },
+      {
+        "before": "    setProjectActionError(null);\n  }, [activeOrganizationKey]);\n\n  const loadProjectSection = useCallback(\n    async (section: ProjectSectionKey) => {\n      if (!activeOrganizationId) {\n",
+        "after": "    setProjectActionError(null);\n    favoriteContextEpochRef.current.value += 1;\n    setProjectsContextKey(null);\n    setAllProjectsReadState(null);\n    setProjectDataKey(null);\n    setLoadedProjectSection(null);\n    setAllProjects([]);\n    setProjectItems([]);\n  }, [activeOrganizationKey, catalogCache]);\n\n  const loadProjectSection = useCallback(\n    async (section: ProjectSectionKey, mode: \"enter\" | \"view\" | \"verify\" | \"retry\" = \"enter\") => {\n      if (!activeOrganizationId) {\n"
+      },
+      {
+        "before": "      const requestFavoriteOverrides = new Map(favoriteOverridesRef.current);\n      setProjectsContextKey(requestOrganizationKey);\n      setProjectsLoading(true);\n      setProjectsError(null);\n\n      try {\n        const projects = await fetchProjects(section, {\n          signal: controller.signal,\n        });\n\n        if (\n          requestSequence !== projectsRequestSequenceRef.current ||\n          requestOrganizationKey !== activeOrganizationKeyRef.current\n        ) {\n          return;\n        }\n\n        const overrides = new Map([...requestFavoriteOverrides, ...favoriteOverridesRef.current]);\n",
+        "after": "      const requestFavoriteOverrides = new Map(favoriteOverridesRef.current);\n      const current = () => requestSequence === projectsRequestSequenceRef.current &&\n        requestOrganizationKey === activeOrganizationKeyRef.current && !controller.signal.aborted;\n      function install(projects: ProjectListItem[], all?: ProjectListItem[]) {\n        const overrides = new Map([...requestFavoriteOverrides, ...favoriteOverridesRef.current]);\n"
+      },
+      {
+        "before": "        }\n        if (section === \"all\") {\n          setAllProjects(reconciled);\n          setAllProjectsReadState({ organizationKey: requestOrganizationKey, status: \"ready\" });\n",
+        "after": "        }\n        if (section === \"all\" || all) {\n          setAllProjects(section === \"all\" ? reconciled : all ?? []);\n          setAllProjectsReadState({ organizationKey: requestOrganizationKey, status: \"ready\" });\n"
+      },
+      {
+        "before": "        setLoadedProjectSection(section);\n      } catch (requestFailure) {\n",
+        "after": "        setLoadedProjectSection(section);\n        setProjectsLoading(false);\n        setProjectsError(null);\n      }\n      const forgetAccess = () => {\n        catalogCache.clear(\"catalog\");\n        favoriteContextEpochRef.current.value += 1;\n        favoriteOverridesRef.current.clear();\n        requestFavoriteOverrides.clear();\n        setFavoriteBusySlugs({});\n        setProjectActionError(null);\n        setAllProjects([]);\n        setAllProjectsReadState({ organizationKey: requestOrganizationKey, status: \"denied\" });\n        setProjectItems([]);\n        setProjectDataKey(null);\n        setAccessEpoch(x => x + 1);\n      };\n      setProjectsContextKey(requestOrganizationKey);\n      if (mode === \"retry\") catalogCache.clear(\"catalog\");\n      const snapshot = currentCatalog(catalogCache);\n      const saved = section === \"favorites\" && snapshot?.membership.favoriteIds === null ? undefined : snapshot;\n      // A degraded favorites response cannot extend the validity of a previous\n      // catalog. Renew the baseline once when its deadline is reached.\n      if (snapshot && !saved && Date.now() >= catalogValidUntil(snapshot)) catalogCache.clear(\"catalog\");\n      const reusable = saved && Date.now() < catalogValidUntil(saved);\n      try {\n        if (saved) {\n          if (saved.membership.favoriteIds === null) setProjectActionError(\"Favoritos indisponíveis. Tente novamente em instantes.\");\n          if (reusable && (mode === \"enter\" || mode === \"view\")) {\n            install(catalogView(saved, section), saved.projects);\n            // Rapid navigation between projections of the same catalog does\n            // not need a new version scan for each click.\n            if (mode === \"view\" && Date.now() - saved.checked < 10_000) return;\n          }\n          if (!reusable) {\n            setProjectsLoading(true);\n            if (mode !== \"verify\" || Date.now() >= saved.expires) {\n              setProjectItems([]);\n              setProjectDataKey(null);\n            }\n          }\n          let state;\n          try {\n            state = await checkCatalog(catalogCache, activeOrganizationId, saved);\n          } catch (error) {\n            if (!current()) return;\n            if (isRegionAccessDenied(error) || (error as { status?: number })?.status === 404) throw error;\n            // A conventional GET is also an authorization check. Never keep\n            // reusing an unverified catalog after a failed version request.\n            state = \"content\";\n          }\n          if (!current() || currentCatalog(catalogCache) !== saved) return;\n          if (state === \"same\") {\n            if (!reusable) install(catalogView(saved, section), saved.projects);\n            return;\n          }\n          if (state === \"access\") forgetAccess();\n          catalogCache.clear(\"catalog\");\n        }\n        setProjectsLoading(true);\n        setProjectsError(null);\n        const result = await loadCatalogView(catalogCache, activeOrganizationId, section, controller.signal);\n        if (!current()) return;\n        install(result.projects, result.catalog?.projects);\n        if (result.favoritesUnavailable) setProjectActionError(\"Favoritos indisponíveis. Tente novamente em instantes.\");\n      } catch (requestFailure) {\n"
+      },
+      {
+        "before": "        const status = Number(failure?.status || 0);\n        const accessDenied = isRegionAccessDenied(requestFailure);\n        const transient = !accessDenied && (status === 0 || status >= 500 || [408, 425, 429].includes(status));\n        const retainCurrentData = transient && projectDataKeyRef.current === requestDataKey;\n        if (!retainCurrentData) {\n",
+        "after": "        const status = Number(failure?.status || 0);\n        const accessDenied = isRegionAccessDenied(requestFailure) || status === 404;\n        if (accessDenied) forgetAccess();\n        const transient = !accessDenied && (status === 0 || status >= 500 || [408, 425, 429].includes(status));\n        const retainCurrentData = transient && (!saved || Date.now() < saved.expires) && projectDataKeyRef.current === requestDataKey;\n        if (!retainCurrentData) {\n"
+      },
+      {
+        "before": "    },\n    [activeOrganizationId],\n  );\n\n  useEffect(() => {\n    if (!loading && authenticated && isProjectSection(sidebarSection)) {\n      void loadProjectSection(sidebarSection);\n    }\n",
+        "after": "    },\n    [activeOrganizationId, catalogCache],\n  );\n\n  const inCatalog = useRef(false);\n  useLayoutEffect(() => {\n    if (!loading && authenticated && isProjectSection(sidebarSection)) {\n      void loadProjectSection(sidebarSection, inCatalog.current ? \"view\" : \"enter\");\n      inCatalog.current = true;\n    } else {\n      inCatalog.current = false;\n    }\n"
+      },
+      {
+        "before": "    };\n  }, [authenticated, loadProjectSection, loading, sidebarSection]);\n\n",
+        "after": "    };\n  }, [authenticated, loadProjectSection, loading, sidebarSection, catalogRevision]);\n\n  useEffect(() => {\n    if (!authenticated || loading || !isProjectSection(sidebarSection)) return;\n    let timer: number | undefined;\n    let active = true;\n    let checking = false;\n    const schedule = () => {\n      const data = currentCatalog(catalogCache);\n      if (!active || !data || document.hidden) return;\n      window.clearTimeout(timer);\n      timer = window.setTimeout(verify, Math.max(100, catalogValidUntil(data) - Date.now()));\n    };\n    async function verify() {\n      if (document.hidden || checking || projectsRequestControllerRef.current ||\n          !isProjectSection(sidebarSection) || !currentCatalog(catalogCache)) {\n        if (!document.hidden && !checking) schedule();\n        return;\n      }\n      checking = true;\n      try { await loadProjectSection(sidebarSection, \"verify\"); }\n      finally { checking = false; schedule(); }\n    }\n    schedule();\n    window.addEventListener(\"focus\", verify);\n    document.addEventListener(\"visibilitychange\", verify);\n    return () => {\n      active = false;\n      window.clearTimeout(timer);\n      window.removeEventListener(\"focus\", verify);\n      document.removeEventListener(\"visibilitychange\", verify);\n    };\n  }, [authenticated, loading, sidebarSection, catalogCache, loadProjectSection, projectItems, projectsLoading]);\n\n"
+      },
+      {
+        "before": "    projectsContextKey === activeOrganizationKey;\n  const projectPresentation = useInitialLoadingPresentation({\n",
+        "after": "    projectsContextKey === activeOrganizationKey;\n  const prepared = isProjectSection(sidebarSection) && currentCatalog(catalogCache);\n  const hasUsableCatalog = Boolean(prepared && Date.now() < catalogValidUntil(prepared) &&\n    (sidebarSection !== \"favorites\" || prepared.membership.favoriteIds !== null));\n  const projectPresentation = useInitialLoadingPresentation({\n"
+      },
+      {
+        "before": "      (projectsLoading || (loadedProjectSection !== sidebarSection && !projectsError)),\n    hasData: projectContextIsCurrent && projectDataKey === JSON.stringify([activeOrganizationKey, sidebarSection]),\n    scopeKey: JSON.stringify([user?.id, activeOrganizationKey, sidebarSection]),\n",
+        "after": "      (projectsLoading || (loadedProjectSection !== sidebarSection && !projectsError)),\n    hasData: hasUsableCatalog || (projectContextIsCurrent && projectDataKey === JSON.stringify([activeOrganizationKey, sidebarSection])),\n    scopeKey: JSON.stringify([user?.id, activeOrganizationKey, sidebarSection]),\n"
+      },
+      {
+        "before": "  const handleProjectUpdated = useCallback(\n    (updatedProject: ProjectListItem) => {\n      invalidateSection(\"files\");\n      setAllProjects((current) =>\n",
+        "after": "  const handleProjectUpdated = useCallback(\n    (updatedProject: ProjectListItem, metadata = false) => {\n      patchCatalog(catalogCache, updatedProject);\n      if (metadata) {\n        invalidateSection(\"files\");\n        // Membership of Recentes is server-defined, including after a rename.\n        catalogCache.invalidate(\"catalog\");\n      }\n      setAllProjects((current) =>\n"
+      },
+      {
+        "before": "    },\n    [],\n  );\n",
+        "after": "    },\n    [catalogCache],\n  );\n"
+      },
+      {
+        "before": "      favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite, pending: false, project: snapshot });\n      setAllProjects(current => mergeProjectSnapshot(current, snapshot));\n",
+        "after": "      favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite, pending: false, project: snapshot });\n      patchCatalog(catalogCache, snapshot);\n      setAllProjects(current => mergeProjectSnapshot(current, snapshot));\n"
+      },
+      {
+        "before": "              <ProjectsSectionWithMetadata\n                key={`${activeOrganizationKey}:${sidebarSection}`}\n                section={sidebarSection}\n",
+        "after": "              <ProjectsSectionWithMetadata\n                key={`${catalogCache.scope}:${sidebarSection}:${accessEpoch}`}\n                cache={catalogCache}\n                section={sidebarSection}\n"
+      },
+      {
+        "before": "                onProjectUpdated={handleProjectUpdated}\n                onRetry={() => loadProjectSection(sidebarSection)}\n              />\n",
+        "after": "                onProjectUpdated={handleProjectUpdated}\n                onRetry={() => loadProjectSection(sidebarSection, \"retry\")}\n              />\n"
+      },
+      {
+        "before": "      return (\n        <UsersAccessSectionWithProps\n          onHome={onHome}\n          user={user}\n          organizationId={organizationId}\n          projects={projects}\n        />\n      );\n",
+        "after": "      return (\n        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>\n          <UsersAccessSectionWithProps\n            onHome={onHome}\n            user={user}\n            organizationId={organizationId}\n            projects={projects}\n          />\n        </ManagementBoundary>\n      );\n"
+      },
+      {
+        "before": "      return (\n        <OrganizationSectionWithProps\n          user={user}\n          organizationId={organizationId}\n          projects={projects}\n          projectsCount={projects.length}\n        />\n      );\n",
+        "after": "      return (\n        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>\n          <OrganizationSectionWithProps\n            user={user}\n            organizationId={organizationId}\n            projects={projects}\n            projectsCount={projects.length}\n          />\n        </ManagementBoundary>\n      );\n"
+      },
+      {
+        "before": "      return (\n        <LimitsPlansSectionWithProps\n          user={user}\n          organizationId={organizationId}\n          projects={projects}\n          projectsCount={projects.length}\n        />\n      );\n",
+        "after": "      return (\n        <ManagementBoundary section={section} organizationId={organizationId} user={accessControlUser}>\n          <LimitsPlansSectionWithProps\n            user={user}\n            organizationId={organizationId}\n            projects={projects}\n            projectsCount={projects.length}\n          />\n        </ManagementBoundary>\n      );\n"
+      }
+    ],
+    "src/lib/api.ts": [
+      {
+        "before": "\nexport function listOrganizationUsers(organizationId: number | string) {\n  return requestJson<{ ok: boolean; users: OrganizationUser[] }>(\n    `${organizationPath(organizationId)}/users`,\n  );\n",
+        "after": "\nexport function listOrganizationUsers(organizationId: number | string, signal?: AbortSignal) {\n  return requestJson<{ ok: boolean; users: OrganizationUser[] }>(\n    `${organizationPath(organizationId)}/users`,\n    { signal, cache: \"no-store\" },\n  );\n"
+      },
+      {
+        "before": "\nexport function getOrganization(organizationId: number | string) {\n  return requestJson<{ ok: boolean; organization: OrganizationDetails }>(\n    organizationPath(organizationId),\n  );\n",
+        "after": "\nexport function getOrganization(organizationId: number | string, signal?: AbortSignal) {\n  return requestJson<{ ok: boolean; organization: OrganizationDetails }>(\n    organizationPath(organizationId),\n    { signal, cache: \"no-store\" },\n  );\n"
+      },
+      {
+        "before": "\nexport function getOrganizationLimits(organizationId: number | string) {\n  return requestJson<{\n",
+        "after": "\nexport function getOrganizationLimits(organizationId: number | string, signal?: AbortSignal) {\n  return requestJson<{\n"
+      },
+      {
+        "before": "    pendingRequests: OrganizationLimitRequest[];\n  }>(`${organizationPath(organizationId)}/limits`);\n}\n",
+        "after": "    pendingRequests: OrganizationLimitRequest[];\n  }>(`${organizationPath(organizationId)}/limits`, { signal, cache: \"no-store\" });\n}\n"
+      }
+    ],
+    "functions/_lib/project-list.js": [
+      {
+        "before": "\nconst PUBLIC_PROJECT_COLUMNS = `\n  projects.id,\n",
+        "after": "\n// Revisions cover the metadata, lifecycle and preview versions that change\n// with writes. Keep descriptions and config details out of background reads.\nconst CATALOG_REVISION_COLUMNS = `\n  projects.id,\n"
+      },
+      {
+        "before": "  projects.slug,\n  projects.description,\n  projects.organization_id,\n",
+        "after": "  projects.slug,\n  projects.organization_id,\n"
+      },
+      {
+        "before": "  projects.lifecycle_updated_at,\n  projects.config_checksum_algorithm,\n  projects.config_schema,\n  projects.config_schema_version,\n  projects.config_size_bytes,\n  projects.preview_status,\n",
+        "after": "  projects.lifecycle_updated_at,\n  projects.preview_status,\n"
+      },
+      {
+        "before": "  updater.name AS updater_current_name\n`;\n",
+        "after": "  updater.name AS updater_current_name\n`;\n\nconst PUBLIC_PROJECT_COLUMNS = `\n  ${CATALOG_REVISION_COLUMNS},\n  projects.description,\n  projects.config_checksum_algorithm,\n  projects.config_schema,\n  projects.config_schema_version,\n  projects.config_size_bytes\n`;\n"
+      },
+      {
+        "before": "    ...publicProjectPreview(project),\n    favorite: favoriteProjectIds.has(Number(id)),\n  };\n",
+        "after": "    ...publicProjectPreview(project),\n    favorite: favoriteProjectIds?.has(Number(id)),\n  };\n"
+      },
+      {
+        "before": "\nfunction sortByUpdatedAtDesc(projects) {\n  return [...projects].sort((left, right) => {\n",
+        "after": "\nexport function sortByUpdatedAtDesc(projects) {\n  return [...projects].sort((left, right) => {\n"
+      },
+      {
+        "before": "\nfunction isRecentProject(project, days = 5) {\n  const reference = project.updatedAt || project.createdAt;\n\n  if (!reference) {\n    return false;\n  }\n\n  const timestamp = Date.parse(reference);\n\n  if (Number.isNaN(timestamp)) {\n    return false;\n  }\n\n  return Date.now() - timestamp <= days * 24 * 60 * 60 * 1000;\n}\n",
+        "after": "\nexport function recentProjectExpiry(project) {\n  const reference = project.updatedAt || project.createdAt;\n\n  const timestamp = reference ? Date.parse(reference) : NaN;\n  // The original five-day interval includes the last millisecond.\n  return Number.isFinite(timestamp) ? timestamp + 5 * 86400000 + 1 : 0;\n}\n"
+      },
+      {
+        "before": "  try {\n    const { results } = await env.DB.prepare(\n      `SELECT project_id\n",
+        "after": "  try {\n    const { results, success } = await env.DB.prepare(\n      `SELECT project_id\n"
+      },
+      {
+        "before": "\n    return new Set((results || []).map((row) => Number(row.project_id)));\n  } catch (error) {\n    console.warn(\"[Maono projects] favorite_projects indisponível:\", error.message);\n    return new Set();\n  }\n",
+        "after": "\n    if (success === false || !Array.isArray(results)) throw new Error(\"Incomplete favorites\");\n    return new Set(results.map((row) => Number(row.project_id)));\n  } catch {\n    return null;\n  }\n"
+      },
+      {
+        "before": "async function withMetadataAccess(env, user, projects, favoriteIds) {\n  if (!projects?.length) return [];\n  const project = projects[0];\n",
+        "after": "async function withMetadataAccess(env, user, projects, favoriteIds) {\n  if (!projects?.length) return projectRows([], !favoriteIds);\n  const project = projects[0];\n"
+      },
+      {
+        "before": "  }\n  return projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)\n    .map(item => ({ ...item, canEditMetadata: all || granted.has(item.id) }));\n}\n\nexport async function listProjectsForActiveOrganization(env, user) {\n  const role = normalizeRole(user?.role);\n",
+        "after": "  }\n  const rows = projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)\n    .map(item => ({ ...item, canEditMetadata: all || granted.has(item.id) }));\n  return projectRows(rows, !favoriteIds);\n}\n\n// Only the public versions and identity fields consumed by projectCatalog.\n// D1 returns column names on every object row. Pack these values in a stable\n// tuple so hundreds of identical property names need not cross the binding.\n// Keep one tuple per project rather than one unbounded aggregate for a tenant.\nconst REVISION_FIELDS = [\n  \"id\", \"name\", \"slug\", \"organization_id\", \"organization_name\", \"organization_slug\",\n  \"created_by\", \"created_by_name_snapshot\", \"creator_current_name\",\n  \"updated_by\", \"updated_by_name_snapshot\", \"updater_current_name\",\n  \"metadata_version\", \"active\", \"created_at\", \"updated_at\",\n  \"config_revision\", \"lifecycle_state\", \"lifecycle_version\",\n  \"preview_status\", \"preview_revision\", \"preview_updated_at\", \"preview_attempts\",\n  \"preview_artifact_id\", \"preview_job_state\", \"access_level\",\n];\n\nasync function readCatalogRows(env, query, bindings, revisionOnly) {\n  const sql = revisionOnly\n    ? `SELECT json_array(${REVISION_FIELDS.join(\",\")}) AS payload FROM (${query})`\n    : query;\n  const { results, success } = await env.DB.prepare(sql).bind(...bindings).all();\n  if (success === false || !Array.isArray(results)) throw new Error(\"Incomplete project list\");\n  if (!revisionOnly) return results;\n  return results.map(({ payload }) => {\n    const values = JSON.parse(payload);\n    if (!Array.isArray(values) || values.length !== REVISION_FIELDS.length) {\n      throw new Error(\"Incomplete project revision\");\n    }\n    const row = {};\n    for (let i = 0; i < values.length; i++) row[REVISION_FIELDS[i]] = values[i];\n    return row;\n  });\n}\n\n// Keep the historical array contract even when the optional relation is\n// missing. The endpoint reports availability separately from the rows,\n// including when an authorized empty view has no individual favorite flags.\nfunction projectRows(rows, favoritesUnavailable) {\n  if (favoritesUnavailable) Object.defineProperty(rows, \"favoritesUnavailable\", { value: true });\n  return rows;\n}\n\nexport async function listProjectsForActiveOrganization(env, user, { revisionOnly = false, requireFavorites = false } = {}) {\n  const role = normalizeRole(user?.role);\n"
+      },
+      {
+        "before": "  const favoriteIds = await listFavoriteIdsForUser(env, user.id);\n\n  if (role === \"super_admin\") {\n    const { results } = await env.DB.prepare(\n      `SELECT\n        ${PUBLIC_PROJECT_COLUMNS},\n        ${await previewProjectSelect(env)},\n",
+        "after": "  const favoriteIds = await listFavoriteIdsForUser(env, user.id);\n  if (!favoriteIds && requireFavorites) {\n    throw Object.assign(new Error(\"Não foi possível carregar os favoritos.\"), {\n      status: 503, code: \"PROJECTS_FAVORITES_UNAVAILABLE\",\n    });\n  }\n  const columns = revisionOnly ? CATALOG_REVISION_COLUMNS : PUBLIC_PROJECT_COLUMNS;\n  if (role === \"super_admin\") {\n    const rows = await readCatalogRows(env,\n      `SELECT\n        ${columns},\n        ${await previewProjectSelect(env)},\n"
+      },
+      {
+        "before": "       ORDER BY projects.updated_at DESC, projects.name ASC`,\n    )\n      .bind(activeOrganizationId)\n      .all();\n\n    return withMetadataAccess(env, user, results, favoriteIds);\n  }\n\n  const { results } = await env.DB.prepare(\n    `SELECT\n      ${PUBLIC_PROJECT_COLUMNS},\n        ${await previewProjectSelect(env)},\n",
+        "after": "       ORDER BY projects.updated_at DESC, projects.name ASC`,\n      [activeOrganizationId], revisionOnly,\n    );\n    return withMetadataAccess(env, user, rows, favoriteIds);\n  }\n\n  const rows = await readCatalogRows(env,\n    `SELECT\n      ${columns},\n        ${await previewProjectSelect(env)},\n"
+      },
+      {
+        "before": "     ORDER BY projects.updated_at DESC, projects.name ASC`,\n  )\n    .bind(user.id, activeOrganizationId)\n    .all();\n\n  return withMetadataAccess(env, user, results, favoriteIds);\n}\n",
+        "after": "     ORDER BY projects.updated_at DESC, projects.name ASC`,\n    [user.id, activeOrganizationId], revisionOnly,\n  );\n  return withMetadataAccess(env, user, rows, favoriteIds);\n}\n"
+      },
+      {
+        "before": "  const projects = await listProjectsForActiveOrganization(env, user);\n  return sortByUpdatedAtDesc(\n    projects.filter((project) => isRecentProject(project)),\n  );\n}\n",
+        "after": "  const projects = await listProjectsForActiveOrganization(env, user);\n  const now = Date.now();\n  const recent = projects.filter((project) => recentProjectExpiry(project) > now);\n  return projectRows(sortByUpdatedAtDesc(recent), projects.favoritesUnavailable);\n}\n"
+      },
+      {
+        "before": "export async function listFavoriteProjectsForActiveOrganization(env, user) {\n  const projects = await listProjectsForActiveOrganization(env, user);\n  return sortByUpdatedAtDesc(\n",
+        "after": "export async function listFavoriteProjectsForActiveOrganization(env, user) {\n  const projects = await listProjectsForActiveOrganization(env, user, { requireFavorites: true });\n  return sortByUpdatedAtDesc(\n"
+      }
+    ],
+    "src/pages/Projects/components/ProjectsSection.tsx": [
+      {
+        "before": "import { subscribePreviewStatus } from \"./preview-status-polling\";\n",
+        "after": "import type { SectionCache } from \"../../../lib/section-cache\";\nimport { subscribePreviewStatus } from \"./preview-status-polling\";\n"
+      },
+      {
+        "before": "  useEffect,\n  useMemo,\n",
+        "after": "  useEffect,\n  useLayoutEffect,\n  useMemo,\n"
+      },
+      {
+        "before": "\ntype ProjectsSectionProps = {\n  section: ProjectSectionKey;\n",
+        "after": "\ntype ProjectView = { filters: ProjectPageFilters; page: number; size: number };\ntype ProjectsSectionProps = {\n  cache?: SectionCache;\n  section: ProjectSectionKey;\n"
+      },
+      {
+        "before": "  onFavoriteToggle: (project: ProjectListItem) => void | Promise<void>;\n  onProjectUpdated: (project: ProjectListItem) => void;\n  onRetry?: () => void;\n",
+        "after": "  onFavoriteToggle: (project: ProjectListItem) => void | Promise<void>;\n  onProjectUpdated: (project: ProjectListItem, metadata?: boolean) => void;\n  onRetry?: () => void;\n"
+      },
+      {
+        "before": "  section,\n  projects,\n",
+        "after": "  section,\n  cache,\n  projects,\n"
+      },
+      {
+        "before": "}) => {\n  const [draftFilters, setDraftFilters] = useState<ProjectPageFilters>({ ...DEFAULT_PROJECT_FILTERS, search: searchQuery });\n  const [appliedFilters, setAppliedFilters] = useState<ProjectPageFilters>({ ...DEFAULT_PROJECT_FILTERS, search: searchQuery });\n  const [currentPage, setCurrentPage] = useState(1);\n  const [pageSize, setPageSize] = useState(10);\n  const initialPreviewCount = useSkeletonCount({ layout: \"grid\", pageSize });\n",
+        "after": "}) => {\n  const viewKey = \"ui:projects:\" + section;\n  const [saved] = useState(() => cache?.peek<ProjectView>(viewKey));\n  const [appliedFilters, setAppliedFilters] = useState<ProjectPageFilters>(() => ({\n    ...(saved?.filters ?? DEFAULT_PROJECT_FILTERS), search: searchQuery,\n  }));\n  const [draftFilters, setDraftFilters] = useState<ProjectPageFilters>(appliedFilters);\n  const [currentPage, setCurrentPage] = useState(() => saved?.filters.search === searchQuery ? saved.page : 1);\n  const [pageSize, setPageSize] = useState(saved?.size ?? 10);\n  const lastSearch = useRef(searchQuery);\n  const initialPreviewCount = useSkeletonCount({ layout: \"grid\", pageSize });\n"
+      },
+      {
+        "before": "  useEffect(() => {\n    setDraftFilters(current => ({ ...current, search: searchQuery }));\n",
+        "after": "  useEffect(() => {\n    if (lastSearch.current === searchQuery) return;\n    lastSearch.current = searchQuery;\n    setDraftFilters(current => ({ ...current, search: searchQuery }));\n"
+      },
+      {
+        "before": "  useEffect(() => {\n    setCurrentPage(pagination.page);\n  }, [pagination.page]);\n  const visibleProjects = pagination.items;\n",
+        "after": "  useEffect(() => {\n    if (loaded) setCurrentPage(pagination.page);\n  }, [loaded, pagination.page]);\n  useLayoutEffect(() => {\n    if (!loaded) return;\n    cache?.put<ProjectView>(viewKey, {\n      filters: { ...appliedFilters, search: searchQuery }, page: pagination.page, size: pageSize,\n    });\n  }, [cache, viewKey, loaded, appliedFilters, searchQuery, pagination.page, pageSize]);\n  const visibleProjects = pagination.items;\n"
+      },
+      {
+        "before": "  const workspaceRef = useRef<HTMLDivElement | null>(null);\n  const returnFocusRef = useRef<HTMLElement | null>(null);\n",
+        "after": "  const workspaceRef = useRef<HTMLDivElement | null>(null);\n  useLayoutEffect(() => {\n    if (!cache || !loaded || contentPending) return;\n    const mobile = window.matchMedia(\"(max-width: 760px)\").matches;\n    const main = mobile ? document.scrollingElement : workspaceRef.current?.closest<HTMLElement>(\".mm-projects-main\");\n    if (!main) return;\n    const key = viewKey + \":scroll\";\n    const position = cache.peek<{ page: number; top: number; filters: ProjectPageFilters; size: number }>(key);\n    if (position && position.page === pagination.page && position.size === pageSize &&\n        position.filters.search === searchQuery && position.filters.status === appliedFilters.status &&\n        position.filters.order === appliedFilters.order) main.scrollTop = position.top;\n    const remember = () => cache.put(key, {\n      top: main.scrollTop, filters: { ...appliedFilters, search: searchQuery }, page: pagination.page, size: pageSize,\n    });\n    const target = mobile ? window : main;\n    target.addEventListener(\"scroll\", remember, { passive: true });\n    return () => target.removeEventListener(\"scroll\", remember);\n  }, [cache, loaded, contentPending, viewKey, pagination.page, pageSize, appliedFilters, searchQuery]);\n  const returnFocusRef = useRef<HTMLElement | null>(null);\n"
+      },
+      {
+        "before": "          setEditingProject(updatedProject);\n          onProjectUpdated(updatedProject);\n        }}\n",
+        "after": "          setEditingProject(updatedProject);\n          onProjectUpdated(updatedProject, true);\n        }}\n"
+      }
+    ],
+    "src/pages/Projects/components/UsersAccessOverviewSection.tsx": [
+      {
+        "before": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { isRegionAccessDenied, isRegionAuthenticationError } from \"../../../components/loading/region-loading-policy\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport {\n",
+        "after": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { isRegionAuthenticationError } from \"../../../components/loading/region-loading-policy\";\nimport { useSectionCache } from \"../../../lib/section-cache\";\nimport { discardDenied, readLimits, useManagementScroll, type LimitSnapshot } from \"./management-session\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport {\n"
+      },
+      {
+        "before": "\nimport {\n  getOrganizationLimits,\n  listOrganizationUsers,\n  type OrganizationLimits,\n",
+        "after": "\nimport {\n  listOrganizationUsers,\n  type OrganizationLimits,\n"
+      },
+      {
+        "before": "  const role = roleOf(user);\n  if (role === \"super_admin\") return true;\n  if ((role === \"owner\" || role === \"client\") && [\"users.view\", \"limits.view\"].includes(permission)) return true;\n  return userPermissions(user).includes(permission);\n",
+        "after": "  const role = roleOf(user);\n  if (role === \"super_admin\") return true;\n  if (Array.isArray(user?.deniedPermissions) && user.deniedPermissions.includes(permission)) return false;\n  if ((role === \"owner\" || role === \"client\") && [\"users.view\", \"limits.view\"].includes(permission)) return true;\n  return userPermissions(user).includes(permission);\n"
+      },
+      {
+        "before": "function canViewTeam(user: MaonoUser | null): boolean {\n  const role = roleOf(user);\n  return [\"super_admin\", \"admin\", \"owner\", \"client\"].includes(role) || hasPermission(user, \"users.view\");\n}\n",
+        "after": "function canViewTeam(user: MaonoUser | null): boolean {\n  const role = roleOf(user);\n  if (role !== \"super_admin\" && Array.isArray(user?.deniedPermissions) && user.deniedPermissions.includes(\"users.view\")) return false;\n  return [\"super_admin\", \"admin\", \"owner\", \"client\"].includes(role) || hasPermission(user, \"users.view\");\n}\n"
+      },
+      {
+        "before": "};\n\nexport default function UsersAccessOverviewSection({ user, organizationId: organizationIdProp, onHome }: Props) {\n  const organizationId = organizationIdProp ?? fallbackOrganizationId(user);\n  // A new authorization context remounts the workspace before rendering any old\n  // rows, popovers or management targets, including an in-flight prior response.\n  const contextKey = JSON.stringify([organizationId, user?.id, roleOf(user), userPermissions(user)]);\n  return <UsersAccessWorkspace key={contextKey} user={user} organizationId={organizationId} onHome={onHome} />;\n}\n\nfunction UsersAccessWorkspace({ user, organizationId, onHome }: Props) {\n  const [people, setPeople] = useState<OrganizationUser[]>([]);\n  const [limits, setLimits] = useState<OrganizationLimits | null>(null);\n  const [governance, setGovernance] = useState<AccessGovernanceCapabilities | null>(null);\n  const [managementTargetUserId, setManagementTargetUserId] = useState<ApiId | null>(null);\n  const [mapAccessTargetUserId, setMapAccessTargetUserId] = useState<ApiId | null>(null);\n  const [query, setQuery] = useState(\"\");\n  const [status, setStatus] = useState(\"all\");\n  const [profileFilter, setProfileFilter] = useState(\"all\");\n  const [loading, setLoading] = useState(Boolean(organizationId && canViewTeam(user)));\n  const [loaded, setLoaded] = useState(false);\n  const [limitsLoading, setLimitsLoading] = useState(Boolean(organizationId && canViewTeam(user) && hasPermission(user, \"limits.view\")));\n  const [governanceLoading, setGovernanceLoading] = useState(Boolean(organizationId && canViewTeam(user)));\n  const requestRef = useRef(0);\n  const workspaceRef = useRef<HTMLElement>(null);\n  const focusReturnFrameRef = useRef<number | null>(null);\n  const [pagination, setPagination] = useState<UsersPaginationState>({ queryKey: \"\", pageIndex: 0, pageSize: 10 });\n  const [message, setMessage] = useState<{ kind: \"error\" | \"success\"; text: string } | null>(null);\n\n",
+        "after": "};\n\ntype TeamView = { query: string; status: string; profileFilter: string; pagination: UsersPaginationState };\ntype TeamGovernance = Pick<AccessGovernanceCapabilities, \"mode\" | \"canManageAdditionalAccesses\" | \"allowedTargetLevels\">;\n\nexport default function UsersAccessOverviewSection({ user, organizationId: organizationIdProp, onHome }: Props) {\n  const organizationId = organizationIdProp ?? fallbackOrganizationId(user);\n  // A new authorization context remounts the workspace before rendering any old\n  // rows, popovers or management targets, including an in-flight prior response.\n  const contextKey = JSON.stringify([organizationId, user?.id, roleOf(user), userPermissions(user), user?.deniedPermissions, user?.scopes]);\n  return <UsersAccessWorkspace key={contextKey} user={user} organizationId={organizationId} onHome={onHome} />;\n}\n\nfunction UsersAccessWorkspace({ user, organizationId, onHome }: Props) {\n  const cache = useSectionCache(\"management\", organizationId, user);\n  const cacheRevision = cache.revision;\n  const canView = canViewTeam(user);\n  const canReadLimits = canView && hasPermission(user, \"limits.view\") && cache.peek(\"guard:limits\") !== false;\n  const roster = canView && organizationId ? cache.peek<OrganizationUser[]>(\"people\") : undefined;\n  const view = canView && organizationId ? cache.peek<TeamView>(\"ui:team\") : undefined;\n  const [people, setPeople] = useState<OrganizationUser[]>(roster ?? []);\n  const [limits, setLimits] = useState<OrganizationLimits | null>(() =>\n    canReadLimits && organizationId ? cache.peek<LimitSnapshot>(\"limits\")?.limits ?? null : null);\n  const [governance, setGovernance] = useState<TeamGovernance | null>(() =>\n    canView && organizationId ? cache.peek<TeamGovernance>(\"governance\") ?? null : null);\n  const [managementTargetUserId, setManagementTargetUserId] = useState<ApiId | null>(null);\n  const [mapAccessTargetUserId, setMapAccessTargetUserId] = useState<ApiId | null>(null);\n  const [query, setQuery] = useState(view?.query ?? \"\");\n  const [status, setStatus] = useState(view?.status ?? \"all\");\n  const [profileFilter, setProfileFilter] = useState(view?.profileFilter ?? \"all\");\n  const [loading, setLoading] = useState(Boolean(organizationId && canView && !roster));\n  const [loaded, setLoaded] = useState(roster !== undefined);\n  const [limitsLoading, setLimitsLoading] = useState(Boolean(organizationId && canReadLimits && !limits));\n  const [governanceLoading, setGovernanceLoading] = useState(Boolean(organizationId && canView && !governance));\n  const requestRef = useRef(0);\n  const focusReturnFrameRef = useRef<number | null>(null);\n  const [pagination, setPagination] = useState<UsersPaginationState>(view?.pagination ?? { queryKey: \"\", pageIndex: 0, pageSize: 10 });\n  const [message, setMessage] = useState<{ kind: \"error\" | \"success\"; text: string } | null>(null);\n\n"
+      },
+      {
+        "before": "  }, []);\n\n  const canView = canViewTeam(user);\n  const isSuperAdmin = roleOf(user) === \"super_admin\";\n\n",
+        "after": "  }, []);\n\n  const isSuperAdmin = roleOf(user) === \"super_admin\";\n\n"
+      },
+      {
+        "before": "    const clearDeniedContext = (error: unknown) => {\n      if (!current()) return;\n      reportReadError(normalizeUserError(error).message);\n      requestRef.current += 1;\n",
+        "after": "    const clearDeniedContext = (error: unknown) => {\n      if (!current()) return;\n      cache.clear();\n      reportReadError(normalizeUserError(error).message);\n      requestRef.current += 1;\n"
+      },
+      {
+        "before": "      setManagementTargetUserId(null); setMapAccessTargetUserId(null);\n    };\n    setLoading(true);\n    setLimitsLoading(hasPermission(user, \"limits.view\"));\n    setGovernanceLoading(true);\n    setMessage(null);\n    // Requests start together; each region commits as soon as its own data is ready.\n    await Promise.all([\n      listOrganizationUsers(organizationId).then(peopleResult => {\n        if (!current()) return;\n        setPeople(peopleResult.users ?? []);\n        setLoaded(true);\n      }).catch(error => {\n        if (isRegionAccessDenied(error)) clearDeniedContext(error);\n        else reportReadError(normalizeUserError(error).message);\n      })\n        .finally(() => { if (current()) setLoading(false); }),\n      hasPermission(user, \"limits.view\")\n        ? getOrganizationLimits(organizationId).then(limitResult => {\n          if (current()) setLimits(limitResult?.limits ?? null);\n        }).catch(error => {\n          if (isRegionAuthenticationError(error)) { clearDeniedContext(error); return; }\n          if (current() && isRegionAccessDenied(error)) setLimits(null);\n          reportReadError(\"Os limites não puderam ser atualizados. A equipe continua disponível para consulta.\");\n        })\n          .finally(() => { if (current()) setLimitsLoading(false); })\n        : Promise.resolve(null),\n      loadAccessGovernance(organizationId).then(governanceResult => {\n        if (current()) setGovernance(governanceResult);\n      }).catch(error => {\n",
+        "after": "      setManagementTargetUserId(null); setMapAccessTargetUserId(null);\n    };\n    setLoading(!cache.peek(\"people\"));\n    setLimitsLoading(canReadLimits && !cache.peek(\"limits\"));\n    setGovernanceLoading(!cache.peek(\"governance\"));\n    setMessage(null);\n    // Requests start together; each region commits as soon as its own data is ready.\n    await Promise.all([\n      cache.read(\"people\", async signal => {\n        const result = await listOrganizationUsers(organizationId, signal);\n        if (!result.ok || !Array.isArray(result.users) ||\n            result.users.some(item => String(item.organizationId) !== String(organizationId))) {\n          throw new Error(\"Não foi possível confirmar a equipe desta organização.\");\n        }\n        // Keep only fields used by the list, its filters and its action gates.\n        return result.users.map(({ id, organizationId, name, email, role, accessLevel, active, permissions, updatedAt, createdAt }) =>\n          ({ id, organizationId, name, email, role, accessLevel, active, permissions, updatedAt, createdAt }));\n      }).then(result => {\n        if (!current()) return;\n        setPeople(result);\n        setLoaded(true);\n      }).catch(error => {\n        if (!current()) return;\n        if (discardDenied(cache, \"people\", error)) clearDeniedContext(error);\n        else reportReadError(normalizeUserError(error).message);\n      })\n        .finally(() => { if (current()) setLoading(false); }),\n      canReadLimits\n        ? readLimits(cache, organizationId).then(limitResult => {\n          if (current()) setLimits(limitResult?.limits ?? null);\n        }).catch(error => {\n          if (isRegionAuthenticationError(error)) { clearDeniedContext(error); return; }\n          if (current() && discardDenied(cache, \"limits\", error)) setLimits(null);\n          reportReadError(\"Os limites não puderam ser atualizados. A equipe continua disponível para consulta.\");\n        })\n          .finally(() => { if (current()) setLimitsLoading(false); })\n        : Promise.resolve(null),\n      cache.read<TeamGovernance>(\"governance\", async signal => {\n        const result = await loadAccessGovernance(organizationId, signal);\n        if (String(result.organizationId) !== String(organizationId) || !Array.isArray(result.allowedTargetLevels)) {\n          throw new Error(\"Não foi possível confirmar as configurações de acesso.\");\n        }\n        const { mode, canManageAdditionalAccesses, allowedTargetLevels } = result;\n        return { mode, canManageAdditionalAccesses, allowedTargetLevels };\n      }).then(governanceResult => {\n        if (current()) setGovernance(governanceResult);\n      }).catch(error => {\n"
+      },
+      {
+        "before": "      }).finally(() => { if (current()) setGovernanceLoading(false); }),\n    ]);\n  }, [canView, organizationId, user]);\n\n  useEffect(() => {\n    void load();\n    return () => { requestRef.current += 1; };\n  }, [load]);\n\n  const delegatedAlternative = Boolean(\n    governance?.mode === \"organization\" && governance.canManageAdditionalAccesses,\n  );\n\n",
+        "after": "      }).finally(() => { if (current()) setGovernanceLoading(false); }),\n    ]);\n  }, [cache, canView, canReadLimits, organizationId]);\n\n  useEffect(() => {\n    void load();\n    return () => { requestRef.current += 1; };\n  }, [load, cacheRevision]);\n\n  const refreshPeople = useCallback(() => cache.invalidate(\"people\"), [cache]);\n\n  const delegatedAlternative = Boolean(\n    !governanceLoading && governance?.mode === \"organization\" && governance.canManageAdditionalAccesses,\n  );\n\n"
+      },
+      {
+        "before": "  const page = paginateUsers(filtered, resolvedPagination.pageIndex, resolvedPagination.pageSize);\n  const hasFilters = Boolean(query || status !== \"all\" || profileFilter !== \"all\");\n  useEffect(() => { setPagination(current => reconcileUsersPagination(current, queryKey, filtered.length)); }, [queryKey, filtered.length]);\n  function changePage(pageIndex: number, pageSize: number = page.pageSize) { setPagination({ queryKey, pageIndex, pageSize }); }\n\n",
+        "after": "  const page = paginateUsers(filtered, resolvedPagination.pageIndex, resolvedPagination.pageSize);\n  const hasFilters = Boolean(query || status !== \"all\" || profileFilter !== \"all\");\n  const workspaceRef = useManagementScroll(cache, \"users\", visiblePeople, JSON.stringify([queryKey, page.pageIndex, page.pageSize]));\n  useEffect(() => {\n    // Preserve the selected page while the roster is unavailable. Clamp only\n    // once the authorized result (including a valid empty list) is known.\n    if (!loaded) return;\n    const next = reconcileUsersPagination(pagination, queryKey, filtered.length);\n    setPagination(next);\n    cache.put<TeamView>(\"ui:team\", { query, status, profileFilter, pagination: next });\n  }, [cache, loaded, query, status, profileFilter, pagination, queryKey, filtered.length]);\n  function changePage(pageIndex: number, pageSize: number = page.pageSize) { setPagination({ queryKey, pageIndex, pageSize }); }\n\n"
+      },
+      {
+        "before": "          mode=\"delegated\"\n          onClose={() => { setManagementTargetUserId(null); restorePersonActionFocus(managementTargetUserId); }}\n          onSaved={load}\n        />\n      )}\n",
+        "after": "          mode=\"delegated\"\n          onClose={() => { setManagementTargetUserId(null); restorePersonActionFocus(managementTargetUserId); }}\n          onSaved={refreshPeople}\n        />\n      )}\n"
+      },
+      {
+        "before": "          userId={mapAccessTargetUserId}\n          onClose={() => { setMapAccessTargetUserId(null); restorePersonActionFocus(mapAccessTargetUserId); }}\n          onSaved={load}\n        />\n      )}\n",
+        "after": "          userId={mapAccessTargetUserId}\n          onClose={() => { setMapAccessTargetUserId(null); restorePersonActionFocus(mapAccessTargetUserId); }}\n          onSaved={refreshPeople}\n        />\n      )}\n"
+      }
+    ],
+    "src/pages/Projects/components/LimitsPlansSection.tsx": [
+      {
+        "before": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { isRegionAccessDenied } from \"../../../components/loading/region-loading-policy\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\n",
+        "after": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { useSectionCache } from \"../../../lib/section-cache\";\nimport { discardDenied, readLimits, useManagementScroll, type LimitSnapshot } from \"./management-session\";\nimport { MaonoSelect } from \"../../../components/selection/MaonoSelect\";\nimport { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\n"
+      },
+      {
+        "before": "import {\n  createOrganizationLimitRequest,\n  getOrganizationLimits,\n  type CreateOrganizationLimitRequestPayload,\n  type OrganizationLimitCounter,\n",
+        "after": "import {\n  createOrganizationLimitRequest,\n  type CreateOrganizationLimitRequestPayload,\n  type OrganizationLimitCounter,\n"
+      },
+      {
+        "before": "type LimitsPlansSectionProps = {\n  user: MaonoUser | null;\n  projectsCount: number;\n};\n",
+        "after": "type LimitsPlansSectionProps = {\n  user: MaonoUser | null;\n  organizationId?: ApiId | null;\n  projectsCount: number;\n};\n"
+      },
+      {
+        "before": "function canVisually(user: MaonoUser | null, permission: string): boolean {\n  if (!user) return false;\n  if (isSuperAdmin(user) || hasPlatformScope(user)) return true;\n  if (hasExplicitPermission(user, permission)) return true;\n",
+        "after": "function canVisually(user: MaonoUser | null, permission: string): boolean {\n  if (!user) return false;\n  if (!isSuperAdmin(user) && readStringArray(readObject(user).deniedPermissions).includes(permission)) return false;\n  if (isSuperAdmin(user) || hasPlatformScope(user)) return true;\n  if (hasExplicitPermission(user, permission)) return true;\n"
+      },
+      {
+        "before": "\nexport default function LimitsPlansSection(props: LimitsPlansSectionProps) {\n  const contextKey = JSON.stringify([getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user)]);\n  return <LimitsPlansWorkspace key={contextKey} {...props} />;\n}\n\nfunction LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) {\n  const organizationId = useMemo(() => getOrganizationId(user), [user]);\n  const permissions = useMemo(() => ({\n    view: canVisually(user, \"limits.view\"),\n",
+        "after": "\nexport default function LimitsPlansSection(props: LimitsPlansSectionProps) {\n  const contextKey = JSON.stringify([props.organizationId ?? getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user), readObject(props.user).deniedPermissions]);\n  return <LimitsPlansWorkspace key={contextKey} {...props} />;\n}\n\nfunction LimitsPlansWorkspace({ user, organizationId: contextId, projectsCount }: LimitsPlansSectionProps) {\n  const organizationId = contextId ?? getOrganizationId(user);\n  const permissions = useMemo(() => ({\n    view: canVisually(user, \"limits.view\"),\n"
+      },
+      {
+        "before": "  }), [user]);\n\n  const [limits, setLimits] = useState<OrganizationLimits | null>(null);\n  const [pendingRequests, setPendingRequests] = useState<OrganizationLimitRequest[]>([]);\n  const [form, setForm] = useState<UpgradeForm>(DEFAULT_UPGRADE_FORM);\n  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view));\n  const requestRef = useRef(0);\n  const [busyKey, setBusyKey] = useState<string | null>(null);\n  const [errorMessage, setErrorMessage] = useState<string | null>(null);\n  const [successMessage, setSuccessMessage] = useState<string | null>(null);\n\n",
+        "after": "  }), [user]);\n\n  const cache = useSectionCache(\"management\", organizationId, user);\n  const cacheRevision = cache.revision;\n  const saved = organizationId && permissions.view ? cache.peek<LimitSnapshot>(\"limits\") : undefined;\n  const [limits, setLimits] = useState<OrganizationLimits | null>(saved?.limits ?? null);\n  const [pendingRequests, setPendingRequests] = useState<OrganizationLimitRequest[]>(saved?.pendingRequests ?? []);\n  const [form, setForm] = useState<UpgradeForm>(DEFAULT_UPGRADE_FORM);\n  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view && !limits));\n  const requestRef = useRef(0);\n  const [busyKey, setBusyKey] = useState<string | null>(null);\n  const [errorMessage, setErrorMessage] = useState<string | null>(null);\n  const [submissionError, setSubmissionError] = useState<string | null>(null);\n  const [successMessage, setSuccessMessage] = useState<string | null>(null);\n\n"
+      },
+      {
+        "before": "  });\n  const presentationLoading = loading || contentPending;\n\n  const loadLimits = useCallback(async () => {\n    if (!organizationId || !permissions.view) return;\n    const revision = ++requestRef.current;\n    setLoading(true);\n    setErrorMessage(null);\n    try {\n      const response = await getOrganizationLimits(organizationId);\n      if (revision !== requestRef.current) return;\n      setLimits(response.limits);\n      setPendingRequests(response.pendingRequests || []);\n    } catch (error) {\n      if (revision === requestRef.current) {\n        if (isRegionAccessDenied(error)) { setLimits(null); setPendingRequests([]); }\n        setErrorMessage(normalizeUserError(error).message);\n      }\n",
+        "after": "  });\n  const presentationLoading = loading || contentPending;\n  const workspace = useManagementScroll(cache, \"limits\", Boolean(limits) && !contentPending);\n\n  const loadLimits = useCallback(async () => {\n    if (!organizationId || !permissions.view) return;\n    const revision = ++requestRef.current;\n    setLoading(!cache.peek(\"limits\"));\n    setErrorMessage(null);\n    try {\n      const response = await readLimits(cache, organizationId);\n      if (revision !== requestRef.current) return;\n      setLimits(response.limits);\n      setPendingRequests(response.pendingRequests || []);\n      setBusyKey(current => current === \"reconciling\" ? null : current);\n    } catch (error) {\n      if (revision === requestRef.current) {\n        if (discardDenied(cache, \"limits\", error)) { setLimits(null); setPendingRequests([]); }\n        setErrorMessage(normalizeUserError(error).message);\n      }\n"
+      },
+      {
+        "before": "      if (revision === requestRef.current) setLoading(false);\n    }\n  }, [organizationId, permissions.view]);\n\n  useEffect(() => {\n    void loadLimits();\n    return () => { requestRef.current += 1; };\n  }, [loadLimits]);\n\n  function updateForm<K extends keyof UpgradeForm>(key: K, value: UpgradeForm[K]) {\n",
+        "after": "      if (revision === requestRef.current) setLoading(false);\n    }\n  }, [cache, organizationId, permissions.view]);\n\n  useEffect(() => {\n    void loadLimits();\n    return () => { requestRef.current += 1; };\n  }, [loadLimits, cacheRevision]);\n\n  function updateForm<K extends keyof UpgradeForm>(key: K, value: UpgradeForm[K]) {\n"
+      },
+      {
+        "before": "  async function handleCreateRequest(event: React.FormEvent<HTMLFormElement>) {\n    event.preventDefault();\n    if (!organizationId || !permissions.increaseRequest) {\n      setErrorMessage(\"Você não tem permissão para solicitar aumento de limite.\");\n",
+        "after": "  async function handleCreateRequest(event: React.FormEvent<HTMLFormElement>) {\n    event.preventDefault();\n    if (busyKey) return;\n    if (!organizationId || !permissions.increaseRequest) {\n      setErrorMessage(\"Você não tem permissão para solicitar aumento de limite.\");\n"
+      },
+      {
+        "before": "\n    setBusyKey(\"create-request\");\n    setErrorMessage(null);\n    setSuccessMessage(null);\n\n    try {\n      await createOrganizationLimitRequest(organizationId, payload);\n      setSuccessMessage(\"Solicitação enviada para análise.\");\n      setForm(DEFAULT_UPGRADE_FORM);\n      await loadLimits();\n    } catch (error) {\n      setErrorMessage(normalizeUserError(error).message);\n    } finally {\n      setBusyKey(null);\n    }\n  }\n",
+        "after": "\n    setBusyKey(\"create-request\");\n    setSubmissionError(null);\n    setErrorMessage(null);\n    setSuccessMessage(null);\n\n    try {\n      const confirmation = await createOrganizationLimitRequest(organizationId, payload);\n      if (!confirmation?.ok || !confirmation.request?.id) throw new Error(\"Solicitação sem confirmação.\");\n      setSuccessMessage(\"Solicitação enviada para análise.\");\n      setForm(DEFAULT_UPGRADE_FORM);\n      setBusyKey(\"reconciling\");\n      // Refresh the shared limits snapshot even if the sender left this screen.\n      cache.invalidate(\"limits\");\n    } catch (error) {\n      const status = Number((error as { status?: number })?.status);\n      if (discardDenied(cache, \"limits\", error)) {\n        // Losing write access does not necessarily revoke read access. Hide\n        // sensitive values until the independent GET has authorized them.\n        setLimits(null);\n        setPendingRequests([]);\n        setForm(DEFAULT_UPGRADE_FORM);\n        setBusyKey(\"denied\");\n        setSubmissionError(normalizeUserError(error).message);\n        cache.invalidate(status === 401 ? \"\" : \"limits\");\n      } else if (!status || status >= 500 || status === 409 || status === 408) {\n        setSubmissionError(\"Não foi possível confirmar o envio. Confira as solicitações pendentes antes de tentar de novo.\");\n        setBusyKey(\"reconciling\");\n        cache.invalidate(\"limits\");\n      } else {\n        setBusyKey(null);\n        setSubmissionError(normalizeUserError(error).message);\n      }\n    }\n  }\n"
+      },
+      {
+        "before": "\n  return (\n    <section className=\"mm-card mm-section-card mm-limits-section\">\n      <h2><StaticLoadingText pending={structurePending}>Limites e Planos</StaticLoadingText></h2>\n      <p><StaticLoadingText pending={structurePending}>Acompanhe o uso atual da organização e solicite upgrade de plano ou aumento de limites.</StaticLoadingText></p>\n",
+        "after": "\n  return (\n    <section ref={workspace} className=\"mm-card mm-section-card mm-limits-section\">\n      <h2><StaticLoadingText pending={structurePending}>Limites e Planos</StaticLoadingText></h2>\n      <p><StaticLoadingText pending={structurePending}>Acompanhe o uso atual da organização e solicite upgrade de plano ou aumento de limites.</StaticLoadingText></p>\n"
+      },
+      {
+        "before": "      {errorMessage && <div className=\"mm-card\" role=\"alert\"><strong>Não foi possível concluir</strong><p>{errorMessage}</p><button type=\"button\" className=\"mm-btn\" disabled={loading} onClick={() => void loadLimits()}>Recarregar</button></div>}\n      {successMessage && <div className=\"mm-card\" role=\"status\"><strong>Sucesso</strong><p>{successMessage}</p></div>}\n      <LoadingStatus loading={presentationLoading} refreshing={Boolean(limits) && !contentPending} label=\"Carregando limites da organização.\" refreshingLabel=\"Atualizando limites da organização.\" />\n      <div className=\"mm-section-load-region\" role=\"region\" aria-label=\"Limites da organização\" aria-busy={presentationLoading}>\n",
+        "after": "      {errorMessage && <div className=\"mm-card\" role=\"alert\"><strong>Não foi possível concluir</strong><p>{errorMessage}</p><button type=\"button\" className=\"mm-btn\" disabled={loading} onClick={() => void loadLimits()}>Recarregar</button></div>}\n      {successMessage && <div className=\"mm-card\" role=\"status\"><strong>Sucesso</strong><p>{successMessage}</p></div>}\n      {submissionError && <div className=\"mm-card\" role=\"alert\">{submissionError}</div>}\n      <LoadingStatus loading={presentationLoading} refreshing={Boolean(limits) && !contentPending} label=\"Carregando limites da organização.\" refreshingLabel=\"Atualizando limites da organização.\" />\n      <div className=\"mm-section-load-region\" role=\"region\" aria-label=\"Limites da organização\" aria-busy={presentationLoading}>\n"
+      },
+      {
+        "before": "\n        <div className=\"mm-card\"><h3><StaticLoadingText pending={structurePending}>Solicitar upgrade ou aumento</StaticLoadingText></h3>\n          {permissions.increaseRequest ? (\n            <form onSubmit={handleCreateRequest}>\n              <div className=\"mm-form-grid\">\n",
+        "after": "\n        <div className=\"mm-card\"><h3><StaticLoadingText pending={structurePending}>Solicitar upgrade ou aumento</StaticLoadingText></h3>\n          {permissions.increaseRequest && busyKey !== \"denied\" ? (\n            <form onSubmit={handleCreateRequest}>\n              <div className=\"mm-form-grid\">\n"
+      },
+      {
+        "before": "                <label><StaticLoadingText pending={structurePending}>Motivo</StaticLoadingText><textarea value={form.reason} onChange={(event) => updateForm(\"reason\", event.target.value)} placeholder=\"Explique a necessidade de aumento ou upgrade.\" rows={3} /></label>\n              </div>\n              <div className=\"mm-actions-row\"><button type=\"submit\" className=\"mm-btn primary\" disabled={busyKey === \"create-request\"}><StaticLoadingText pending={structurePending}>{busyKey === \"create-request\" ? \"Enviando...\" : \"Enviar solicitação\"}</StaticLoadingText></button></div>\n            </form>\n          ) : <p><StaticLoadingText pending={structurePending}>Seu perfil não possui permissão para solicitar aumento de limite.</StaticLoadingText></p>}\n",
+        "after": "                <label><StaticLoadingText pending={structurePending}>Motivo</StaticLoadingText><textarea value={form.reason} onChange={(event) => updateForm(\"reason\", event.target.value)} placeholder=\"Explique a necessidade de aumento ou upgrade.\" rows={3} /></label>\n              </div>\n              <div className=\"mm-actions-row\"><button type=\"submit\" className=\"mm-btn primary\" disabled={Boolean(busyKey)}><StaticLoadingText pending={structurePending}>{busyKey === \"create-request\" ? \"Enviando...\" : \"Enviar solicitação\"}</StaticLoadingText></button></div>\n            </form>\n          ) : <p><StaticLoadingText pending={structurePending}>Seu perfil não possui permissão para solicitar aumento de limite.</StaticLoadingText></p>}\n"
+      },
+      {
+        "before": "    </section>\n  );\n}",
+        "after": "    </section>\n  );\n}\n"
+      }
+    ],
+    "src/pages/Projects/components/OrganizationSection.tsx": [
+      {
+        "before": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { isRegionAccessDenied } from \"../../../components/loading/region-loading-policy\";\nimport { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\n",
+        "after": "import { useInitialLoadingPresentation } from \"../../../components/loading/useInitialLoadingPresentation\";\nimport { useSectionCache } from \"../../../lib/section-cache\";\nimport { discardDenied, useManagementScroll } from \"./management-session\";\nimport { useCallback, useEffect, useMemo, useRef, useState } from \"react\";\n"
+      },
+      {
+        "before": "  user: MaonoUser | null;\n  projectsCount: number;\n",
+        "after": "  user: MaonoUser | null;\n  organizationId?: ApiId | null;\n  projectsCount: number;\n"
+      },
+      {
+        "before": "  if (!user) return false;\n  if (isSuperAdmin(user) || hasPlatformScope(user)) return true;\n",
+        "after": "  if (!user) return false;\n  if (!isSuperAdmin(user) && readStringArray(readObject(user).deniedPermissions).includes(permission)) return false;\n  if (isSuperAdmin(user) || hasPlatformScope(user)) return true;\n"
+      },
+      {
+        "before": "export default function OrganizationSection(props: OrganizationSectionProps) {\n  const contextKey = JSON.stringify([getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user)]);\n  return <OrganizationWorkspace key={contextKey} {...props} />;\n",
+        "after": "export default function OrganizationSection(props: OrganizationSectionProps) {\n  const contextKey = JSON.stringify([props.organizationId ?? getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user), readObject(props.user).deniedPermissions]);\n  return <OrganizationWorkspace key={contextKey} {...props} />;\n"
+      },
+      {
+        "before": "\nfunction OrganizationWorkspace({ user, projectsCount }: OrganizationSectionProps) {\n  const organizationId = useMemo(() => getOrganizationId(user), [user]);\n  const fallbackOrganizationName = useMemo(() => getFallbackOrganizationName(user), [user]);\n",
+        "after": "\nfunction OrganizationWorkspace({ user, organizationId: contextId, projectsCount }: OrganizationSectionProps) {\n  const organizationId = contextId ?? getOrganizationId(user);\n  const fallbackOrganizationName = useMemo(() => getFallbackOrganizationName(user), [user]);\n"
+      },
+      {
+        "before": "\n  const [organization, setOrganization] = useState<OrganizationDetails | null>(null);\n  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view));\n  const requestRef = useRef(0);\n",
+        "after": "\n  const cache = useSectionCache(\"management\", organizationId, user);\n  const cacheRevision = cache.revision;\n  const [organization, setOrganization] = useState<OrganizationDetails | null>(() =>\n    organizationId && permissions.view ? cache.peek<OrganizationDetails>(\"organization\") ?? null : null);\n  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view && !organization));\n  const requestRef = useRef(0);\n"
+      },
+      {
+        "before": "  const presentationLoading = loading || contentPending;\n\n",
+        "after": "  const presentationLoading = loading || contentPending;\n  const workspace = useManagementScroll(cache, \"organization\", Boolean(organization) && !contentPending);\n\n"
+      },
+      {
+        "before": "    const revision = ++requestRef.current;\n    setLoading(true);\n    setErrorMessage(null);\n",
+        "after": "    const revision = ++requestRef.current;\n    const saved = cache.peek<OrganizationDetails>(\"organization\");\n    setLoading(!saved);\n    setErrorMessage(null);\n"
+      },
+      {
+        "before": "    try {\n      const response = await getOrganization(organizationId);\n      if (revision !== requestRef.current) return;\n      setOrganization(response.organization);\n    } catch (error) {\n      if (revision === requestRef.current) {\n        if (isRegionAccessDenied(error)) setOrganization(null);\n        setErrorMessage(normalizeUserError(error).message);\n",
+        "after": "    try {\n      const details = saved ?? await cache.read(\"organization\", async signal => {\n        const { ok, organization: value } = await getOrganization(organizationId, signal);\n        if (!ok || !value || String(value.id) !== String(organizationId)) {\n          throw new Error(\"Não foi possível confirmar os dados da organização.\");\n        }\n        const { id, name, slug, plan, active, createdAt, updatedAt, metrics } = value;\n        return { id, name, slug, plan, active, createdAt, updatedAt, metrics: permissions.metricsView ? metrics : undefined };\n      });\n      if (revision !== requestRef.current) return;\n      setOrganization(details);\n    } catch (error) {\n      if (revision === requestRef.current) {\n        if (discardDenied(cache, \"organization\", error)) setOrganization(null);\n        setErrorMessage(normalizeUserError(error).message);\n"
+      },
+      {
+        "before": "    }\n  }, [organizationId, permissions.view]);\n\n",
+        "after": "    }\n  }, [cache, organizationId, permissions.view, permissions.metricsView]);\n\n"
+      },
+      {
+        "before": "    return () => { requestRef.current += 1; };\n  }, [loadOrganization]);\n\n",
+        "after": "    return () => { requestRef.current += 1; };\n  }, [loadOrganization, cacheRevision]);\n\n"
+      },
+      {
+        "before": "  return (\n    <section className=\"mm-card mm-section-card mm-organization-section\">\n      <h2><StaticLoadingText pending={structurePending}>Organização</StaticLoadingText></h2>\n",
+        "after": "  return (\n    <section ref={workspace} className=\"mm-card mm-section-card mm-organization-section\">\n      <h2><StaticLoadingText pending={structurePending}>Organização</StaticLoadingText></h2>\n"
+      },
+      {
+        "before": "\n          {permissions.metricsView ? (\n            <div className=\"mm-card\">\n",
+        "after": "\n          {permissions.metricsView && (!organization || organization.metrics) ? (\n            <div className=\"mm-card\">\n"
+      },
+      {
+        "before": "  );\n}",
+        "after": "  );\n}\n"
+      }
+    ],
+    "functions/api/projects/recent.js": [
+      {
+        "before": "      projects,\n    });\n",
+        "after": "      projects,\n      favoritesUnavailable: projects.favoritesUnavailable,\n    });\n"
+      }
+    ]
+  }
+}

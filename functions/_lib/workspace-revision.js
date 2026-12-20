@@ -1,3 +1,5 @@
+import { readProjectCatalogRevision } from "./project-catalog-revision.js";
+import { readManagementRevision } from "./management-revision.js";
 import { can, requireOrganizationPermission } from "./permissions.js";
 import { getDb, getOrganizationOrThrow, getTableColumns } from "./organizations.js";
 import { withRequestSchema } from "./request-schema.js";
@@ -172,6 +174,10 @@ const sections = {
 };
 
 export async function readWorkspaceRevision(source, request, org, section) {
+  if (section === "projects") return readProjectCatalogRevision(source, request, org);
+  if (["users", "organization", "limits"].includes(section)) {
+    return readManagementRevision(source, request, org, section);
+  }
   if (!Object.hasOwn(sections, section)) {
     throw Object.assign(new Error("Invalid section"), { status: 400 });
   }

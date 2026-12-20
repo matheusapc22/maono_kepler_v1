@@ -23,6 +23,7 @@ export type AccessGovernanceCapabilities = {
 
 export async function loadAccessGovernance(
   organizationId: ApiId,
+  signal?: AbortSignal,
 ): Promise<AccessGovernanceCapabilities> {
   const data = await requestJson<{
     ok?: boolean;
@@ -31,7 +32,7 @@ export async function loadAccessGovernance(
     "/api/organizations/" +
       encodeURIComponent(String(organizationId)) +
       "/access-governance",
-    { cache: "no-store" },
+    { cache: "no-store", signal },
   );
 
   if (data?.ok === false || !data?.capabilities) {

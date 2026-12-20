@@ -189,11 +189,16 @@ function projectHarness() {
   const state = { items: [], all: [], dataKey: null, loaded: null, error: null, loading: false };
   const requests = [], sequence = { current: 0 }, controller = { current: null }, org = { current: '1' }, dataKeyRef = { current: null };
   const setter = key => next => { state[key] = next; if (key === 'dataKey') dataKeyRef.current = next; };
-  const refresh = compileCallback(projects, 'const loadProjectSection = useCallback(\n    ', ',\n    [activeOrganizationId]', {
+  const refresh = compileCallback(projects, 'const loadProjectSection = useCallback(\n    ', ',\n    [activeOrganizationId, catalogCache]', {
     activeOrganizationId: 1, projectsRequestSequenceRef: sequence, projectsRequestControllerRef: controller,
     activeOrganizationKeyRef: org, projectDataKeyRef: dataKeyRef, favoriteOverridesRef: { current: new Map() },
     AbortController, DOMException, isRegionAccessDenied, setAllProjects: setter('all'), setAllProjectsReadState: setter('allReadState'), setProjectItems: setter('items'), setProjectDataKey: setter('dataKey'), setLoadedProjectSection: setter('loaded'), setProjectsLoading: setter('loading'), setProjectsError: setter('error'), setProjectsContextKey: () => {},
-    fetchProjects: (_section, options) => { const gate = deferred(); requests.push({ options, ...gate }); return gate.promise; },
+    catalogCache: { clear() {} }, currentCatalog: () => undefined, favoriteContextEpochRef: {current:{value:0}},
+    setFavoriteBusySlugs: setter('busy'), setProjectActionError: setter('actionError'), setAccessEpoch: setter('accessEpoch'),
+    loadCatalogView: (_cache, _org, _section, signal) => {
+      const gate = deferred(); requests.push({ options: { signal }, ...gate });
+      return gate.promise.then(projects => ({ projects }));
+    },
     normalizeUserError: error => ({ message: error.message || 'Falha simulada' }), sameProject: (a, b) => a.id === b.id,
   });
   return { state, refresh, requests, org };
@@ -339,7 +344,7 @@ test('Projects slow responses reveal immediately after total minimum; valid refr
   assert.match(grid, /initialPresentationPending=\{contentPending && index < initialPreviewCount\}/);
   assert.match(grid, /initialPreviewCount = useSkeletonCount\(\{ layout: "grid", pageSize \}\)/);
   assert.match(card, /loading=\{initialPresentationPending \|\| showGenerationSvg \? "eager" : "lazy"\}/);
-  assert.doesNotMatch(projects.slice(projects.indexOf('const loadProjectSection = useCallback('), projects.indexOf('    [activeOrganizationId],')), /setTimeout|structurePending|contentPending/);
+  assert.doesNotMatch(projects.slice(projects.indexOf('const loadProjectSection = useCallback('), projects.indexOf('    [activeOrganizationId, catalogCache],')), /setTimeout|structurePending|contentPending/);
 });
 
 test('initial presentation inverses reject changed permissions, payloads, destinations and timer settings', () => {

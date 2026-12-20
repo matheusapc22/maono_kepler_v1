@@ -1,5 +1,6 @@
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
-import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
+import { useSectionCache } from "../../../lib/section-cache";
+import { discardDenied, useManagementScroll } from "./management-session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { LoadingStatus, Skeleton, StaticLoadingText } from "../../../components/loading/Skeleton";
@@ -16,6 +17,7 @@ type ApiId = number | string;
 
 type OrganizationSectionProps = {
   user: MaonoUser | null;
+  organizationId?: ApiId | null;
   projectsCount: number;
 };
 
@@ -109,6 +111,7 @@ function hasExplicitPermission(user: MaonoUser | null, permission: string): bool
 
 function canVisually(user: MaonoUser | null, permission: string): boolean {
   if (!user) return false;
+  if (!isSuperAdmin(user) && readStringArray(readObject(user).deniedPermissions).includes(permission)) return false;
   if (isSuperAdmin(user) || hasPlatformScope(user)) return true;
   if (hasExplicitPermission(user, permission)) return true;
 
@@ -173,20 +176,23 @@ function MetricCard({ label, value, pending, structurePending }: { label: string
 }
 
 export default function OrganizationSection(props: OrganizationSectionProps) {
-  const contextKey = JSON.stringify([getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user)]);
+  const contextKey = JSON.stringify([props.organizationId ?? getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user), readObject(props.user).deniedPermissions]);
   return <OrganizationWorkspace key={contextKey} {...props} />;
 }
 
-function OrganizationWorkspace({ user, projectsCount }: OrganizationSectionProps) {
-  const organizationId = useMemo(() => getOrganizationId(user), [user]);
+function OrganizationWorkspace({ user, organizationId: contextId, projectsCount }: OrganizationSectionProps) {
+  const organizationId = contextId ?? getOrganizationId(user);
   const fallbackOrganizationName = useMemo(() => getFallbackOrganizationName(user), [user]);
   const permissions = useMemo(() => ({
     view: canVisually(user, "organization.view"),
     metricsView: canVisually(user, "organization.metrics.view"),
   }), [user]);
 
-  const [organization, setOrganization] = useState<OrganizationDetails | null>(null);
-  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view));
+  const cache = useSectionCache("management", organizationId, user);
+  const cacheRevision = cache.revision;
+  const [organization, setOrganization] = useState<OrganizationDetails | null>(() =>
+    organizationId && permissions.view ? cache.peek<OrganizationDetails>("organization") ?? null : null);
+  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view && !organization));
   const requestRef = useRef(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -195,32 +201,41 @@ function OrganizationWorkspace({ user, projectsCount }: OrganizationSectionProps
     failed: Boolean(errorMessage), cancelled: !organizationId || !permissions.view,
   });
   const presentationLoading = loading || contentPending;
+  const workspace = useManagementScroll(cache, "organization", Boolean(organization) && !contentPending);
 
   const loadOrganization = useCallback(async () => {
     if (!organizationId || !permissions.view) return;
 
     const revision = ++requestRef.current;
-    setLoading(true);
+    const saved = cache.peek<OrganizationDetails>("organization");
+    setLoading(!saved);
     setErrorMessage(null);
 
     try {
-      const response = await getOrganization(organizationId);
+      const details = saved ?? await cache.read("organization", async signal => {
+        const { ok, organization: value } = await getOrganization(organizationId, signal);
+        if (!ok || !value || String(value.id) !== String(organizationId)) {
+          throw new Error("Não foi possível confirmar os dados da organização.");
+        }
+        const { id, name, slug, plan, active, createdAt, updatedAt, metrics } = value;
+        return { id, name, slug, plan, active, createdAt, updatedAt, metrics: permissions.metricsView ? metrics : undefined };
+      });
       if (revision !== requestRef.current) return;
-      setOrganization(response.organization);
+      setOrganization(details);
     } catch (error) {
       if (revision === requestRef.current) {
-        if (isRegionAccessDenied(error)) setOrganization(null);
+        if (discardDenied(cache, "organization", error)) setOrganization(null);
         setErrorMessage(normalizeUserError(error).message);
       }
     } finally {
       if (revision === requestRef.current) setLoading(false);
     }
-  }, [organizationId, permissions.view]);
+  }, [cache, organizationId, permissions.view, permissions.metricsView]);
 
   useEffect(() => {
     void loadOrganization();
     return () => { requestRef.current += 1; };
-  }, [loadOrganization]);
+  }, [loadOrganization, cacheRevision]);
 
   const metricItems = useMemo(
     () => buildMetricItems(organization?.metrics, projectsCount),
@@ -236,7 +251,7 @@ function OrganizationWorkspace({ user, projectsCount }: OrganizationSectionProps
   }
 
   return (
-    <section className="mm-card mm-section-card mm-organization-section">
+    <section ref={workspace} className="mm-card mm-section-card mm-organization-section">
       <h2><StaticLoadingText pending={structurePending}>Organização</StaticLoadingText></h2>
       <p><StaticLoadingText pending={structurePending}>Resumo da organização, plano atual, status e métricas operacionais.</StaticLoadingText></p>
 
@@ -265,7 +280,7 @@ function OrganizationWorkspace({ user, projectsCount }: OrganizationSectionProps
             </div>
           </div>
 
-          {permissions.metricsView ? (
+          {permissions.metricsView && (!organization || organization.metrics) ? (
             <div className="mm-card">
               <h3><StaticLoadingText pending={structurePending}>Métricas</StaticLoadingText></h3>
               <div className="mm-metrics-grid compact">

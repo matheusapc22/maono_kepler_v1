@@ -26,6 +26,7 @@ const projects: Project[] = Array.from({ length: 73 }, (_, index) => ({
 }));
 type RequestRecord = { method: string; path: string; query: string; body: string | null; organizationId: number };
 type FixtureOptions = {
+  catalog?: { revision: string; accessRevision: string; nextExpiryAt?: string | null; deny?: boolean; unavailable?: boolean };
   dataset?: Project[]; recentIds?: number[]; role?: string; deniedPermissions?: string[];
   userName?: string; userEmail?: string; organizationRoles?: Record<number, string>;
   failFavorite?: boolean | ((attempt: number) => boolean); beforeFavorite?: (attempt: number) => Promise<void>; beforeList?: (path: string) => Promise<void>;
@@ -65,6 +66,10 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   await page.route("**/api/**", async route => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname;
     requests.push({ method: request.method(), path, query: url.search, body: request.postData(), organizationId });
+    if (options.catalog && path.endsWith("/workspace-revision") && url.searchParams.get("section") === "projects") {
+      if (options.catalog.deny) return route.fulfill({status:403, json:{ok:false}});
+      return route.fulfill({json:{ok:true, ...options.catalog}});
+    }
     if (await fulfillProjectPreviewMetrics(route)) return;
     if (path === "/api/session") return route.fulfill({ json: session() });
     if (path === "/api/auth/logout" && request.method() === "POST") {
@@ -93,7 +98,13 @@ async function setup(page: Page, options: FixtureOptions = {}) {
         (path.endsWith("/favorites") ? item.favorite : path.endsWith("/recent") ? recentIds.includes(item.id) : true)).map(item => ({ ...item }));
       await options.beforeList?.(path);
       if (options.failList?.()) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
-      return route.fulfill({ json: { ok: true, projects: snapshot } });
+      const catalog = path === "/api/projects" && options.catalog ? {
+        ...options.catalog, recentIds: snapshot.filter(x => recentIds.includes(x.id)).map(x => x.id),
+        favoriteIds: options.catalog.unavailable ? null : snapshot.filter(x => x.favorite).map(x => x.id),
+        serverTime: "2026-10-02T12:00:00.000Z", nextExpiryAt: options.catalog.nextExpiryAt ?? null,
+      } : undefined;
+      if (options.catalog?.unavailable && path.endsWith("/favorites")) return route.fulfill({ status: 503, json: { ok: false } });
+      return route.fulfill({ json: { ok: true, projects: snapshot, catalog, favoritesUnavailable: options.catalog?.unavailable } });
     }
     if (/^\/api\/projects\/[^/]+\/metadata$/.test(path)) {
       const method = request.method();
@@ -2195,4 +2206,114 @@ test('Maono selectors: project filters and footer use real branded popups across
   expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390);
   await page.screenshot({ path: testInfo.outputPath('maono-project-select-mobile.png') });
   await page.keyboard.press('Escape');
+});
+
+test("Project catalog session restores pagination, favorites and empty results across views", async ({ page }) => {
+  const catalog = { revision: "v1", accessRevision: "a1" };
+  const { requests } = await setup(page, { catalog });
+  await expectCount(page, 10, 73);
+  await pagination(page).getByRole("button", { name: "Próxima página" }).click();
+  const nextPage = await titles(page);
+  await openSection(page, "Recentes"); await expectCount(page, 10, 13);
+  await openSection(page, "Todos os Projetos"); await expectCount(page, 10, 73);
+  expect(await titles(page)).toEqual(nextPage);
+  await openSection(page, "Favoritos"); await expectCount(page, 10, 11);
+  await cards(page).first().getByRole("button", { name: "Remover projeto dos favoritos" }).click();
+  await expectCount(page, 10, 10);
+  await expect.poll(() => requests.filter(x => x.method === "DELETE").length).toBe(1);
+  await openSection(page, "Todos os Projetos");
+  await openSection(page, "Favoritos"); await expectCount(page, 10, 10);
+  await openSection(page, "Todos os Projetos");
+  await filters(page).getByLabel("Buscar", { exact: true }).fill("não existe");
+  await apply(page); await expectCount(page, 0, 0);
+  // Search in the sidebar applies across all project views.
+  await openSection(page, "Recentes"); await expectCount(page, 0, 0);
+  await openSection(page, "Todos os Projetos"); await expectCount(page, 0, 0);
+  await page.getByRole("textbox", { name: "Buscar projetos", exact: true }).fill("");
+  await expectCount(page, 10, 73);
+  expect(listRequests(requests).map(r => r.path)).toEqual(["/api/projects"]);
+});
+
+test("Project catalog session shares an unfinished read across all three lists", async ({ page }) => {
+  const wait = deferred();
+  const { requests } = await setup(page, {
+    catalog: { revision: "v1", accessRevision: "a1" }, beforeList: () => wait.promise,
+  });
+  await expect.poll(() => listRequests(requests).length).toBe(1);
+  await openSection(page, "Recentes");
+  await openSection(page, "Favoritos");
+  wait.resolve();
+  await expectCount(page, 10, 11);
+  await openSection(page, "Recentes"); await expectCount(page, 10, 13);
+  expect(listRequests(requests).map(r => r.path)).toEqual(["/api/projects"]);
+});
+
+test("Project catalog session refreshes changed data, checks access and discards revoked rows", async ({ page }) => {
+  const catalog = { revision: "v1", accessRevision: "a1", deny: false };
+  const { requests, state } = await setup(page, { catalog });
+  await expectCount(page, 10, 73);
+  const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  state[72].name = "Alterado por outro usuário";
+  catalog.revision = "v2";
+  await focus();
+  await expect(cards(page).first()).toContainText("Alterado por outro usuário");
+  expect(listRequests(requests)).toHaveLength(2);
+  state.pop();
+  catalog.accessRevision = "a2";
+  await focus(); await expectCount(page, 10, 72);
+  await expect(page.getByText("Alterado por outro usuário")).toHaveCount(0);
+  expect(listRequests(requests)).toHaveLength(3);
+  catalog.deny = true;
+  await focus();
+  await expect(cards(page)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Não foi possível carregar os projetos" })).toBeVisible();
+  expect(listRequests(requests)).toHaveLength(3);
+});
+
+test("Project catalog session honors the server expiry and an empty recent subset", async ({ page }) => {
+  const recentIds = [projects[0].id];
+  const catalog = { revision: "v1", accessRevision: "a1", nextExpiryAt: "2026-10-02T12:00:12.000Z" as string | null };
+  const { requests } = await setup(page, { catalog, recentIds });
+  await expectCount(page, 10, 73);
+  await openSection(page, "Recentes"); await expectCount(page, 1, 1);
+  recentIds.length = 0;
+  catalog.nextExpiryAt = null;
+  catalog.revision = "v2";
+  await page.clock.setFixedTime(new Date("2026-10-02T12:00:13Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expectCount(page, 0, 0);
+  await openSection(page, "Favoritos"); await expectCount(page, 10, 11);
+  await openSection(page, "Recentes"); await expectCount(page, 0, 0);
+  expect(listRequests(requests)).toHaveLength(2);
+});
+
+test("Project catalog session renews an expired degraded catalog without a retry loop", async ({ page }) => {
+  const catalog = { revision: "v1", accessRevision: "a1", unavailable: true };
+  const { requests } = await setup(page, { catalog });
+  await expectCount(page, 10, 73);
+  await openSection(page, "Favoritos");
+  await expect(page.getByRole("heading", { name: "Não foi possível carregar os projetos" })).toBeVisible();
+  await page.clock.setFixedTime(new Date("2026-10-02T12:01:02Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => listRequests(requests).length).toBe(4);
+  // Observe several 100ms retry intervals with the failing endpoint still up.
+  await page.waitForTimeout(600);
+  expect(listRequests(requests).map(r => r.path)).toEqual([
+    "/api/projects", "/api/projects/favorites", "/api/projects", "/api/projects/favorites",
+  ]);
+  catalog.unavailable = false;
+  await page.getByRole("button", { name: /Tentar novamente/i }).first().click();
+  await expectCount(page, 10, 11);
+});
+
+test("Project catalog session keeps a mobile user's place when switching project views", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { requests } = await setup(page, { catalog: { revision: "v1", accessRevision: "a1" } });
+  await expectCount(page, 10, 73);
+  await pagination(page).getByRole("button", { name: "Próxima página" }).click();
+  const second = await titles(page);
+  await openSection(page, "Recentes"); await expectCount(page, 10, 13);
+  await openSection(page, "Todos os Projetos"); await expectCount(page, 10, 73);
+  expect(await titles(page)).toEqual(second);
+  expect(listRequests(requests).map(r => r.path)).toEqual(["/api/projects"]);
 });

@@ -1,6 +1,8 @@
+import type { SectionCache } from "../../../lib/section-cache";
 import { subscribePreviewStatus } from "./preview-status-polling";
 import React, {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -31,7 +33,9 @@ import {
   projectOrganizationCacheKey,
 } from "./project-card-utils";
 
+type ProjectView = { filters: ProjectPageFilters; page: number; size: number };
 type ProjectsSectionProps = {
+  cache?: SectionCache;
   section: ProjectSectionKey;
   projects: ProjectListItem[];
   searchQuery: string;
@@ -48,12 +52,13 @@ type ProjectsSectionProps = {
   canProjectFavorite: (project: ProjectListItem) => boolean;
   canProjectEdit: (project: ProjectListItem) => boolean;
   onFavoriteToggle: (project: ProjectListItem) => void | Promise<void>;
-  onProjectUpdated: (project: ProjectListItem) => void;
+  onProjectUpdated: (project: ProjectListItem, metadata?: boolean) => void;
   onRetry?: () => void;
 };
 
 const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   section,
+  cache,
   projects,
   searchQuery,
   onSearchQueryChange,
@@ -72,14 +77,21 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   onProjectUpdated,
   onRetry,
 }) => {
-  const [draftFilters, setDraftFilters] = useState<ProjectPageFilters>({ ...DEFAULT_PROJECT_FILTERS, search: searchQuery });
-  const [appliedFilters, setAppliedFilters] = useState<ProjectPageFilters>({ ...DEFAULT_PROJECT_FILTERS, search: searchQuery });
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const viewKey = "ui:projects:" + section;
+  const [saved] = useState(() => cache?.peek<ProjectView>(viewKey));
+  const [appliedFilters, setAppliedFilters] = useState<ProjectPageFilters>(() => ({
+    ...(saved?.filters ?? DEFAULT_PROJECT_FILTERS), search: searchQuery,
+  }));
+  const [draftFilters, setDraftFilters] = useState<ProjectPageFilters>(appliedFilters);
+  const [currentPage, setCurrentPage] = useState(() => saved?.filters.search === searchQuery ? saved.page : 1);
+  const [pageSize, setPageSize] = useState(saved?.size ?? 10);
+  const lastSearch = useRef(searchQuery);
   const initialPreviewCount = useSkeletonCount({ layout: "grid", pageSize });
   // Sidebar search keeps its established immediate behavior; the page form has
   // an explicit draft/apply boundary for all three controls.
   useEffect(() => {
+    if (lastSearch.current === searchQuery) return;
+    lastSearch.current = searchQuery;
     setDraftFilters(current => ({ ...current, search: searchQuery }));
     setCurrentPage(1);
   }, [searchQuery]);
@@ -89,8 +101,14 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   );
   const pagination = useMemo(() => projectPage(filteredProjects, currentPage, pageSize), [filteredProjects, currentPage, pageSize]);
   useEffect(() => {
-    setCurrentPage(pagination.page);
-  }, [pagination.page]);
+    if (loaded) setCurrentPage(pagination.page);
+  }, [loaded, pagination.page]);
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    cache?.put<ProjectView>(viewKey, {
+      filters: { ...appliedFilters, search: searchQuery }, page: pagination.page, size: pageSize,
+    });
+  }, [cache, viewKey, loaded, appliedFilters, searchQuery, pagination.page, pageSize]);
   const visibleProjects = pagination.items;
   // Scope an unavailable status to the exact list snapshot, never the project record.
   const [unavailablePreviews, setUnavailablePreviews] = useState<ReadonlySet<ProjectListItem>>(() => new Set());
@@ -99,6 +117,23 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
   const [editingProject, setEditingProject] =
     useState<ProjectListItem | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!cache || !loaded || contentPending) return;
+    const mobile = window.matchMedia("(max-width: 760px)").matches;
+    const main = mobile ? document.scrollingElement : workspaceRef.current?.closest<HTMLElement>(".mm-projects-main");
+    if (!main) return;
+    const key = viewKey + ":scroll";
+    const position = cache.peek<{ page: number; top: number; filters: ProjectPageFilters; size: number }>(key);
+    if (position && position.page === pagination.page && position.size === pageSize &&
+        position.filters.search === searchQuery && position.filters.status === appliedFilters.status &&
+        position.filters.order === appliedFilters.order) main.scrollTop = position.top;
+    const remember = () => cache.put(key, {
+      top: main.scrollTop, filters: { ...appliedFilters, search: searchQuery }, page: pagination.page, size: pageSize,
+    });
+    const target = mobile ? window : main;
+    target.addEventListener("scroll", remember, { passive: true });
+    return () => target.removeEventListener("scroll", remember);
+  }, [cache, loaded, contentPending, viewKey, pagination.page, pageSize, appliedFilters, searchQuery]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [navigationError, setNavigationError] = useState<string | null>(null);
   const { prepareNavigate } = usePreparedNavigate();
@@ -307,7 +342,7 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
           // A cleared description is SQL NULL and is omitted from the PATCH JSON.
           const updatedProject = { ...metadata, description: metadata.description ?? "" };
           setEditingProject(updatedProject);
-          onProjectUpdated(updatedProject);
+          onProjectUpdated(updatedProject, true);
         }}
       />
     </div>

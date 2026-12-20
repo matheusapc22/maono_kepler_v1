@@ -44,11 +44,12 @@ test('Users reuses branded menu and existing per-person handlers without unsuppo
 });
 
 test('Users rejects stale organization responses, resets context and shows honest loading/error states', () => {
-  assert.match(source, /contextKey = JSON.stringify\(\[organizationId, user\?\.id, roleOf\(user\), userPermissions\(user\)\]\)/);
+  assert.match(source, /contextKey = JSON\.stringify\(\[organizationId, user\?\.id, roleOf\(user\), userPermissions\(user\), user\?\.deniedPermissions, user\?\.scopes\]\)/);
   assert.match(source, /<UsersAccessWorkspace key=\{contextKey\}/);
   assert.match(source, /const readRevision = \+\+requestRef.current/);
   assert.match(source, /const current = \(\) => readRevision === requestRef.current/);
-  assert.match(source, /if \(!current\(\)\) return;\s*setPeople\(peopleResult.users \?\? \[\]\);\s*setLoaded\(true\)/);
+  assert.match(source, /!result\.ok \|\| !Array\.isArray\(result\.users\) \|\|\s*result\.users\.some\(item => String\(item\.organizationId\) !== String\(organizationId\)\)\) \{\s*throw new Error/);
+  assert.match(source, /return result\.users\.map\([\s\S]*?\.then\(result => \{\s*if \(!current\(\)\) return;\s*setPeople\(result\);\s*setLoaded\(true\)/);
   assert.match(source, /return \(\) => \{ requestRef.current \+= 1; \}/);
   assert.match(source, /presentationLoading \? <LoadingStatus/);
   assert.match(source, /refreshingLabel=\{loading \? "Atualizando usuários\."/);

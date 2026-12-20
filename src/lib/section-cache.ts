@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type WorkspaceSection = "tickets" | "files" | "roadmap";
+export type WorkspaceSection = "tickets" | "files" | "roadmap" | "projects" | "management";
 type Actor = {
   id?: unknown;
   role?: unknown;

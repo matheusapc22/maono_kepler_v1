@@ -9,11 +9,12 @@ import { can } from "./permissions.js";
 
 const ACCESS_LEVELS = new Set(["owner", "editor", "viewer"]);
 
-const PUBLIC_PROJECT_COLUMNS = `
+// Revisions cover the metadata, lifecycle and preview versions that change
+// with writes. Keep descriptions and config details out of background reads.
+const CATALOG_REVISION_COLUMNS = `
   projects.id,
   projects.name,
   projects.slug,
-  projects.description,
   projects.organization_id,
   projects.created_by,
   projects.created_by_name_snapshot,
@@ -27,10 +28,6 @@ const PUBLIC_PROJECT_COLUMNS = `
   projects.lifecycle_state,
   projects.lifecycle_version,
   projects.lifecycle_updated_at,
-  projects.config_checksum_algorithm,
-  projects.config_schema,
-  projects.config_schema_version,
-  projects.config_size_bytes,
   projects.preview_status,
   projects.preview_revision,
   projects.preview_updated_at,
@@ -41,6 +38,15 @@ const PUBLIC_PROJECT_COLUMNS = `
   creator.name AS creator_current_name,
   updater.id AS updater_user_id,
   updater.name AS updater_current_name
+`;
+
+const PUBLIC_PROJECT_COLUMNS = `
+  ${CATALOG_REVISION_COLUMNS},
+  projects.description,
+  projects.config_checksum_algorithm,
+  projects.config_schema,
+  projects.config_schema_version,
+  projects.config_size_bytes
 `;
 
 const ACTOR_JOINS = `
@@ -105,11 +111,11 @@ function publicSafeProject(project, favoriteProjectIds = new Set()) {
     thumbnailUrl: base.thumbnailUrl ?? base.thumbnail_url ?? undefined,
     ...projectEventTimes(base),
     ...publicProjectPreview(project),
-    favorite: favoriteProjectIds.has(Number(id)),
+    favorite: favoriteProjectIds?.has(Number(id)),
   };
 }
 
-function sortByUpdatedAtDesc(projects) {
+export function sortByUpdatedAtDesc(projects) {
   return [...projects].sort((left, right) => {
     const leftDate = Date.parse(left.updatedAt || left.createdAt || "");
     const rightDate = Date.parse(right.updatedAt || right.createdAt || "");
@@ -125,25 +131,17 @@ function sortByUpdatedAtDesc(projects) {
   });
 }
 
-function isRecentProject(project, days = 5) {
+export function recentProjectExpiry(project) {
   const reference = project.updatedAt || project.createdAt;
 
-  if (!reference) {
-    return false;
-  }
-
-  const timestamp = Date.parse(reference);
-
-  if (Number.isNaN(timestamp)) {
-    return false;
-  }
-
-  return Date.now() - timestamp <= days * 24 * 60 * 60 * 1000;
+  const timestamp = reference ? Date.parse(reference) : NaN;
+  // The original five-day interval includes the last millisecond.
+  return Number.isFinite(timestamp) ? timestamp + 5 * 86400000 + 1 : 0;
 }
 
 async function listFavoriteIdsForUser(env, userId) {
   try {
-    const { results } = await env.DB.prepare(
+    const { results, success } = await env.DB.prepare(
       `SELECT project_id
        FROM favorite_projects
        WHERE user_id = ?`,
@@ -151,10 +149,10 @@ async function listFavoriteIdsForUser(env, userId) {
       .bind(userId)
       .all();
 
-    return new Set((results || []).map((row) => Number(row.project_id)));
-  } catch (error) {
-    console.warn("[Maono projects] favorite_projects indisponível:", error.message);
-    return new Set();
+    if (success === false || !Array.isArray(results)) throw new Error("Incomplete favorites");
+    return new Set(results.map((row) => Number(row.project_id)));
+  } catch {
+    return null;
   }
 }
 
@@ -162,7 +160,7 @@ async function listFavoriteIdsForUser(env, userId) {
 // All rows have the same user and active organization. Resolve their common
 // policy once, then distinguish project grants without a query per card.
 async function withMetadataAccess(env, user, projects, favoriteIds) {
-  if (!projects?.length) return [];
+  if (!projects?.length) return projectRows([], !favoriteIds);
   const project = projects[0];
   const organizationId = project.organization_id;
   const decision = await can(env, user, "project.edit", { project, organizationId });
@@ -194,11 +192,52 @@ async function withMetadataAccess(env, user, projects, favoriteIds) {
       granted.clear();
     }
   }
-  return projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)
+  const rows = projects.map(row => publicSafeProject(row, favoriteIds)).filter(Boolean)
     .map(item => ({ ...item, canEditMetadata: all || granted.has(item.id) }));
+  return projectRows(rows, !favoriteIds);
 }
 
-export async function listProjectsForActiveOrganization(env, user) {
+// Only the public versions and identity fields consumed by projectCatalog.
+// D1 returns column names on every object row. Pack these values in a stable
+// tuple so hundreds of identical property names need not cross the binding.
+// Keep one tuple per project rather than one unbounded aggregate for a tenant.
+const REVISION_FIELDS = [
+  "id", "name", "slug", "organization_id", "organization_name", "organization_slug",
+  "created_by", "created_by_name_snapshot", "creator_current_name",
+  "updated_by", "updated_by_name_snapshot", "updater_current_name",
+  "metadata_version", "active", "created_at", "updated_at",
+  "config_revision", "lifecycle_state", "lifecycle_version",
+  "preview_status", "preview_revision", "preview_updated_at", "preview_attempts",
+  "preview_artifact_id", "preview_job_state", "access_level",
+];
+
+async function readCatalogRows(env, query, bindings, revisionOnly) {
+  const sql = revisionOnly
+    ? `SELECT json_array(${REVISION_FIELDS.join(",")}) AS payload FROM (${query})`
+    : query;
+  const { results, success } = await env.DB.prepare(sql).bind(...bindings).all();
+  if (success === false || !Array.isArray(results)) throw new Error("Incomplete project list");
+  if (!revisionOnly) return results;
+  return results.map(({ payload }) => {
+    const values = JSON.parse(payload);
+    if (!Array.isArray(values) || values.length !== REVISION_FIELDS.length) {
+      throw new Error("Incomplete project revision");
+    }
+    const row = {};
+    for (let i = 0; i < values.length; i++) row[REVISION_FIELDS[i]] = values[i];
+    return row;
+  });
+}
+
+// Keep the historical array contract even when the optional relation is
+// missing. The endpoint reports availability separately from the rows,
+// including when an authorized empty view has no individual favorite flags.
+function projectRows(rows, favoritesUnavailable) {
+  if (favoritesUnavailable) Object.defineProperty(rows, "favoritesUnavailable", { value: true });
+  return rows;
+}
+
+export async function listProjectsForActiveOrganization(env, user, { revisionOnly = false, requireFavorites = false } = {}) {
   const role = normalizeRole(user?.role);
   const activeOrganizationId = getActiveOrganizationId(user);
 
@@ -207,11 +246,16 @@ export async function listProjectsForActiveOrganization(env, user) {
   }
 
   const favoriteIds = await listFavoriteIdsForUser(env, user.id);
-
+  if (!favoriteIds && requireFavorites) {
+    throw Object.assign(new Error("Não foi possível carregar os favoritos."), {
+      status: 503, code: "PROJECTS_FAVORITES_UNAVAILABLE",
+    });
+  }
+  const columns = revisionOnly ? CATALOG_REVISION_COLUMNS : PUBLIC_PROJECT_COLUMNS;
   if (role === "super_admin") {
-    const { results } = await env.DB.prepare(
+    const rows = await readCatalogRows(env,
       `SELECT
-        ${PUBLIC_PROJECT_COLUMNS},
+        ${columns},
         ${await previewProjectSelect(env)},
         'owner' AS access_level
        FROM projects
@@ -222,16 +266,14 @@ export async function listProjectsForActiveOrganization(env, user) {
        WHERE ${PROJECT_PUBLICATION_SQL}
          AND projects.organization_id = ?
        ORDER BY projects.updated_at DESC, projects.name ASC`,
-    )
-      .bind(activeOrganizationId)
-      .all();
-
-    return withMetadataAccess(env, user, results, favoriteIds);
+      [activeOrganizationId], revisionOnly,
+    );
+    return withMetadataAccess(env, user, rows, favoriteIds);
   }
 
-  const { results } = await env.DB.prepare(
+  const rows = await readCatalogRows(env,
     `SELECT
-      ${PUBLIC_PROJECT_COLUMNS},
+      ${columns},
         ${await previewProjectSelect(env)},
       user_projects.access_level
      FROM user_projects
@@ -247,22 +289,20 @@ export async function listProjectsForActiveOrganization(env, user) {
        AND ${PROJECT_PUBLICATION_SQL}
        AND projects.organization_id = ?
      ORDER BY projects.updated_at DESC, projects.name ASC`,
-  )
-    .bind(user.id, activeOrganizationId)
-    .all();
-
-  return withMetadataAccess(env, user, results, favoriteIds);
+    [user.id, activeOrganizationId], revisionOnly,
+  );
+  return withMetadataAccess(env, user, rows, favoriteIds);
 }
 
 export async function listRecentProjectsForActiveOrganization(env, user) {
   const projects = await listProjectsForActiveOrganization(env, user);
-  return sortByUpdatedAtDesc(
-    projects.filter((project) => isRecentProject(project)),
-  );
+  const now = Date.now();
+  const recent = projects.filter((project) => recentProjectExpiry(project) > now);
+  return projectRows(sortByUpdatedAtDesc(recent), projects.favoritesUnavailable);
 }
 
 export async function listFavoriteProjectsForActiveOrganization(env, user) {
-  const projects = await listProjectsForActiveOrganization(env, user);
+  const projects = await listProjectsForActiveOrganization(env, user, { requireFavorites: true });
   return sortByUpdatedAtDesc(
     projects.filter((project) => project.favorite),
   );

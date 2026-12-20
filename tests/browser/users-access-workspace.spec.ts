@@ -463,14 +463,21 @@ test("organization switch clears old rows, filters, page and permissions before 
 
 test("a late old-organization response cannot replace the current team", async ({ page }) => {
   let release!: () => void; const delay = new Promise<void>(resolve => { release = resolve; });
-  await setup(page, { beforeUsers: async organizationId => { if (organizationId === 1) await delay; } });
+  const path = "/api/organizations/1/users";
+  // The session change may cancel the old request before its delayed reply.
+  // Observe both outcomes from the start, before switching organizations.
+  const settled = new Promise<void>(resolve => {
+    page.on("requestfailed", request => { if (new URL(request.url()).pathname === path) resolve(); });
+    page.on("requestfinished", request => { if (new URL(request.url()).pathname === path) resolve(); });
+  });
+  const fixture = await setup(page, { beforeUsers: async organizationId => { if (organizationId === 1) await delay; } });
+  await expect.poll(() => fixture.requests.some(item => item.method === "GET" && item.path === path)).toBe(true);
   await expect(rows(page)).toHaveCount(0);
   await page.getByRole("button", { name: /Trocar organização ativa/ }).click();
   await page.getByRole("option", { name: /Organização secundária/ }).click();
   await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true })).toBeVisible();
   await openUsers(page); await expectPage(page, 3, 3, 1);
-  const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/organizations/1/users");
-  release(); await oldResponse;
+  release(); await settled;
   // Flush the response's microtasks and paint instead of sleeping a guessed interval.
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expectPage(page, 3, 3, 1); await expect(workspace(page)).not.toContainText("Pessoa 01");

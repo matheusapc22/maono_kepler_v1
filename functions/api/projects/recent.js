@@ -30,6 +30,7 @@ export async function onRequest(context) {
     return jsonResponse({
       ok: true,
       projects,
+      favoritesUnavailable: projects.favoritesUnavailable,
     });
   } catch (error) {
     logUnexpectedError(error);

@@ -17,9 +17,17 @@ function deferred() {
 }
 async function setup(page: Page, options: {
   beforeRead?: (resource: string, organizationId: number, attempt: number) => Promise<void>;
+  beforeWrite?: () => Promise<void>;
+  writeFailure?: number;
+  peopleCount?: number;
   failure?: boolean; role?: string; allowRequest?: boolean; failureResources?: string[]; failureStatus?: number; emptyUsers?: boolean; delegated?: boolean;
 } = {}) {
   let organizationId = 1, failure = Boolean(options.failure);
+  const revision = {
+    access: "a", limits: "l", people: "p", governance: "g", organization: "o",
+    expiresAt: null as string | null, denied: false, gate: null as ReturnType<typeof deferred> | null,
+    userLimit: 50, hideLimits: false,
+  };
   const organizations = [{ id: 1, name: "Organização de demonstração", slug: "demo", active: true }, { id: 2, name: "Organização secundária", slug: "second", active: true }];
   const requests: string[] = [], attempts = new Map<string, number>();
   errors.set(page, []); unexpectedWrites.set(page, []);
@@ -33,8 +41,23 @@ async function setup(page: Page, options: {
       organizationId = Number(request.postDataJSON().organizationId);
       return route.fulfill({ json: { ok: true, ...session() } });
     }
-    if (options.allowRequest && path === "/api/organizations/1/limits/requests" && method === "POST") return route.fulfill({ json: { ok: true, request: { id: 1, status: "pending" } } });
+    if (options.allowRequest && path === "/api/organizations/1/limits/requests" && method === "POST") {
+      await options.beforeWrite?.();
+      if (options.writeFailure) return route.fulfill({ status: options.writeFailure, json: { ok: false } });
+      return route.fulfill({ json: { ok: true, request: { id: 1, status: "pending" } } });
+    }
     if (method !== "GET") { unexpectedWrites.get(page)!.push(`${method} ${path}`); return route.fulfill({ status: 403, json: { ok: false } }); }
+    if (path === `/api/organizations/${organizationId}/workspace-revision`) {
+      const section = new URL(request.url()).searchParams.get("section");
+      if (section === "users" || section === "limits" || section === "organization") {
+        await revision.gate?.promise;
+        if (revision.denied) return route.fulfill({ status: 403, json: { ok: false } });
+        const parts = section === "users"
+          ? { people: revision.people, limits: revision.hideLimits ? undefined : revision.limits, governance: revision.governance }
+          : { [section]: revision[section] };
+        return route.fulfill({ json: { ok: true, revision: JSON.stringify(parts), accessRevision: revision.access, parts, expiresAt: revision.expiresAt } });
+      }
+    }
     const match = path.match(/^\/api\/organizations\/(\d+)(?:\/(limits|users|access-governance))?$/);
     if (match) {
       const id = Number(match[1]), resource = match[2] ?? "organization", key = `${id}:${resource}`;
@@ -42,8 +65,14 @@ async function setup(page: Page, options: {
       await options.beforeRead?.(resource, id, attempt);
       if (failure || options.failureResources?.includes(resource)) return route.fulfill({ status: options.failureStatus ?? 503, json: { ok: false, error: { code: "INFRASTRUCTURE_UNEXPECTED_ERROR", category: "INFRASTRUCTURE", retryable: true } } });
       if (resource === "organization") return route.fulfill({ json: { ok: true, organization: { id, name: `Organização carregada ${id}`, slug: `organização-${id}`, plan: "enterprise", active: true, metrics: { users: 8, projects: 3, files: 12, tickets: 2, exports: 5 } } } });
-      if (resource === "limits") return route.fulfill({ json: { ok: true, limits: { plan: id === 1 ? "enterprise" : "pro", users: { used: 8, limit: 50 }, projects: { used: 3, limit: 100 }, storageMb: { used: 120, limit: 1000 }, exports: { used: 5, limit: 100 } }, pendingRequests: [] } });
-      if (resource === "users") return route.fulfill({ json: { ok: true, users: options.emptyUsers ? [] : [{ id: 2, organizationId: id, name: `Pessoa da organização ${id}`, email: `pessoa${id}@example.test`, role: "viewer", accessLevel: "viewer", active: true, permissions: [] }] } });
+      if (resource === "limits") return route.fulfill({ json: { ok: true, limits: { plan: id === 1 ? "enterprise" : "pro", users: { used: 8, limit: revision.userLimit }, projects: { used: 3, limit: 100 }, storageMb: { used: 120, limit: 1000 }, exports: { used: 5, limit: 100 } }, pendingRequests: [] } });
+      if (resource === "users") {
+        const users = Array.from({ length: options.emptyUsers ? 0 : options.peopleCount ?? 1 }, (_, index) => ({
+          id: index + 2, organizationId: id, name: `Pessoa da organização ${id}${index ? ` #${index}` : ""}`,
+          email: `pessoa${id}-${index}@example.test`, role: "viewer", accessLevel: "viewer", active: true, permissions: [],
+        }));
+        return route.fulfill({ json: { ok: true, users } });
+      }
       return route.fulfill({ json: { ok: true, capabilities: { mode: options.delegated ? "organization" : "super_admin", organizationId: id, canManageAdditionalAccesses: Boolean(options.delegated), allowedPermissions: [], grantPermissions: [], revokePermissions: [], allowedTargetLevels: options.delegated ? ["viewer"] : [], reason: "synthetic" } } });
     }
     if (/^\/api\/projects/.test(path)) return route.fulfill({ json: { ok: true, projects: [] } });
@@ -52,7 +81,8 @@ async function setup(page: Page, options: {
   await page.route(url => !["127.0.0.1", "localhost"].includes(url.hostname), route => route.abort());
   await page.goto("/projects");
   await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true })).toBeVisible();
-  return { requests, recover: () => { failure = false; } };
+  const reads = (part = "") => requests.filter(key => key === `GET /api/organizations/1${part ? `/${part}` : ""}`).length;
+  return { requests, revision, reads, recover: () => { failure = false; } };
 }
 async function open(page: Page, section: Section) {
   await page.locator(".mm-sidebar-nav").getByRole("button", { name: section.name, exact: true }).click();
@@ -118,7 +148,11 @@ for (const section of sections.slice(0, 2)) {
   });
 
   test(`${section.name}: old organization response cannot replace current data`, async ({ page }) => {
-    const gate = deferred();
+    const gate = deferred(), settled = deferred();
+    // Changing tenant may abort the previous request before the server answers.
+    const oldPath = `/api/organizations/1${section.resource === "limits" ? "/limits" : ""}`;
+    page.on("requestfailed", request => { if (new URL(request.url()).pathname === oldPath) settled.release(); });
+    page.on("requestfinished", request => { if (new URL(request.url()).pathname === oldPath) settled.release(); });
     await setup(page, { beforeRead: async (resource, id) => { if (resource === section.resource && id === 1) await gate.promise; } });
     await open(page, section); await expect(page.locator(section.selector).locator(".mm-skeleton").first()).toBeVisible();
     await page.getByRole("button", { name: /Trocar organização ativa/ }).click();
@@ -127,8 +161,7 @@ for (const section of sections.slice(0, 2)) {
     await open(page, section);
     const region = page.locator(section.selector), current = section.resource === "organization" ? "organização-2" : "Pro";
     await expect(section.resource === "limits" ? region.locator(".mm-tags-list .mm-tag") : region.getByText(current, { exact: true })).toHaveText(current);
-    const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === `/api/organizations/1${section.resource === "limits" ? "/limits" : ""}`);
-    gate.release(); await oldResponse; await flushFrames(page);
+    gate.release(); await settled.promise; await flushFrames(page);
     await expect(section.resource === "limits" ? region.locator(".mm-tags-list .mm-tag") : region.getByText(current, { exact: true })).toHaveText(current); await expect(section.resource === "limits" ? region.locator(".mm-tags-list") : region).not.toContainText(section.loaded);
   });
 
@@ -143,6 +176,122 @@ for (const section of sections.slice(0, 2)) {
     await open(page, section); await expect(section.resource === "limits" ? page.locator(section.selector).locator(".mm-tags-list") : page.locator(section.selector)).toContainText(section.loaded);
   });
 }
+
+test("Management session shares limits, keeps the team page and refreshes only the changed resource", async ({ page }) => {
+  const { revision, reads } = await setup(page, { peopleCount: 11 });
+  const [organization, limits, users] = sections;
+  const team = page.locator(users.selector), search = team.getByRole("searchbox");
+  const userLimit = team.locator(".people-capacity-grid article strong").nth(1);
+  await open(page, users);
+  await expect(userLimit).toHaveText("50");
+  await search.fill("Pessoa");
+  await team.getByRole("button", { name: "Próxima página" }).click();
+  await expect(team.locator(".people-pagination")).toContainText("Exibindo 1/11.");
+  await open(page, limits);
+  await expect(page.locator(".mm-tags-list .mm-tag")).toHaveText(limits.loaded);
+  await open(page, organization);
+  await expect(page.locator(organization.selector)).toContainText(organization.loaded);
+  await open(page, users);
+  await expect(search).toHaveValue("Pessoa");
+  await expect(team.locator(".people-pagination")).toContainText("Exibindo 1/11.");
+  await expect(userLimit).toHaveText("50");
+  await flushFrames(page);
+  expect([reads("users"), reads("limits"), reads("access-governance"), reads()]).toEqual([1, 1, 1, 1]);
+  revision.limits = "l2";
+  revision.userLimit = 61;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(userLimit).toHaveText("61");
+  await expect(team.locator(".people-pagination")).toContainText("Exibindo 1/11.");
+  await open(page, limits);
+  await expect(page.locator(".mm-tags-list .mm-tag")).toHaveText(limits.loaded);
+  await open(page, organization);
+  await expect(page.locator(organization.selector)).toContainText(organization.loaded);
+  await flushFrames(page);
+  expect([reads("users"), reads("limits"), reads("access-governance"), reads()]).toEqual([1, 2, 1, 1]);
+});
+
+test("Management session shares an in-flight request through rapid navigation", async ({ page }) => {
+  const gate = deferred();
+  const { reads } = await setup(page, { beforeRead: async resource => { if (resource === "limits") await gate.promise; } });
+  await open(page, sections[2]);
+  await expect(page.locator(sections[2].selector)).toContainText(sections[2].loaded);
+  expect(reads("limits")).toBe(1);
+  await open(page, sections[1]);
+  await expect(page.locator(".mm-section-load-region")).toHaveAttribute("aria-busy", "true");
+  gate.release();
+  await expect(page.locator(".mm-tags-list .mm-tag")).toHaveText("Enterprise");
+  await open(page, sections[2]);
+  await expect(page.locator(".people-capacity-grid article strong").nth(1)).toHaveText("50");
+  expect([reads("users"), reads("limits"), reads("access-governance")]).toEqual([1, 1, 1]);
+});
+
+test("Management session hides expired delegated actions and removes data on revocation", async ({ page }) => {
+  await page.clock.install();
+  const options = { role: "owner", delegated: true };
+  const { revision, reads } = await setup(page, options);
+  revision.expiresAt = new Date(await page.evaluate(() => Date.now()) + 12_000).toISOString();
+  await open(page, sections[2]);
+  const action = page.getByRole("button", { name: "Ações de Pessoa da organização 1", exact: true });
+  await expect(action).toBeVisible();
+  revision.gate = deferred();
+  options.delegated = false;
+  revision.access = "changed";
+  revision.expiresAt = null;
+  await page.clock.fastForward(13_000);
+  await expect(page.getByText("Confirmando acesso…")).toBeVisible();
+  await expect(action).toHaveCount(0);
+  revision.gate.release();
+  await expect(page.getByRole("button", { name: /Nenhuma ação disponível/ })).toBeDisabled();
+  await expect(action).toHaveCount(0);
+  expect(reads("access-governance")).toBe(2);
+  revision.denied = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("alert")).toContainText("Acesso indisponível");
+  await expect(page.locator(sections[2].selector)).toHaveCount(0);
+  await expect(page.getByText(sections[2].loaded, { exact: true })).toHaveCount(0);
+});
+
+test("Management session invalidates limits when a request succeeds after leaving the form", async ({ page }) => {
+  const pending = deferred();
+  const { revision, requests, reads } = await setup(page, { allowRequest: true, beforeWrite: () => pending.promise });
+  await open(page, sections[1]);
+  await expect(page.locator(".mm-tags-list .mm-tag")).toHaveText("Enterprise");
+  await page.getByPlaceholder("Explique a necessidade de aumento ou upgrade.").fill("Solicitação sintética de teste.");
+  await page.getByRole("button", { name: "Enviar solicitação", exact: true }).click();
+  await expect.poll(() => requests.includes("POST /api/organizations/1/limits/requests")).toBe(true);
+  await open(page, sections[2]);
+  const userLimit = page.locator(".people-capacity-grid article strong").nth(1);
+  await expect(userLimit).toHaveText("50");
+  revision.userLimit = 72;
+  pending.release();
+  await expect(userLimit).toHaveText("72");
+  expect([reads("users"), reads("limits"), reads("access-governance")]).toEqual([1, 2, 1]);
+});
+
+for (const status of [401, 403, 404]) test(`Management session rechecks read access after POST ${status} without replaying the write`, async ({ page }) => {
+  const recheck = deferred(), failureResources: string[] = [];
+  const { requests, reads } = await setup(page, {
+    allowRequest: true, writeFailure: status, failureStatus: status, failureResources,
+    beforeRead: async (resource, _id, attempt) => { if (resource === "limits" && attempt === 2) await recheck.promise; },
+  });
+  await open(page, sections[1]);
+  const plan = page.locator(".mm-tags-list .mm-tag");
+  const submit = page.getByRole("button", { name: "Enviar solicitação", exact: true });
+  await expect(plan).toHaveText("Enterprise");
+  // 403 in this fixture revokes the write only. The other cases also lose read access.
+  if (status !== 403) failureResources.push("limits");
+  await page.getByPlaceholder("Explique a necessidade de aumento ou upgrade.").fill("Motivo sintético.");
+  await submit.click();
+  await expect.poll(() => reads("limits")).toBe(2);
+  await expect(plan).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  recheck.release();
+  await expect(page.locator(".mm-section-load-region")).toHaveAttribute("aria-busy", "false");
+  if (status === 403) await expect(plan).toHaveText("Enterprise");
+  else await expect(plan).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  expect(requests.filter(value => value === "POST /api/organizations/1/limits/requests")).toHaveLength(1);
+});
 
 test("limits refresh after synthetic request keeps loaded plan and usage visible", async ({ page }) => {
   const gate = deferred(), section = sections[1];
@@ -330,4 +479,23 @@ for (const section of sections) test(`${section.name}: reduced motion has no art
   await expect(region.locator('[data-loading-structure="pending"]')).toHaveCount(0);
   await expect(section.resource === "limits" ? region.locator(".mm-tags-list") : region).toContainText(section.loaded);
   await expect(region.locator(".mm-skeleton")).toHaveCount(0);
+});
+
+test("Management session discards shared limits when only the team stays authorized", async ({ page }) => {
+  const { revision, reads } = await setup(page);
+  await open(page, sections[2]);
+  const limit = page.locator(".people-capacity-grid article strong").nth(1);
+  await expect(limit).toHaveText("50");
+  revision.hideLimits = true;
+  revision.access = "team-only";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(limit).toHaveText("—");
+  await expect(page.locator(sections[2].selector)).toContainText(sections[2].loaded);
+  expect(reads("limits")).toBe(1);
+  revision.hideLimits = false;
+  revision.access = "team-and-limits";
+  revision.userLimit = 64;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(limit).toHaveText("64");
+  expect(reads("limits")).toBe(2);
 });

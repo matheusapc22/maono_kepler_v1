@@ -794,10 +794,9 @@ async function listOrganizationUserPermissions(env, organizationId, userIds) {
     return new Map();
   }
 
-  const placeholders = userIds.map(() => "?").join(", ");
-  const where = [`user_id IN (${placeholders})`];
-
-  const params = [...userIds];
+  // A whole team can exceed D1’s parameter limit. Pass IDs in one bound value.
+  const where = ["user_id IN (SELECT value FROM json_each(?))"];
+  const params = [JSON.stringify(userIds)];
 
   if (hasColumn(columns, "organization_id")) {
     where.push("organization_id = ?");
@@ -852,18 +851,17 @@ async function listOrganizationUserPermissionDenials(
     return new Map();
   }
 
-  const placeholders = userIds.map(() => "?").join(", ");
   const result = await getDb(env)
     .prepare(
       `
       SELECT user_id, permission
       FROM user_permission_denials
-      WHERE user_id IN (${placeholders})
+      WHERE user_id IN (SELECT value FROM json_each(?))
         AND organization_id = ?
       ORDER BY permission ASC
       `,
     )
-    .bind(...userIds, organizationId)
+    .bind(JSON.stringify(userIds), organizationId)
     .all();
 
   const map = new Map();
@@ -1567,109 +1565,112 @@ export async function revokeOrganizationPermission(env, organizationId, targetUs
   };
 }
 
-async function countOrganizationRows(env, tableName, organizationId) {
-  if (!(await tableExists(env, tableName))) {
-    return 0;
-  }
-
-  const columns = await getTableColumns(env, tableName);
-
-  if (!hasColumn(columns, "organization_id")) {
-    return 0;
-  }
-
-  const where = ["organization_id = ?"];
-
-  if (hasColumn(columns, "deleted_at")) {
-    where.push("deleted_at IS NULL");
-  }
-
-  if (hasColumn(columns, "active")) {
-    where.push("(active = 1 OR active IS NULL)");
-  }
-
-  const row = await getDb(env)
-    .prepare(
-      `
-      SELECT COUNT(*) AS total
-      FROM ${quoteIdentifier(tableName)}
-      WHERE ${where.join(" AND ")}
-      `,
-    )
-    .bind(organizationId)
-    .first();
-
-  return Number(row?.total || 0);
+// One schema inventory per request. These names are fixed by the server.
+// The optional tables and columns differ across the supported D1 snapshots.
+export function managementColumns(env) {
+  return readRequestSchema(env, "management:columns", async () => {
+    const tables = [
+      "organization_users", "users", "projects", "organization_files",
+      "organization_tickets", "organization_exports", "organization_limit_requests",
+    ];
+    const db = getDb(env);
+    const { results } = await db.prepare(tables.map(name =>
+      `SELECT '${name}' AS source, group_concat(name) AS columns_list FROM pragma_table_info('${name}')`
+    ).join(" UNION ALL ")).all();
+    if (results?.length !== tables.length) throw new Error("Incomplete management schema");
+    return Object.fromEntries(results.map(row => [
+      row.source, new Set(row.columns_list ? row.columns_list.split(",") : []),
+    ]));
+  });
 }
 
-async function sumOrganizationStorageMb(env, organizationId) {
-  if (!(await tableExists(env, "organization_files"))) {
-    return 0;
+function activeRows(columns) {
+  return [
+    "organization_id = ?",
+    columns.has("deleted_at") && "deleted_at IS NULL",
+    columns.has("active") && "(active = 1 OR active IS NULL)",
+  ].filter(Boolean).join(" AND ");
+}
+
+const requestFields = [
+  "id", "organization_id", "request_type", "requested_plan", "requested_limits_json",
+  "reason", "status", "created_by", "requested_by", "created_at", "updated_at",
+];
+
+function pendingProjection(columns) {
+  const fields = requestFields.filter(name => columns.has(name)).map(quoteIdentifier).join(", ");
+  const order = ["updated_at", "created_at", "id"].find(name => columns.has(name));
+  const where = activeRows(columns) +
+    (columns.has("status") ? " AND (status = 'pending' OR status IS NULL OR status = '')" : "");
+  return { fields, where, order: order ? `ORDER BY ${quoteIdentifier(order)} DESC` : "" };
+}
+
+// The team includes suspended people with a current membership. Plan usage
+// counts memberships, not profiles. Storage excludes deleted files, regardless
+// of whether the file also has an active flag.
+export async function getManagementTotals(env, organizationId, scope = "organization") {
+  const forLimits = scope !== "organization";
+  const columns = await managementColumns(env);
+  const parts = [];
+  const params = [];
+  function add(name, sql) {
+    parts.push(`(${sql}) AS ${quoteIdentifier(name)}`);
+    params.push(organizationId);
   }
-
-  const columns = await getTableColumns(env, "organization_files");
-
-  if (!hasColumn(columns, "organization_id")) {
-    return 0;
+  for (const [name, table] of [
+    ["users", "organization_users"], ["projects", "projects"],
+    ["files", "organization_files"], ["tickets", "organization_tickets"],
+    ["exports", "organization_exports"],
+  ]) {
+    // The limits GET exposes plan usage, not ticket or file counts.
+    if (scope === "limitsRevision" && (name === "tickets" || name === "files")) continue;
+    const fields = columns[table];
+    if (!fields.has("organization_id")) continue;
+    if (name === "users" && !forLimits) {
+      add(name, `SELECT COUNT(*) FROM organization_users ou JOIN users u ON u.id = ou.user_id
+        WHERE ou.organization_id = ?${fields.has("active") ? " AND (ou.active = 1 OR ou.active IS NULL)" : ""}`);
+    } else {
+      add(name, `SELECT COUNT(*) FROM ${quoteIdentifier(table)} WHERE ${activeRows(fields)}`);
+    }
   }
-
-  const sizeColumn = hasColumn(columns, "size_bytes")
-    ? "size_bytes"
-    : hasColumn(columns, "size")
-      ? "size"
-      : null;
-
-  if (!sizeColumn) {
-    return 0;
+  const files = columns.organization_files;
+  const size = files.has("size_bytes") ? "size_bytes" : files.has("size") ? "size" : null;
+  if (forLimits && size && files.has("organization_id")) {
+    add("totalBytes", `SELECT COALESCE(SUM(${size}),0) FROM organization_files
+      WHERE organization_id = ?${files.has("deleted_at") ? " AND deleted_at IS NULL" : ""}`);
   }
-
-  const where = ["organization_id = ?"];
-
-  if (hasColumn(columns, "deleted_at")) {
-    where.push("deleted_at IS NULL");
+  if (scope === "limitsRevision" && columns.organization_limit_requests.size) {
+    const { fields, where, order } = pendingProjection(columns.organization_limit_requests);
+    add("pending", `SELECT json_group_array(json_array(${fields})) FROM (
+      SELECT ${fields} FROM organization_limit_requests WHERE ${where} ${order})`);
   }
-
-  const row = await getDb(env)
-    .prepare(
-      `
-      SELECT COALESCE(SUM(${quoteIdentifier(sizeColumn)}), 0) AS totalBytes
-      FROM organization_files
-      WHERE ${where.join(" AND ")}
-      `,
-    )
-    .bind(organizationId)
-    .first();
-
-  return Math.round((Number(row?.totalBytes || 0) / 1024 / 1024) * 100) / 100;
+  if (!parts.length) throw new Error("Management tables unavailable");
+  const totals = await getDb(env).prepare(`SELECT ${parts.join(", ")}`).bind(...params).first();
+  if (!totals) throw new Error("Incomplete management totals");
+  return totals;
 }
 
 async function listPendingLimitRequests(env, organizationId) {
-  if (!(await tableExists(env, "organization_limit_requests"))) {
-    return [];
-  }
-
-  const rows = await listRowsByOrganization(
-    env,
-    "organization_limit_requests",
-    organizationId,
-  );
-
-  return rows
-    .filter((row) => String(row.status || "pending") === "pending")
-    .map((row) => ({
-      id: row.id,
-      organizationId: row.organization_id,
-      requestType: row.request_type,
-      requestedPlan: row.requested_plan || null,
-      requestedLimits: row.requested_limits_json
-        ? safeJsonParse(row.requested_limits_json, null)
-        : null,
-      reason: row.reason || null,
-      status: row.status || "pending",
-      requestedBy: row.created_by || row.requested_by || null,
-      createdAt: row.created_at || null,
-      updatedAt: row.updated_at || null,
-    }));
+  const { organization_limit_requests: columns } = await managementColumns(env);
+  if (!columns.size) return [];
+  const { fields, where, order } = pendingProjection(columns);
+  const result = await getDb(env).prepare(`SELECT ${fields} FROM organization_limit_requests
+    WHERE ${where} ${order}`).bind(organizationId).all();
+  if (!Array.isArray(result?.results)) throw new Error("Incomplete limit requests");
+  return result.results.map((row) => ({
+    id: row.id,
+    organizationId: row.organization_id,
+    requestType: row.request_type,
+    requestedPlan: row.requested_plan || null,
+    requestedLimits: row.requested_limits_json
+      ? safeJsonParse(row.requested_limits_json, null)
+      : null,
+    reason: row.reason || null,
+    status: row.status || "pending",
+    requestedBy: row.created_by || row.requested_by || null,
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  }));
 }
 
 export async function getOrganizationLimits(env, organizationId) {
@@ -1680,12 +1681,13 @@ export async function getOrganizationLimits(env, organizationId) {
   const plan = policy.plan;
   const planLimits = { ...(ORGANIZATION_PLANS[plan] || ORGANIZATION_PLANS.free), projects: policy.projects, storageMb: policy.storageMb };
 
-  const usedUsers = await countOrganizationRows(env, "organization_users", id);
-  const usedProjects = await countOrganizationRows(env, "projects", id);
-  const usedFiles = await countOrganizationRows(env, "organization_files", id);
-  const usedTickets = await countOrganizationRows(env, "organization_tickets", id);
-  const usedExports = await countOrganizationRows(env, "organization_exports", id);
-  const storageMb = await sumOrganizationStorageMb(env, id);
+  const [totals, pendingRequests] = await Promise.all([
+    getManagementTotals(env, id, "limits"),
+    listPendingLimitRequests(env, id),
+  ]);
+  const { users: usedUsers = 0, projects: usedProjects = 0, files: usedFiles = 0,
+    tickets: usedTickets = 0, exports: usedExports = 0, totalBytes = 0 } = totals;
+  const storageMb = Math.round((Number(totalBytes) / 1024 / 1024) * 100) / 100;
 
   return {
     plan,
@@ -1710,7 +1712,7 @@ export async function getOrganizationLimits(env, organizationId) {
       tickets: usedTickets,
       exports: usedExports,
     },
-    pendingRequests: await listPendingLimitRequests(env, id),
+    pendingRequests,
   };
 }
 

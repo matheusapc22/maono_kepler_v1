@@ -3,12 +3,13 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { restoreLintModuleExtraction } from './helpers/lint-module-extraction-preservation.mjs';
 const read = file => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
-const [organization, limits, users, skeletons, css] = await Promise.all([
+const [organization, limits, users, skeletons, css, shared] = await Promise.all([
   'src/pages/Projects/components/OrganizationSection.tsx',
   'src/pages/Projects/components/LimitsPlansSection.tsx',
   'src/pages/Projects/components/UsersAccessOverviewSection.tsx',
   'src/pages/Projects/components/ProjectSectionSkeletons.tsx',
   'src/components/loading/Skeleton.css',
+  'src/pages/Projects/components/management-session.ts',
 ].map(read));
 
 test('organization and limits stage static labels before volatile values without changing requests', () => {
@@ -17,7 +18,9 @@ test('organization and limits stage static labels before volatile values without
     assert.match(source, /useInitialLoadingPresentation/);
     assert.match(source, /<StaticLoadingText pending=\{structurePending\}/);
     assert.match(source, /contentPending \? <Skeleton/);
-    assert.match(source, /useState\(Boolean\(organizationId && permissions.view\)\)/);
+    assert.ok(source.includes(`useState(Boolean(organizationId && permissions.view && !${data}))`));
+    assert.ok(source.includes('useSectionCache("management", organizationId, user)'));
+    assert.match(source, /cacheRevision = cache.revision/);
     assert.match(source, /aria-busy=\{presentationLoading\}/);
     assert.match(source, /<LoadingStatus loading=\{presentationLoading\} refreshing=\{Boolean\(/);
     assert.doesNotMatch(source, /\{!loading &&|setTimeout|setInterval/);
@@ -40,9 +43,15 @@ test('organization and limits invalidate reads on unmount and remount authorizat
 });
 
 test('users publish independent dependencies and keep valid rows during auxiliary waits', () => {
-  assert.match(users, /listOrganizationUsers\(organizationId\)\.then\(peopleResult/);
-  assert.match(users, /getOrganizationLimits\(organizationId\)\.then\(limitResult/);
-  assert.match(users, /loadAccessGovernance\(organizationId\)\.then\(governanceResult/);
+  assert.ok(users.includes('cache.read("people", async signal =>'));
+  assert.match(users, /listOrganizationUsers\(organizationId, signal\)/);
+  assert.match(users, /canReadLimits\s*\? readLimits\(cache, organizationId\)\.then\(limitResult/);
+  assert.ok(shared.includes('cache.read<LimitSnapshot>("limits", async signal =>'));
+  assert.match(shared, /getOrganizationLimits\(organizationId, signal\)/);
+  assert.match(limits, /await readLimits\(cache, organizationId\)/);
+  assert.match(users, /loadAccessGovernance\(organizationId, signal\)/);
+  assert.ok(users.includes('cache.invalidate("people")'));
+  assert.ok(limits.includes('cache.invalidate("limits")'));
   assert.equal((users.match(/useInitialLoadingPresentation\(\{/g) || []).length, 3);
   assert.match(users, /const current = \(\) => readRevision === requestRef.current/);
   assert.match(users, /peoplePending \? <UsersTableSkeletonRows/);

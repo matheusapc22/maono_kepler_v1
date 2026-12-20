@@ -1,5 +1,6 @@
 import { useInitialLoadingPresentation } from "../../../components/loading/useInitialLoadingPresentation";
-import { isRegionAccessDenied } from "../../../components/loading/region-loading-policy";
+import { useSectionCache } from "../../../lib/section-cache";
+import { discardDenied, readLimits, useManagementScroll, type LimitSnapshot } from "./management-session";
 import { MaonoSelect } from "../../../components/selection/MaonoSelect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -8,7 +9,6 @@ import { LoadingStatus, Skeleton, StaticLoadingText, TableSkeleton } from "../..
 import type { MaonoUser } from "../../../auth/session.ts";
 import {
   createOrganizationLimitRequest,
-  getOrganizationLimits,
   type CreateOrganizationLimitRequestPayload,
   type OrganizationLimitCounter,
   type OrganizationLimitRequest,
@@ -20,6 +20,7 @@ type ApiId = number | string;
 
 type LimitsPlansSectionProps = {
   user: MaonoUser | null;
+  organizationId?: ApiId | null;
   projectsCount: number;
 };
 
@@ -125,6 +126,7 @@ function hasExplicitPermission(user: MaonoUser | null, permission: string): bool
 
 function canVisually(user: MaonoUser | null, permission: string): boolean {
   if (!user) return false;
+  if (!isSuperAdmin(user) && readStringArray(readObject(user).deniedPermissions).includes(permission)) return false;
   if (isSuperAdmin(user) || hasPlatformScope(user)) return true;
   if (hasExplicitPermission(user, permission)) return true;
   return (isAdmin(user) || isOwner(user)) && LIMITS_UI_PERMISSIONS.has(permission);
@@ -237,24 +239,28 @@ function PendingRequestsTable({ requests }: { requests: OrganizationLimitRequest
 }
 
 export default function LimitsPlansSection(props: LimitsPlansSectionProps) {
-  const contextKey = JSON.stringify([getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user)]);
+  const contextKey = JSON.stringify([props.organizationId ?? getOrganizationId(props.user), props.user?.id, getUserRole(props.user), getUserPermissions(props.user), getUserScopes(props.user), readObject(props.user).deniedPermissions]);
   return <LimitsPlansWorkspace key={contextKey} {...props} />;
 }
 
-function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) {
-  const organizationId = useMemo(() => getOrganizationId(user), [user]);
+function LimitsPlansWorkspace({ user, organizationId: contextId, projectsCount }: LimitsPlansSectionProps) {
+  const organizationId = contextId ?? getOrganizationId(user);
   const permissions = useMemo(() => ({
     view: canVisually(user, "limits.view"),
     increaseRequest: canVisually(user, "limits.increase_request"),
   }), [user]);
 
-  const [limits, setLimits] = useState<OrganizationLimits | null>(null);
-  const [pendingRequests, setPendingRequests] = useState<OrganizationLimitRequest[]>([]);
+  const cache = useSectionCache("management", organizationId, user);
+  const cacheRevision = cache.revision;
+  const saved = organizationId && permissions.view ? cache.peek<LimitSnapshot>("limits") : undefined;
+  const [limits, setLimits] = useState<OrganizationLimits | null>(saved?.limits ?? null);
+  const [pendingRequests, setPendingRequests] = useState<OrganizationLimitRequest[]>(saved?.pendingRequests ?? []);
   const [form, setForm] = useState<UpgradeForm>(DEFAULT_UPGRADE_FORM);
-  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view));
+  const [loading, setLoading] = useState(Boolean(organizationId && permissions.view && !limits));
   const requestRef = useRef(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const limitItems = useMemo(() => buildLimitItems(limits, projectsCount), [limits, projectsCount]);
@@ -264,31 +270,33 @@ function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) 
     failed: Boolean(errorMessage), cancelled: !organizationId || !permissions.view,
   });
   const presentationLoading = loading || contentPending;
+  const workspace = useManagementScroll(cache, "limits", Boolean(limits) && !contentPending);
 
   const loadLimits = useCallback(async () => {
     if (!organizationId || !permissions.view) return;
     const revision = ++requestRef.current;
-    setLoading(true);
+    setLoading(!cache.peek("limits"));
     setErrorMessage(null);
     try {
-      const response = await getOrganizationLimits(organizationId);
+      const response = await readLimits(cache, organizationId);
       if (revision !== requestRef.current) return;
       setLimits(response.limits);
       setPendingRequests(response.pendingRequests || []);
+      setBusyKey(current => current === "reconciling" ? null : current);
     } catch (error) {
       if (revision === requestRef.current) {
-        if (isRegionAccessDenied(error)) { setLimits(null); setPendingRequests([]); }
+        if (discardDenied(cache, "limits", error)) { setLimits(null); setPendingRequests([]); }
         setErrorMessage(normalizeUserError(error).message);
       }
     } finally {
       if (revision === requestRef.current) setLoading(false);
     }
-  }, [organizationId, permissions.view]);
+  }, [cache, organizationId, permissions.view]);
 
   useEffect(() => {
     void loadLimits();
     return () => { requestRef.current += 1; };
-  }, [loadLimits]);
+  }, [loadLimits, cacheRevision]);
 
   function updateForm<K extends keyof UpgradeForm>(key: K, value: UpgradeForm[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -296,6 +304,7 @@ function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) 
 
   async function handleCreateRequest(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busyKey) return;
     if (!organizationId || !permissions.increaseRequest) {
       setErrorMessage("Você não tem permissão para solicitar aumento de limite.");
       return;
@@ -312,18 +321,37 @@ function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) 
     if (!payload.reason) return void setErrorMessage("Informe o motivo da solicitação.");
 
     setBusyKey("create-request");
+    setSubmissionError(null);
     setErrorMessage(null);
     setSuccessMessage(null);
 
     try {
-      await createOrganizationLimitRequest(organizationId, payload);
+      const confirmation = await createOrganizationLimitRequest(organizationId, payload);
+      if (!confirmation?.ok || !confirmation.request?.id) throw new Error("Solicitação sem confirmação.");
       setSuccessMessage("Solicitação enviada para análise.");
       setForm(DEFAULT_UPGRADE_FORM);
-      await loadLimits();
+      setBusyKey("reconciling");
+      // Refresh the shared limits snapshot even if the sender left this screen.
+      cache.invalidate("limits");
     } catch (error) {
-      setErrorMessage(normalizeUserError(error).message);
-    } finally {
-      setBusyKey(null);
+      const status = Number((error as { status?: number })?.status);
+      if (discardDenied(cache, "limits", error)) {
+        // Losing write access does not necessarily revoke read access. Hide
+        // sensitive values until the independent GET has authorized them.
+        setLimits(null);
+        setPendingRequests([]);
+        setForm(DEFAULT_UPGRADE_FORM);
+        setBusyKey("denied");
+        setSubmissionError(normalizeUserError(error).message);
+        cache.invalidate(status === 401 ? "" : "limits");
+      } else if (!status || status >= 500 || status === 409 || status === 408) {
+        setSubmissionError("Não foi possível confirmar o envio. Confira as solicitações pendentes antes de tentar de novo.");
+        setBusyKey("reconciling");
+        cache.invalidate("limits");
+      } else {
+        setBusyKey(null);
+        setSubmissionError(normalizeUserError(error).message);
+      }
     }
   }
 
@@ -331,12 +359,13 @@ function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) 
   if (!permissions.view) return <section className="mm-card mm-section-card"><h2>Limites e Planos</h2><p>Você não possui permissão para visualizar limites desta organização.</p></section>;
 
   return (
-    <section className="mm-card mm-section-card mm-limits-section">
+    <section ref={workspace} className="mm-card mm-section-card mm-limits-section">
       <h2><StaticLoadingText pending={structurePending}>Limites e Planos</StaticLoadingText></h2>
       <p><StaticLoadingText pending={structurePending}>Acompanhe o uso atual da organização e solicite upgrade de plano ou aumento de limites.</StaticLoadingText></p>
 
       {errorMessage && <div className="mm-card" role="alert"><strong>Não foi possível concluir</strong><p>{errorMessage}</p><button type="button" className="mm-btn" disabled={loading} onClick={() => void loadLimits()}>Recarregar</button></div>}
       {successMessage && <div className="mm-card" role="status"><strong>Sucesso</strong><p>{successMessage}</p></div>}
+      {submissionError && <div className="mm-card" role="alert">{submissionError}</div>}
       <LoadingStatus loading={presentationLoading} refreshing={Boolean(limits) && !contentPending} label="Carregando limites da organização." refreshingLabel="Atualizando limites da organização." />
       <div className="mm-section-load-region" role="region" aria-label="Limites da organização" aria-busy={presentationLoading}>
         <div className="mm-card"><h3><StaticLoadingText pending={structurePending}>Plano atual</StaticLoadingText></h3><div className="mm-tags-list">{contentPending ? <Skeleton width={65} height={25} radius={999} /> : limits?.plan ? <span className={planClassName(limits.plan)}>{planLabel(limits.plan)}</span> : "—"}</div><p><StaticLoadingText pending={structurePending}>Alterações de plano são analisadas antes de entrarem em vigor.</StaticLoadingText></p></div>
@@ -346,14 +375,14 @@ function LimitsPlansWorkspace({ user, projectsCount }: LimitsPlansSectionProps) 
       </div>
 
         <div className="mm-card"><h3><StaticLoadingText pending={structurePending}>Solicitar upgrade ou aumento</StaticLoadingText></h3>
-          {permissions.increaseRequest ? (
+          {permissions.increaseRequest && busyKey !== "denied" ? (
             <form onSubmit={handleCreateRequest}>
               <div className="mm-form-grid">
                 <label><StaticLoadingText pending={structurePending}>Tipo</StaticLoadingText><MaonoSelect value={form.requestType} onChange={(event) => updateForm("requestType", event.target.value)}><option value="plan_upgrade">Upgrade de plano</option><option value="users_increase">Aumento de usuários</option><option value="projects_increase">Aumento de projetos</option><option value="storage_increase">Aumento de armazenamento</option><option value="exports_increase">Aumento de exportações</option></MaonoSelect></label>
                 <label><StaticLoadingText pending={structurePending}>Plano solicitado</StaticLoadingText><MaonoSelect value={form.requestedPlan} onChange={(event) => updateForm("requestedPlan", event.target.value)}>{PLAN_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</MaonoSelect></label>
                 <label><StaticLoadingText pending={structurePending}>Motivo</StaticLoadingText><textarea value={form.reason} onChange={(event) => updateForm("reason", event.target.value)} placeholder="Explique a necessidade de aumento ou upgrade." rows={3} /></label>
               </div>
-              <div className="mm-actions-row"><button type="submit" className="mm-btn primary" disabled={busyKey === "create-request"}><StaticLoadingText pending={structurePending}>{busyKey === "create-request" ? "Enviando..." : "Enviar solicitação"}</StaticLoadingText></button></div>
+              <div className="mm-actions-row"><button type="submit" className="mm-btn primary" disabled={Boolean(busyKey)}><StaticLoadingText pending={structurePending}>{busyKey === "create-request" ? "Enviando..." : "Enviar solicitação"}</StaticLoadingText></button></div>
             </form>
           ) : <p><StaticLoadingText pending={structurePending}>Seu perfil não possui permissão para solicitar aumento de limite.</StaticLoadingText></p>}
         </div>

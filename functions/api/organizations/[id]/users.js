@@ -1,3 +1,5 @@
+import { withRequestSchema } from "../../../_lib/request-schema.js";
+import { checkManagementAccess } from "../../../_lib/management-revision.js";
 import { requireOrganizationPermission } from "../../../_lib/permissions.js";
 import {
   createOrganizationUser,
@@ -14,11 +16,12 @@ function getOrganizationId(params) {
   return parsePositiveInteger(getRouteParam(params, "id"), "organizationId");
 }
 
-export async function onRequestGet({ env, request, params }) {
+export async function onRequestGet({ env: source, request, params }) {
   try {
+    const env = withRequestSchema(source);
     const organizationId = getOrganizationId(params);
 
-    await requireOrganizationPermission(
+    const { user } = await requireOrganizationPermission(
       env,
       request,
       "users.view",
@@ -30,11 +33,12 @@ export async function onRequestGet({ env, request, params }) {
     );
 
     const users = await listOrganizationUsers(env, organizationId);
+    await checkManagementAccess(env, organizationId, user, "users.view");
 
     return jsonResponse({
       ok: true,
       users,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return handleApiError(error);
   }

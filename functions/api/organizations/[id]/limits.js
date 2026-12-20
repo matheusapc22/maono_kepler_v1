@@ -1,3 +1,5 @@
+import { withRequestSchema } from "../../../_lib/request-schema.js";
+import { checkManagementAccess } from "../../../_lib/management-revision.js";
 import { requireOrganizationPermission } from "../../../_lib/permissions.js";
 import {
   getOrganizationLimits,
@@ -73,11 +75,12 @@ function normalizeLimitsPayload(payload) {
   };
 }
 
-export async function onRequestGet({ env, request, params }) {
+export async function onRequestGet({ env: source, request, params }) {
   try {
+    const env = withRequestSchema(source);
     const organizationId = getOrganizationId(params);
 
-    await requireOrganizationPermission(
+    const { user } = await requireOrganizationPermission(
       env,
       request,
       "limits.view",
@@ -90,12 +93,13 @@ export async function onRequestGet({ env, request, params }) {
 
     const limitsPayload = await getOrganizationLimits(env, organizationId);
     const { limits, pendingRequests } = normalizeLimitsPayload(limitsPayload);
+    await checkManagementAccess(env, organizationId, user, "limits.view");
 
     return jsonResponse({
       ok: true,
       limits,
       pendingRequests,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return handleApiError(error);
   }
