@@ -6,7 +6,7 @@ const organization = { id: 7, name: "Organização de teste", slug: "teste", act
 const entryScript = /\/assets\/index-[\w-]+\.js(?:\?.*)?$/;
 const form = "form.maono-login-page__form";
 type FrameLog = { frames: number; loader: boolean; form: boolean };
-type ObservedWindow = typeof window & { loginFrames: FrameLog };
+type ObservedWindow = typeof window & { sampleLogin: () => FrameLog };
 
 function gate() {
   let release!: () => void;
@@ -23,7 +23,6 @@ async function setup(page: Page, authenticated = false) {
   // An assertion only after the form is ready misses a one-frame loader.
   await page.addInitScript(() => {
     const log: FrameLog = { frames: 0, loader: false, form: false };
-    (window as ObservedWindow).loginFrames = log;
     function sample() {
       if (document.body && /^\/(?:login\/?)?$/.test(location.pathname)) {
         log.frames++;
@@ -34,9 +33,14 @@ async function setup(page: Page, authenticated = false) {
         const fields = document.querySelector("form.maono-login-page__form");
         if (fields && visible(fields)) log.form = true;
       }
-      requestAnimationFrame(sample);
+      return log;
     }
-    requestAnimationFrame(sample);
+    (window as ObservedWindow).sampleLogin = sample;
+    function observe() {
+      sample();
+      requestAnimationFrame(observe);
+    }
+    requestAnimationFrame(observe);
   });
   await page.route(url => !["127.0.0.1", "localhost"].includes(url.hostname), route => route.abort());
   await page.route("**/api/**", async route => {
@@ -70,9 +74,9 @@ async function setup(page: Page, authenticated = false) {
 }
 
 async function checkFrames(page: Page, noForm = false) {
-  const log = await page.evaluate(() => new Promise<FrameLog>(resolve =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve((window as ObservedWindow).loginFrames))),
-  ));
+  // WebKit can defer animation frames until a held module is loaded. Also
+  // sample synchronously at each gate while the normal frame observer runs.
+  const log = await page.evaluate(() => (window as ObservedWindow).sampleLogin());
   expect(log.frames).toBeGreaterThan(0);
   expect(log.loader, "login displayed a loading layer").toBe(false);
   if (noForm) expect(log.form, "login displayed fields before resolving the session").toBe(false);
@@ -85,7 +89,8 @@ async function pauseEntry(page: Page, path: string) {
     await route.continue();
   });
   await page.goto(path, { waitUntil: "commit" });
-  await page.locator("script[type=module][src]").waitFor({ state: "attached" });
+  await page.locator("#app-boot-fallback").waitFor({ state: "attached" });
+  await expect.poll(() => page.evaluate(() => "__MAONO_BOOT_TIMEOUT__" in window)).toBe(true);
   return script;
 }
 
@@ -98,13 +103,6 @@ for (const path of ["/", "/login?passwordChanged=1"]) {
     try {
       await checkFrames(page, true);
       await expect(page.locator("body")).toHaveCSS("background-image", /\/images\/Piramides_Maono\.png/);
-      const imageWidth = await page.evaluate(async () => {
-        const image = new Image();
-        image.src = "/images/Piramides_Maono.png";
-        await image.decode();
-        return image.naturalWidth;
-      });
-      expect(imageWidth).toBeGreaterThan(0);
       await expect(page.locator("body")).not.toHaveCSS("overflow-y", "hidden");
       expect(state.reads).toBe(0);
       script.release();
@@ -117,6 +115,13 @@ for (const path of ["/", "/login?passwordChanged=1"]) {
     const email = page.getByLabel("E-mail", { exact: true });
     await email.click();
     await expect(email).toBeFocused();
+    const imageWidth = await page.evaluate(async () => {
+      const image = new Image();
+      image.src = "/images/Piramides_Maono.png";
+      await image.decode();
+      return image.naturalWidth;
+    });
+    expect(imageWidth).toBeGreaterThan(0);
     if (path.includes("passwordChanged")) await expect(page.getByText(/Senha alterada/)).toBeVisible();
     await expect(page.locator("#app-boot-fallback")).toHaveCount(0);
     await checkFrames(page);
@@ -132,7 +137,11 @@ test("silent login retains a usable retry after the boot deadline", async ({ pag
     await page.clock.fastForward(12_001);
     const retry = page.getByRole("button", { name: "Tentar novamente" });
     await expect(page.getByRole("alert")).toContainText("Não foi possível iniciar");
-    await retry.click({ trial: true });
+    expect(await retry.evaluate(button => {
+      const r = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return hit === button || button.contains(hit);
+    })).toBe(true);
     await retry.focus();
     await expect(retry).toBeFocused();
   } finally {
