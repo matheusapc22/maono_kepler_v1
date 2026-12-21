@@ -146,6 +146,20 @@ function separate<T>(copy: ReturnType<typeof copyConfig<T>>) {
   return { local, presentation };
 }
 
+// Kepler represents a missing split slot as false for visible layers and
+// vice versa for hidden ones. Preserve the distinction only for the exact
+// immutable view restored here. A user toggle replaces the view's layers.
+const restoredSlots = new WeakMap<object, { id: string; slot: false | null }>();
+export function rememberSplitSlots(views: readonly { layers: object }[] | undefined,
+  id: string, slots: readonly (boolean | null)[]) {
+  views?.forEach(({ layers }, index) => {
+    const slot = slots[index];
+    if (slot === null && record(layers)[id] === false || slot === false && !Object.hasOwn(layers, id)) {
+      restoredSlots.set(layers, { id, slot });
+    }
+  });
+}
+
 // Only call for a confirmed source. Keep the actual layer instances so that
 // Kepler's serializer handles visual channels and layer ordering as usual.
 export function saveProjectPresentation<M, T>(mapState: M, save: (state: M) => T) {
@@ -168,6 +182,15 @@ export function saveProjectPresentation<M, T>(mapState: M, save: (state: M) => T
   check(copy.datasetIds.size === ids.length && ids.every(key => copy.datasetIds.has(key)));
   check(copy.layers.length === order.length && copy.layers.every((layer, i) => layerId(layer) === order[i]));
   check(remoteLayer(copy.layers[order.indexOf(id)]));
+  if (Array.isArray(vis.splitMaps)) {
+    const views = vis.splitMaps;
+    copy.split.forEach((view, index) => {
+      const slot = restoredSlots.get(views[index]?.layers);
+      if (slot?.id !== id || view[id]) return;
+      if (slot.slot === null) delete view[id];
+      else view[id] = false;
+    });
+  }
   return separate(copy);
 }
 

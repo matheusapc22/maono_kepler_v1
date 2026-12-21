@@ -1,3 +1,4 @@
+import { labReceiptHeaders } from "../../../_lib/lab-tiles-receipt.js";
 import {
   errorResponse,
   errorResponseFromError,
@@ -724,6 +725,7 @@ export async function onRequest(context) {
       throw streamError("A identidade do projeto mudou.", 409, "PROJECT_CONFIG_STREAM_REVISION_CHANGED");
     }
 
+    const labHeaders = await labReceiptHeaders(env, project);
     if (published.assembled) {
       if (project.config_checksum_algorithm !== "dropbox-content-hash" ||
           (published.providerHash && published.providerHash !== project.config_checksum)) {
@@ -741,6 +743,7 @@ export async function onRequest(context) {
         permission: "project.view", correlationId, configRevision: published.revision,
         expectedRevision, sizeBytes: published.sizeBytes, transport: "assembled", integrity: "verified-parts",
       }), "assembled");
+      for (const [key,value] of Object.entries(labHeaders)) response.headers.set(key,value);
       return response;
     }
 
@@ -806,6 +809,7 @@ export async function onRequest(context) {
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
             "X-Correlation-Id": correlationId,
+            ...labHeaders,
             "X-Maono-Config-Transport": "direct",
             "X-Maono-Project-Id": String(project.id),
             "X-Maono-Config-Revision": String(published.revision || 0),
@@ -867,6 +871,7 @@ export async function onRequest(context) {
       "Cache-Control": "private, no-store, max-age=0",
       "X-Content-Type-Options": "nosniff",
       "X-Correlation-Id": correlationId,
+      ...labHeaders,
       "X-Maono-Config-Transport": "stream",
       "X-Maono-Stream-Integrity-Mode":
         sizeBytes > 0 ? "server-eof-byte-count" : "size-unavailable",

@@ -11,10 +11,17 @@ export function hasStoredTerritory(maono?: Extensions) {
   return !!maono && protectedKeys.some(key => Object.hasOwn(maono, key));
 }
 
-// A stored territory still needs an authorized binding to this editor (5.4).
-// A new catalog insertion, a lost mount or a reset cannot erase that file.
+// The clustering store preserves extension objects by identity. Only the
+// controller that reauthorized this exact document may replace its reference.
+export function ownsStoredTerritory(maono?: Extensions, selection?: ProjectSelection) {
+  if (!maono || (selection?.status !== "ready" && selection?.status !== "removed")) return false;
+  const original = (selection.savedConfig as { maono?: Extensions } | undefined)?.maono;
+  return !!original?.labTiles && !!original.labTilesPresentation &&
+    protectedKeys.every(key => Object.hasOwn(original,key) === Object.hasOwn(maono,key) &&
+      original[key] === maono[key]);
+}
 export function blocksProjectSave(map: MapInput | undefined, selection?: ProjectSelection, maono?: Extensions, allowLabUpdate = false) {
-  if (hasStoredTerritory(maono)) return true;
+  if (hasStoredTerritory(maono) && (!allowLabUpdate || !ownsStoredTerritory(maono, selection))) return true;
   if (allowLabUpdate && selection?.status === "ready") {
     const ref = ibgeRef(map?.visState?.datasets?.[IBGE_ID]);
     return !ref || !selection.mount || selection.mount !== ref.mount ||
@@ -29,7 +36,14 @@ export function blocksProjectSave(map: MapInput | undefined, selection?: Project
 export function composeProject<M extends MapInput, T extends object>(
   map: M, selection: ProjectSelection | undefined, maono: Extensions | undefined, serialize: (state: M) => T,
 ): T & { maono?: Extensions } {
-  if (hasStoredTerritory(maono)) throw new Error("Referência do IBGE sem vínculo confirmado.");
+  if (hasStoredTerritory(maono)) {
+    if (!ownsStoredTerritory(maono, selection)) throw new Error("Referência do IBGE sem vínculo confirmado.");
+    if (selection?.status === "removed") {
+      const remaining = { ...maono };
+      for (const key of protectedKeys) delete remaining[key];
+      maono = Object.keys(remaining).length ? remaining : undefined;
+    }
+  }
   if (selection?.status !== "ready") {
     if (blocksProjectSave(map, selection)) throw new Error("A seleção do IBGE ainda não está disponível.");
     const config = serialize(map);

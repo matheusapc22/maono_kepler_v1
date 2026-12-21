@@ -1,4 +1,6 @@
-import { readCatalog, type CatalogEntry, type CatalogScope } from "./maono-catalog.ts";
+import { IBGE_REVISION, readCatalog, type CatalogEntry, type CatalogScope } from "./maono-catalog.ts";
+import { decodeReference } from "./project-reference.ts";
+import { activeRules } from "./sector-filters.ts";
 import type { MapPanelContextValue } from "../../map-panel/types";
 import type { CatalogMapLoad } from "./catalog-return";
 
@@ -100,15 +102,19 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
     Array.isArray(t.tiles) && t.tiles.length === 1 && t.tiles[0] === template);
 }
 
-export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal: AbortSignal,
+type ReopenedControls = Extract<ReturnType<typeof decodeReference>, { status: "ready" }>;
+export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null, signal: AbortSignal,
   stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = [],
-  area: SectorArea = { mode: "territory" }, selectedIds?: readonly string[]): Promise<Territory> {
+  area: SectorArea = { mode: "territory" }, selectedIds?: readonly string[],
+  reopen?: { maono: unknown }): Promise<Territory & { entry: CatalogEntry; restored?: ReopenedControls }> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
-  const { revision, dataset } = entry;
+  const { revision, dataset } = entry ?? { revision: IBGE_REVISION, dataset: "setores" as const };
+  ensure(entry || reopen);
+  let restored: ReopenedControls | undefined;
   // Copy once, before awaiting the catalog. A renewal must replay the same rules.
   let analysis: Analysis;
   try {
-    analysis = compileSelection(entry, rules, area, selectedIds).analysis;
+    analysis = compileSelection({ dataset, revision }, rules, area, selectedIds).analysis;
   } catch {
     throw new SelectionError("invalid");
   }
@@ -147,9 +153,21 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     signal.throwIfAborted();
     if (catalog.status !== "entry") throw new SelectionError(catalog.status);
     ensure(catalog.entry.revision === revision && catalog.entry.dataset === dataset &&
-      catalog.entry.label === entry.label && catalog.entry.count === entry.count, "incompatible");
+      (!entry || (catalog.entry.label === entry.label && catalog.entry.count === entry.count)), "incompatible");
     const meta = await request("metadata");
     metadata(meta);
+    if (reopen) {
+      // A fresh catalog and its exact metadata must authorize the saved
+      // definition before any query, including a retry of an expired state.
+      const saved = decodeReference(reopen.maono, meta);
+      if (saved.status !== "ready") throw new SelectionError(
+        saved.status === "unavailable" && saved.reason === "revision" ? "incompatible" : "invalid");
+      if (saved.rules.length || saved.area.mode !== "territory" || saved.selectedIds !== undefined) {
+        ensure(scope.canFilter, "denied");
+      }
+      restored = saved;
+      analysis = compileSelection(meta, activeRules(saved.rules), saved.area, saved.selectedIds).analysis;
+    }
     stage("creating");
     const state = await request("states");
     ensure(exact(state, "state_id revision expires_at"));
@@ -190,10 +208,10 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     const [{ data: totals }, { data: tiles }] = results;
     ensure(totals && tiles);
     ensure(totals.state_id === id && tiles.state_id === id);
-    summary(totals, entry.count, analysis);
+    summary(totals, catalog.entry.count, analysis);
     source(tiles, meta, base + "tiles/setores/{z}/{x}/{y}.mvt?revision=" + revision + "&state_id=" + id);
     if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");
-    return { analysis, metadata: meta, summary: totals, source: tiles, expiresAt };
+    return { analysis, metadata: meta, summary: totals, source: tiles, expiresAt, entry: catalog.entry, restored };
   }
 }

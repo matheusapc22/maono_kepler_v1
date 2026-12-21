@@ -1,12 +1,17 @@
-import { referenceKey, type ReferenceInput } from "./project-reference.ts";
+import { encodeReference, referenceKey, type ReferenceInput } from "./project-reference.ts";
 import { activeRules } from "./sector-filters.ts";
 import { compileSelection, type Analysis } from "./territory-filters.ts";
 
 export type ProjectSelection =
   | { status: "absent" }
-  | { status: "removed" }
+  | { status: "removed"; savedConfig?: unknown }
   | { status: "pending" | "unavailable"; key: string | null }
-  | { status: "ready"; key: string; mount: string; input: ReferenceInput };
+  | { status: "ready"; key: string; mount: string; input: ReferenceInput; savedConfig?: unknown };
+
+export function reopenDefinition(savedConfig: unknown, edits?: ReferenceInput) {
+  if (edits) return { maono: encodeReference(edits) };
+  return { maono: (savedConfig as { maono?: unknown } | null)?.maono };
+}
 
 export function pendingProject(previous: ProjectSelection): ProjectSelection {
   return { status: "pending", key: "key" in previous ? previous.key : null };
@@ -21,7 +26,8 @@ export function interruptedProject(previous: ProjectSelection): ProjectSelection
     : { status: "unavailable", key: previous.key };
 }
 
-export function confirmedProject(current: ReferenceInput, mount: string, drawn: Analysis): ProjectSelection {
+export function confirmedProject(current: ReferenceInput, mount: string, drawn: Analysis, savedConfig?: unknown):
+  Extract<ProjectSelection, { status: "ready" }> {
   const { metadata, rules, area, selectedIds } = current;
   const { dataset, revision, fields, regions, categories } = metadata;
   // Do not retain the binding, catalog, tile URL, query id, clock or readings.
@@ -33,5 +39,5 @@ export function confirmedProject(current: ReferenceInput, mount: string, drawn: 
   if (!mount || JSON.stringify(active.analysis) !== JSON.stringify(drawn)) {
     throw new TypeError("A consulta desenhada não corresponde aos controles do IBGE.");
   }
-  return { status: "ready", key: referenceKey(input), mount, input };
+  return { status: "ready", key: referenceKey(input), mount, input, ...(savedConfig !== undefined && { savedConfig }) };
 }

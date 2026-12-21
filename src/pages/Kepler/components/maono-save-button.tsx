@@ -120,7 +120,7 @@ const MaonoSaveButton: React.FC = () => {
     dock.catalog.slug === projectSlug && dock.selection.enabled);
   const labAccess = useRef(labAllowed);
   labAccess.current = labAllowed;
-  const isTemporary = unbound || blocksProjectSave(mapState, selection, undefined, labAllowed) ||
+  const isTemporary = blocksProjectSave(mapState, selection, unbound ? getMaonoConfigForSave() : undefined, labAllowed) ||
     Boolean(pending && !compatibleSave(pending, selection, labAllowed, editorSessionId.current, expectedRevisionRef.current?.revision));
   const blockedNow = useCallback(() => blocksProjectSave(
     reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(), labAccess.current,

@@ -1,3 +1,4 @@
+import { verifyLabDownload, type LabIdentity } from "./project-receipt.ts";
 export type MapConfigStreamFailureClass =
   | "headers"
   | "body"
@@ -20,6 +21,7 @@ export type MapConfigStreamAttemptTrace = {
 };
 
 export type LoadedProjectConfigStream = {
+  verifiedLab?: LabIdentity;
   config: unknown;
   projectId: number | null;
   revision: number | null;
@@ -57,6 +59,8 @@ type DirectDescriptor = {
 type AssembledDescriptor = Omit<DirectDescriptor, "downloadUrl"> & { downloadUrl: null };
 
 type BodyMetadata = {
+  labReceipt?: string | null;
+  projectId?: number | null;
   revision?: number | null;
   expectedSizeBytes?: number | null;
   correlationId?: string | null;
@@ -375,11 +379,25 @@ async function readCompleteJsonBody(
     );
   }
 
+  let verifiedLab: LabIdentity | undefined;
+  if (metadata.labReceipt != null) {
+    try {
+      verifiedLab = await verifyLabDownload(metadata.labReceipt, {
+        projectId: metadata.projectId ?? null, revision, sizeBytes: expectedSizeBytes,
+      }, chunks);
+    } catch {
+      throw new MapConfigStreamError("A configuração não confere com o recibo da revisão salva.", {
+        code: "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH", failureClass: "body", retryable: false,
+        revision, expectedSizeBytes, receivedBytes, correlationId,
+      });
+    }
+    throwIfAborted(signal);
+  }
   const text = decodeAfterCompletenessCheck(chunks);
   const parseStartedAt = now();
   try {
     return {
-      config: JSON.parse(text),
+      config: JSON.parse(text), verifiedLab,
       revision,
       expectedSizeBytes,
       receivedBytes,
@@ -623,6 +641,8 @@ export async function loadProjectConfigStream(
         }
 
         const body = await readCompleteJsonBody(downloadResponse, signal, now, {
+          labReceipt: response.headers.get("X-Maono-Lab-Receipt"),
+          projectId: descriptor.projectId,
           revision: descriptor.revision,
           expectedSizeBytes: descriptor.sizeBytes,
           correlationId: descriptor.correlationId,
@@ -642,6 +662,7 @@ export async function loadProjectConfigStream(
         });
         return {
           config: body.config,
+          ...(body.verifiedLab && { verifiedLab: body.verifiedLab }),
           projectId: descriptor.projectId,
           revision: body.revision,
           schemaName: descriptor.schemaName,

@@ -1,6 +1,6 @@
 import type { MapPanelContextValue } from "../../map-panel/types";
 
-export type CatalogMapLoad = { slug: string; projectId: string | number | null; revision: number | null };
+export type CatalogMapLoad = { savedConfig?: unknown; organizationId?: number; slug: string; projectId: string | number | null; revision: number | null };
 type Destination = { actor: string; organization: string; project: string; slug: string; revision: number };
 type Transfer = Destination & { token: string; deadline: number };
 let next: Transfer | null = null;

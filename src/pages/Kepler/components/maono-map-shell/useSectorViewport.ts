@@ -11,6 +11,8 @@ export function useSectorViewport(viewport: MapViewportSummary | null | undefine
   useLayoutEffect(() => { current.current = controls; }, [controls]);
   const area = controls?.area;
   const active = area?.mode === "viewport";
+  const prior = useRef(false);
+  const restored = controls?.restoredArea;
   const pointers = useRef(new Set<number>());
   const { longitude, latitude, zoom, pitch, bearing, width, height } = viewport ?? {};
   useLayoutEffect(() => {
@@ -34,6 +36,11 @@ export function useSectorViewport(viewport: MapViewportSummary | null | undefine
     };
   }, [active]);
   useLayoutEffect(() => {
+    // Opening a saved viewport must not replace its polygon with the current
+    // screen size. The next actual camera change resumes the live viewport.
+    const initial = active && !prior.current;
+    prior.current = active;
+    if (initial && restored) return;
     if (!active || !area || longitude == null || latitude == null || zoom == null ||
       pitch == null || bearing == null || width == null || height == null) return;
     function settle() {
@@ -49,5 +56,5 @@ export function useSectorViewport(viewport: MapViewportSummary | null | undefine
     const camera = { longitude, latitude, zoom, pitch, bearing, width, height };
     let timer = window.setTimeout(settle, 360);
     return () => window.clearTimeout(timer);
-  }, [active, area, longitude, latitude, zoom, pitch, bearing, width, height]);
+  }, [active, area, restored, longitude, latitude, zoom, pitch, bearing, width, height]);
 }

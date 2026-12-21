@@ -1,3 +1,6 @@
+import { matchesProject } from "./project-receipt.ts";
+import { hasStoredTerritory } from "../components/maono-map-shell/project-composition";
+import { LAB_SAVE_ENABLED } from "../components/maono-map-shell/project-save-client";
 import { AddDataDockContext } from "../components/maono-map-shell/AddDataDockContext";
 import type { CatalogMapLoad } from "../components/maono-map-shell/catalog-return";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -145,10 +148,20 @@ async function loadProjectConfig(
       schemaVersion: loaded.schemaVersion,
     };
     updateActiveMapLoadTraceContext(traceContext);
-    onIdentity({ slug: projectSlug, projectId: loaded.projectId, revision: loaded.revision });
-
+    throwIfLoadAborted(signal);
     const savedConfig = loaded.config;
     validateSavedKeplerConfig(savedConfig);
+    const identity: CatalogMapLoad = { slug: projectSlug, projectId: loaded.projectId, revision: loaded.revision };
+    if (LAB_SAVE_ENABLED && !changeRequestId && !readOnly) {
+      const receipt = "verifiedLab" in loaded ? loaded.verifiedLab : undefined;
+      const lab = hasStoredTerritory((savedConfig as any)?.maono);
+      if (Boolean(receipt) !== lab) throw new Error("A referência do IBGE não corresponde ao recibo do projeto.");
+      if (receipt && lab) {
+        identity.savedConfig = savedConfig;
+        identity.organizationId = receipt.organizationId;
+      }
+    }
+    onIdentity(identity);
     recordMapLoadEvent("CONFIG_VALIDATED", traceContext);
 
     if (changeRequestId && "review" in loaded) {
@@ -292,7 +305,13 @@ const MapUrlLoader = connectStore(
         store,
         controller.signal,
         context?.mode === "viewer" || Boolean(changeRequestId),
-        (value) => { identity = value; },
+        (value) => {
+          if (value.savedConfig && !matchesProject({
+            projectId: Number(value.projectId), revision: Number(value.revision), organizationId: Number(value.organizationId),
+          }, projectSlug, context.organization?.id, context.project, context.version))
+            throw new Error("A organização, o projeto ou a revisão mudou antes da abertura.");
+          identity = value;
+        },
       )
         .then(() => {
           if (!controller.signal.aborted) {
@@ -367,6 +386,7 @@ const MapUrlLoader = connectStore(
       changeRequestId,
       context?.mode,
       context?.organization?.id,
+      context?.project?.id,
       context?.version,
       dispatch,
       projectSlug,

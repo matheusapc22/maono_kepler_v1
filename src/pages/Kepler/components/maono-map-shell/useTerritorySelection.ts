@@ -1,5 +1,5 @@
 import { useStore } from "react-redux";
-import { attachTerritory } from "./attach-territory";
+import { attachTerritory, snapshotTerritory } from "./attach-territory";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CatalogEntry } from "./maono-catalog";
 import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, type Territory } from "./territory-selection";
@@ -7,7 +7,7 @@ import { bindReadings } from "./bind-readings";
 import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
 import { copySectorArea, type SectorArea } from "./sector-area";
 import { copySelectedIds } from "./territory-filters";
-import { confirmedProject, interruptedProject, pendingProject, type ProjectSelection } from "./project-selection";
+import { confirmedProject, interruptedProject, pendingProject, reopenDefinition, type ProjectSelection } from "./project-selection";
 
 type View =
   | { status: "idle" }
@@ -24,8 +24,15 @@ type Layer = {
   area: SectorArea;
   selectedIds?: string[];
 };
-export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.slug) {
-  const store = useStore();
+type Restored = { savedConfig: unknown; mount: string; key: string };
+type Resume = { definition: ReturnType<typeof reopenDefinition>; presentation: unknown };
+export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.slug, savedConfig?: unknown) {
+  const store = useRef(useStore()).current;
+  const [restored, setRestored] = useState<Restored | null>(null);
+  const opened = useRef(false);
+  const paused = useRef<Resume | null>(null);
+  const restoring = useRef(false);
+  const original = useRef(savedConfig);
   const [project, setProject] = useState<ProjectSelection>({ status: "absent" });
   const snapshot = useRef<ProjectSelection>(project);
   const slug = useRef(projectSlug);
@@ -56,42 +63,81 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     owner?.abort();
   }, []);
   const reset = useCallback(() => {
-    publish(interruptedProject(readProject()));
+    const prior = readProject();
+    publish(savedConfig !== undefined && prior.status !== "removed"
+      ? { status: "unavailable", key: "key" in prior ? prior.key : null }
+      : interruptedProject(prior));
+    setRestored(null);
+    restoring.current = false;
     dispose();
     setLayer(null);
     setView({ status: "idle" });
-  }, [dispose, publish, readProject]);
+  }, [dispose, publish, readProject, savedConfig]);
   const remove = useCallback(() => {
+    // Loss of permission must not become a deletion of the stored reference.
+    if (savedConfig !== undefined && (!mount.current || !completed.current)) return;
     if (!mount.current && readProject().status !== "unavailable") return;
-    publish({ status: "removed" });
+    paused.current = null;
+    publish({ status: "removed", ...(savedConfig !== undefined && { savedConfig }) });
     reset();
-  }, [reset, publish, readProject]);
+  }, [reset, publish, readProject, savedConfig]);
   const cancel = useCallback(() => {
-    if (mount.current && !completed.current) reset();
+    if (mount.current && !completed.current && !restoring.current) reset();
   }, [reset]);
   useLayoutEffect(() => {
-    if (slug.current !== projectSlug) {
+    if (slug.current !== projectSlug || original.current !== savedConfig) {
       slug.current = projectSlug;
+      original.current = savedConfig;
+      opened.current = false;
+      paused.current = null;
       publish({ status: "absent" });
     } else {
       publish(interruptedProject(readProject()));
     }
     generation.current = scope?.generation;
+    setRestored(null);
     setLayer(null);
     setView({ status: "idle" });
-    const hide = () => { if (document.visibilityState === "hidden") reset(); };
-    document.addEventListener("visibilitychange", hide);
+    function resume() {
+      if (savedConfig === undefined || readProject().status === "removed" || mount.current) return;
+      if (!scope || scope.slug !== projectSlug || document.hidden || (opened.current && !paused.current)) {
+        reset();
+        return;
+      }
+      void request(null, null);
+    }
+    function visibility() {
+      if (document.visibilityState !== "hidden") { resume(); return; }
+      if (savedConfig !== undefined && latest.current && completed.current) {
+        // Keep the user's choices only. Release the binding, state, readings
+        // and tile buffers before rechecking access on a visible tab.
+        try {
+          paused.current = { definition: reopenDefinition(savedConfig, latest.current),
+            presentation: snapshotTerritory(store) };
+        } catch {
+          paused.current = null;
+        }
+      }
+      reset();
+    }
+    resume();
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      document.removeEventListener("visibilitychange", hide);
+      document.removeEventListener("visibilitychange", visibility);
       generation.current = undefined;
+      restoring.current = false;
+      paused.current = null;
       dispose();
     };
-  }, [scope?.generation, projectSlug, reset, dispose, publish, readProject]);
+  }, [scope?.generation, projectSlug, savedConfig, reset, dispose, publish, readProject, store]);
 
-  async function request(entry: CatalogEntry, existing: Layer | null, renewal = { used: false }) {
-    if (!scope || generation.current !== scope.generation || document.hidden) return;
+  async function request(entry: CatalogEntry | null, existing: Layer | null, renewal = { used: false }) {
+    if (!scope || generation.current !== scope.generation || original.current !== savedConfig || document.hidden) return;
     if (existing && (!mount.current || !completed.current)) return;
     if (!existing && mount.current) return;
+    const reopen = !existing && entry === null;
+    if (reopen && (savedConfig === undefined || (opened.current && !paused.current))) return;
+    restoring.current = reopen;
     publish(pendingProject(readProject()));
     setBlank(false);
     const owner = mount.current ?? new AbortController();
@@ -140,7 +186,8 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (!existing && current()) setView({ status: "pending", stage });
-      }, renewal, activeRules(existing?.rules ?? []), existing?.area, existing?.selectedIds);
+      }, renewal, activeRules(existing?.rules ?? []), existing?.area, existing?.selectedIds,
+        reopen ? paused.current?.definition ?? reopenDefinition(savedConfig) : undefined);
       if (!current()) return;
       const viewport = (empty: boolean) => { if (current()) setBlank(empty); };
       deadline = window.setTimeout(() => tileError(new SelectionError("stale")),
@@ -153,7 +200,14 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
         // A disabled rule can be edited while this exact query draws.
         const confirmed = latest.current ?? attached;
         try {
-          publish(confirmedProject(confirmed, attached.binding.mount, value.analysis));
+          const next = confirmedProject(confirmed, attached.binding.mount, value.analysis, savedConfig);
+          publish(next);
+          if (reopen && !opened.current) {
+            setRestored({ savedConfig, mount: next.mount, key: next.key });
+          }
+          opened.current = savedConfig !== undefined;
+          paused.current = null;
+          restoring.current = false;
         } catch {
           fail(new SelectionError("invalid"));
           return;
@@ -169,8 +223,10 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
       } else {
         setView({ status: "pending", stage: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
-          explicit => { if (mount.current === owner) { if (explicit) remove(); else reset(); } }, controller.signal, viewport);
-        attached = { binding, entry, metadata: value.metadata, rules: [], area: { mode: "territory" } };
+          explicit => { if (mount.current === owner) { if (explicit && completed.current) remove(); else reset(); } },
+          controller.signal, viewport, reopen ? paused.current?.presentation ?? savedConfig : undefined);
+        attached = { binding, entry: value.entry, metadata: value.metadata, rules: value.restored?.rules ?? [],
+          area: value.restored?.area ?? { mode: "territory" }, selectedIds: value.restored?.selectedIds };
       }
     } catch (error) {
       fail(error);
@@ -188,7 +244,7 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     if (area === target.area && selectedIds === target.selectedIds &&
         ruleKey(target.entry, target.rules) === ruleKey(target.entry, rules)) {
       if (readProject().status === "ready" && confirmedAnalysis.current) {
-        publish(confirmedProject(next, target.binding.mount, confirmedAnalysis.current));
+        publish(confirmedProject(next, target.binding.mount, confirmedAnalysis.current, savedConfig));
       }
       latest.current = next;
       setLayer(next);
@@ -205,6 +261,7 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
   const controls = layer && scope?.canFilter ? {
     rules: layer.rules,
     area: layer.area,
+    restoredArea: savedConfig !== undefined,
     selectedIds: layer.selectedIds?.slice(),
     setSelectedIds(ids: readonly string[]): boolean {
       const target = currentLayer();
@@ -243,10 +300,13 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
   const readings = view.status === "ready" && view.generation === scope?.generation &&
     scope.canFilter ? view.readings : null;
   return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer, project, readProject, remove,
-    add: (entry: CatalogEntry) => request(entry, null),
+    restored, reopening: savedConfig !== undefined && project.status !== "removed",
+    canReopen: !opened.current || !!paused.current,
+    add: (entry: CatalogEntry) => request(savedConfig !== undefined && readProject().status !== "removed" ? null : entry, null),
     retry: () => {
       const target = latest.current;
       if (target && layer?.binding === target.binding) void request(target.entry, target);
+      else if (savedConfig !== undefined && readProject().status === "unavailable") void request(null, null);
     }, reset, cancel };
 }
 export type TerritorySelection = ReturnType<typeof useTerritorySelection>;

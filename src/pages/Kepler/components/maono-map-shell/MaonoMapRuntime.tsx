@@ -1,3 +1,4 @@
+import { LAB_SAVE_ENABLED } from "./project-save-client";
 import {
   type ReactNode,
   type MouseEvent,
@@ -84,6 +85,7 @@ export default function MaonoMapRuntime({
     commands,
     markClean,
     setTerritoryRevision,
+    territoryRevision,
     state: engineState,
   } = useKeplerEngineAdapter();
   const basemapController = useMaonoBasemapController();
@@ -329,12 +331,29 @@ export default function MaonoMapRuntime({
     import.meta.env.VITE_LAB_TILES_ENABLED === "true",
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
+  const savedConfig = LAB_SAVE_ENABLED && loaded?.savedConfig && loaded.slug === projectSlug &&
+    String(loaded.organizationId) === String(context?.organization?.id) &&
+    String(loaded.projectId) === String(context?.project?.id) &&
+    loaded.revision === (context?.project?.configRevision ?? context?.version)
+    ? loaded.savedConfig : undefined;
   const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading
-    ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug);
+    ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug, savedConfig);
   const territoryKey = "key" in selection.project ? selection.project.key : null;
   useLayoutEffect(() => {
     setTerritoryRevision(territoryKey);
   }, [setTerritoryRevision, territoryKey]);
+  // Wait until the provider has included the confirmed rules in its hash.
+  // Reuse neither this baseline nor the initial receipt on a later edit.
+  const acknowledged = useRef<unknown>(undefined);
+  useLayoutEffect(() => {
+    const restored = selection.restored;
+    if (!restored || !savedConfig || restored.savedConfig !== savedConfig ||
+        acknowledged.current === savedConfig || territoryRevision !== restored.key ||
+        territoryKey !== restored.key || selection.project.status !== "ready" ||
+        selection.project.mount !== restored.mount || engineState.isLoading) return;
+    acknowledged.current = savedConfig;
+    markClean();
+  }, [selection.restored, selection.project, savedConfig, engineState.isLoading, territoryKey, territoryRevision, markClean]);
   useSectorViewport(engineState.viewport, selection.controls);
   const shown = useRef<string | null>(null);
   useEffect(() => {

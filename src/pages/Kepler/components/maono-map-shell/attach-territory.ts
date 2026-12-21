@@ -1,4 +1,8 @@
 import { WebMercatorViewport } from "@deck.gl/core";
+import { addLayer, interactionConfigChange, layerConfigChange, toggleLayerForMap } from "@kepler.gl/actions";
+import { KeplerGlSchema } from "@kepler.gl/schemas";
+import { rememberSplitSlots, saveProjectPresentation } from "./project-presentation";
+import { prepareTerritoryView } from "./project-restore-view";
 import { removeDataset, reorderLayer, updateDatasetProps, onLayerHover, onLayerClick, updateMap, updateVisData, wrapTo } from "@kepler.gl/actions";
 import { ALL_FIELD_TYPES, DatasetType, REMOTE_TILE, RemoteTileFormat } from "@kepler.gl/constants";
 import type { KeplerGlState } from "@kepler.gl/reducers";
@@ -31,14 +35,19 @@ function dataset(value: Territory, mount: string) {
   };
 }
 
-export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
-  ready: () => void, failed: (error: unknown) => void, removed: (explicit: boolean) => void,
-  query: AbortSignal, viewport: (empty: boolean) => void) {
-  const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
-  const initial = map();
-  signal.throwIfAborted();
-  if (!initial || initial.visState.datasets[IBGE_ID]) throw new SelectionError("invalid");
-  const { width, height, longitude, latitude, zoom, pitch, bearing } = initial.mapState;
+// For an in-session renewal only. Snapshot the live layer without serializing
+// local rows, copying query metadata or reviving a previous transport URL.
+export function snapshotTerritory(store: Store): unknown {
+  const state: KeplerGlState = store.getState()?.demo?.keplerGl?.map;
+  const { local, presentation } = saveProjectPresentation(state, current => ({
+    datasets: Object.keys(current.visState.datasets).map(id => ({ id })),
+    config: KeplerGlSchema.getConfigToSave(current),
+  }));
+  return { ...local, maono: { labTilesPresentation: presentation } };
+}
+
+function fitTerritory(initial: KeplerGlState, value: Territory) {
+  const { width, height } = initial.mapState;
   const [west, south, east, north] = value.metadata.bounds;
   // The desktop dock covers the west edge of the canvas. On touch layouts
   // the panel closes on success and the full map is available.
@@ -50,7 +59,19 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
   const fitted = new WebMercatorViewport({ width: available, height }).fitBounds([[west, south], [east, north]],
     { padding: Math.min(74, Math.floor(Math.min(available, height) * 0.15)) });
   const [lng, lat] = fitted.unproject([available / 2 - left / 2, height / 2]);
-  const fit = { longitude: lng, latitude: lat, zoom: fitted.zoom };
+  return { longitude: lng, latitude: lat, zoom: fitted.zoom };
+}
+
+export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
+  ready: () => void, failed: (error: unknown) => void, removed: (explicit: boolean) => void,
+  query: AbortSignal, viewport: (empty: boolean) => void, savedProject?: unknown) {
+  const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
+  const initial = map();
+  signal.throwIfAborted();
+  if (!initial || initial.visState.datasets[IBGE_ID]) throw new SelectionError("invalid");
+  const { longitude, latitude, zoom, pitch, bearing } = initial.mapState;
+  const restore = savedProject === undefined ? null : prepareTerritoryView(savedProject, initial.visState);
+  const fit = restore ? null : fitTerritory(initial, value);
   const mount = crypto.randomUUID();
   let observed = false;
   let drawn = false;
@@ -67,6 +88,40 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
   const drop = () => {
     if (owns()) store.dispatch(wrapTo("map", removeDataset(IBGE_ID)));
   };
+  let installing = false;
+  function install(view: NonNullable<typeof restore>) {
+    const vis = map()?.visState;
+    if (!vis || !view.matches(vis)) throw new SelectionError("invalid");
+    // Kepler parses the saved visualChannels and resolves their field names
+    // against the newly authorized table. Do not replay local map config.
+    store.dispatch(wrapTo("map", addLayer(view.layer)));
+    const current = map()?.visState;
+    const layer = current?.layers.find(l => l.id === view.id);
+    if (!current || !layer || layer.config.dataId !== IBGE_ID || !owns()) throw new SelectionError("invalid");
+    // Kepler drops its own default stroke quantile scale when there is
+    // no stroke field. Preserve that dormant choice, never force a scale
+    // against an active field that the new dataset did not validate.
+    const channels = view.layer.visualChannels as Record<string, unknown> | undefined;
+    const identity = { label: layer.config.label, uniqueIdField: "cd_setor",
+      ...(channels?.strokeColorField === null && channels.strokeColorScale === "quantile"
+        ? { strokeColorScale: "quantile" } : {}) };
+    store.dispatch(wrapTo("map", layerConfigChange(layer, identity)));
+    store.dispatch(wrapTo("map", reorderLayer(view.order)));
+    if (view.tooltip !== undefined) {
+      const tooltip = current.interactionConfig.tooltip;
+      const fieldsToShow = { ...tooltip.config.fieldsToShow, [IBGE_ID]: view.tooltip } as typeof tooltip.config.fieldsToShow;
+      store.dispatch(wrapTo("map", interactionConfigChange({ ...tooltip, config: { ...tooltip.config, fieldsToShow } })));
+    }
+    view.split.forEach((visible, index) => {
+      if (Boolean(current.splitMaps[index].layers[view.id]) !== Boolean(visible)) {
+        store.dispatch(wrapTo("map", toggleLayerForMap(index, view.id)));
+      }
+    });
+    if (signal.aborted || !owns()) throw new SelectionError("invalid");
+    rememberSplitSlots(map()?.visState.splitMaps, view.id, view.split);
+    observed = true;
+    if (!view.visible || !value.summary.count) queueMicrotask(onReady);
+  }
   // updateVisData creates the table asynchronously. Remove late arrivals even
   // when the user has already cancelled, and never remove a different table.
   const stop = store.subscribe(() => {
@@ -74,6 +129,17 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     if (!vis) return;
     if (signal.aborted) {
       if (owns()) { stop(); drop(); }
+      return;
+    }
+    if (installing) return;
+    if (restore && !observed && owns()) {
+      installing = true;
+      try { install(restore); }
+      catch (error) {
+        stop();
+        drop();
+        if (!signal.aborted) queueMicrotask(() => failed(error));
+      } finally { installing = false; }
       return;
     }
     const layer = vis.layers.find(l => l.config.dataId === IBGE_ID);
@@ -98,14 +164,16 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     else window.setTimeout(stop, 30000);
     drop();
     const camera = map()?.mapState;
-    if (!drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
+    if (fit && !drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
       store.dispatch(wrapTo("map", updateMap({ longitude, latitude, zoom, pitch, bearing })));
     }
   }, { once: true });
-  store.dispatch(wrapTo("map", updateMap({
+  if (fit) store.dispatch(wrapTo("map", updateMap({
     longitude: fit.longitude, latitude: fit.latitude, zoom: fit.zoom, pitch: 0, bearing: 0,
   })));
-  store.dispatch(wrapTo("map", updateVisData(dataset(value, mount), { autoCreateLayers: true, centerMap: false })));
+  store.dispatch(wrapTo("map", updateVisData(dataset(value, mount), {
+    autoCreateLayers: !restore, autoCreateTooltips: !restore, centerMap: false,
+  })));
 
   function publish(count: number | null) {
     if (signal.aborted || !owns()) return;
@@ -138,7 +206,9 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       connectSource(mount, next, lifetime, finish, fail, onViewport);
       onHidden = () => queueMicrotask(finish);
       publish(null);
-      if (next.summary.count === 0 || !layer.config.isVisible) queueMicrotask(finish);
+      const views = map()?.visState.splitMaps;
+      if (next.summary.count === 0 || !layer.config.isVisible ||
+          (views?.length && !views.some(view => view.layers[layer.id]))) queueMicrotask(finish);
     },
   };
 }

@@ -636,8 +636,9 @@ export function KeplerEngineAdapterProvider({
       commands,
       markClean,
       setTerritoryRevision,
+      territoryRevision: territoryKey,
     }),
-    [commands, markClean, state],
+    [commands, markClean, state, territoryKey],
   );
 
   return (

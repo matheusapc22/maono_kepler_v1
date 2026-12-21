@@ -45,7 +45,7 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
             <dt>População</dt><dd>{summary.populacao?.toLocaleString("pt-BR") ?? "—"}</dd>
             <dt>Domicílios</dt><dd>{summary.domicilios?.toLocaleString("pt-BR") ?? "—"}</dd>
           </dl>
-          <p>{LAB_SAVE_ENABLED ? "Salve os filtros e a aparência da camada no projeto. A reabertura ainda está em teste."
+          <p>{LAB_SAVE_ENABLED ? "Salve os filtros e a aparência da camada no projeto."
             : "Esta camada é temporária. Remova-a antes de salvar o projeto."}</p>
         </div>
         <button type="button" className="maono-selection__secondary" onClick={remove}>Remover camada</button>
@@ -64,7 +64,14 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
   if (view.status === "pending") return (
     <div className="maono-selection">
       <p role="status">{progress[view.stage]}</p>
-      <button type="button" className="maono-selection__secondary" onClick={cancel}>Cancelar</button>
+      {!selection.reopening && <button type="button" className="maono-selection__secondary" onClick={cancel}>Cancelar</button>}
+    </div>
+  );
+  if (selection.reopening) return (
+    <div className="maono-selection">
+      <p role="alert">{view.status === "error" ? issues[view.issue] : "A camada salva está indisponível."}</p>
+      <p>A referência do projeto foi preservada.</p>
+      {selection.canReopen && <button type="button" onClick={selection.retry}>Tentar novamente</button>}
     </div>
   );
   return (
