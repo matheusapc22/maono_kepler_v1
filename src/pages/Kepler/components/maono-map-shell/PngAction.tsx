@@ -1,0 +1,149 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useDispatch, useStore } from "react-redux";
+import { toggleModal, wrapTo } from "@kepler.gl/actions";
+import type { KeplerEngineState } from "../../engine-adapter/types";
+import type { TerritorySelection } from "./useTerritorySelection";
+import { getMaonoConfigForSave } from "../../clustering/point-cluster-store";
+import { checkPngAccess, pngSubject, type Decision, type Invitation, type Subject } from "./png-export";
+import { IBGE_CREDIT } from "./ibge-id";
+import MapShellIcon from "./MapShellIcon";
+import "./png-action.css";
+
+type Props = {
+  target: Invitation;
+  selection: TerritorySelection;
+  engine: KeplerEngineState;
+  enabled: boolean;
+  closePanel: () => void;
+};
+type Status = Decision | "checking" | "changed";
+type Feedback = { status: Status; scene: string; subject?: Subject };
+const messages = {
+  checking: "Verificando o acesso ao projeto e à exportação…",
+  denied: "Esta conta não pode exportar imagens neste projeto.",
+  expired: "A sessão expirou. Entre novamente para continuar.",
+  unavailable: "A base ou a revisão do projeto ficou indisponível. Reabra o projeto para conferir o acesso.",
+  failed: "Não foi possível confirmar o acesso à exportação.",
+  changed: "O mapa mudou. Confira a seleção novamente.",
+};
+
+export default function PngAction({target, selection, engine, enabled, closePanel}: Props) {
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  const dispatch = useDispatch();
+  const store = useStore();
+  const active = enabled && engine.ready && !engine.isLoading && !engine.error && !!engine.viewport;
+  function inspect() {
+    const root = store.getState() as {demo?: {keplerGl?: {map?: {visState?: {datasets?: Record<string,unknown>}}}}};
+    return pngSubject(root.demo?.keplerGl?.map?.visState?.datasets, getMaonoConfigForSave(),
+      selection.readProject(), selection.view, Date.now());
+  }
+  const subject = active ? inspect() : null;
+  const scene = JSON.stringify([target, engine.save.revisionHash, engine.viewport,
+    engine.visibleLayerIds, engine.interaction.legendVisible, subject]);
+  const latest = useRef(scene);
+  useLayoutEffect(() => {
+    latest.current = scene;
+    return () => { pending.current?.abort(); pending.current = null; };
+  }, [scene]);
+  const visible = !!feedback;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const node = dialog.current!;
+    node.showModal();
+    return () => { node.close(); button.current?.focus({preventScroll:true}); };
+  }, [visible]);
+  const status = feedback && (feedback.status === "ready" || feedback.status === "checking") &&
+    feedback.scene !== scene ? "changed" : feedback?.status;
+  useEffect(() => {
+    if (!visible) return;
+    const closeOnHide = () => { if (document.hidden) close(); };
+    document.addEventListener("visibilitychange", closeOnHide);
+    return () => document.removeEventListener("visibilitychange", closeOnHide);
+  }, [visible]);
+  useEffect(() => {
+    const snapshot = feedback?.subject;
+    if (status !== "ready" || snapshot?.kind !== "ibge") return;
+    const timer = window.setTimeout(() => setFeedback({status:"changed", scene:""}),
+      Math.max(0,snapshot.expiresAt-Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [status,feedback]);
+  function close() {
+    pending.current?.abort();
+    pending.current = null;
+    setFeedback(null);
+  }
+  async function start() {
+    const clicked = inspect();
+    if (!active || !clicked || pending.current || document.hidden) return;
+    const owner = new AbortController();
+    pending.current = owner;
+    setFeedback({status:"checking",scene});
+    const timeout = window.setTimeout(() => {
+      if (pending.current !== owner) return;
+      owner.abort();
+      pending.current = null;
+      setFeedback({status:"failed",scene});
+    }, 12000);
+    try {
+      const decision = await checkPngAccess({...target,revision:clicked.revision},owner.signal);
+      if (pending.current !== owner || owner.signal.aborted || document.hidden) return;
+      if (latest.current !== scene || JSON.stringify(inspect()) !== JSON.stringify(clicked)) {
+        setFeedback({status:"changed",scene}); return;
+      }
+      if (decision !== "ready") {
+        setFeedback({status:decision,scene});
+        if (clicked.kind === "ibge" && (decision === "expired" || decision === "unavailable")) selection.reset();
+        return;
+      }
+      if (clicked.kind === "local") {
+        setFeedback(null);
+        closePanel();
+        dispatch(wrapTo("map",toggleModal("exportImage")));
+        return;
+      }
+      // The native image scene has no proof of completed IBGE tiles.
+      // A positive access result only authorizes the project check.
+      setFeedback({status:"ready",scene,subject:clicked});
+    } catch {
+      if (pending.current === owner && !owner.signal.aborted) setFeedback({status:"failed",scene});
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending.current === owner) pending.current = null;
+    }
+  }
+  const title = !enabled ? "Exportação não autorizada" : !subject ? "Aguarde um mapa disponível para exportar" : "Exportar PNG";
+  const info = status === "ready" && feedback?.subject?.kind === "ibge" ? feedback.subject : null;
+  return <>
+    <button type="button" aria-label="Exportar PNG" aria-haspopup="dialog" aria-expanded={visible}
+      ref={button} disabled={!subject} title={title} onClick={() => void start()}>
+      <MapShellIcon name="png" />
+      <span className="maono-map-sidebar__tooltip" role="tooltip">{title}</span>
+    </button>
+    {status && createPortal(
+      <dialog className="maono-png" ref={dialog} data-maono-png-dialog="" data-status={status}
+        aria-labelledby="maono-png-title" aria-describedby="maono-png-explanation"
+        onCancel={(event)=>{event.preventDefault();close();}}
+        onKeyDown={(event)=>{if(event.key==="Escape")event.stopPropagation();}}>
+        <header><MapShellIcon name="png" /><h2 id="maono-png-title">Exportar PNG</h2></header>
+        <div className="maono-png__body" aria-live="polite" aria-busy={status==="checking"}>
+          {info && <>
+            <div className="maono-png__source"><span>{IBGE_CREDIT}</span><span>Acesso confirmado</span></div>
+            <strong>{info.count.toLocaleString("pt-BR")} {info.count===1?"setor":"setores"}</strong>
+            <div className="maono-png__version">Revisão da base <code>{info.revision}</code></div>
+          </>}
+          <p id="maono-png-explanation">{status==="ready"
+            ? "A exportação dos setores ainda está em desenvolvimento. O download ficará disponível quando o mapa puder incluir a camada do IBGE."
+            : messages[status]}</p>
+        </div>
+        <footer>
+          {(status==="failed" || status==="changed") && subject &&
+            <button type="button" onClick={()=>void start()}>Verificar novamente</button>}
+          <button type="button" onClick={close}>Fechar</button>
+        </footer>
+      </dialog>,document.body)}
+  </>;
+}

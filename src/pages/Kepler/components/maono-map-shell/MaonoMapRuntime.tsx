@@ -34,6 +34,9 @@ import MaonoBasemapPanel from "./MaonoBasemapPanel";
 import MaonoMapShell from "./MaonoMapShell";
 import MapPanelHost from "./MapPanelHost";
 import MapSidebar from "./MapSidebar";
+import PngAction from "./PngAction";
+import { can } from "../../../../access-control/can";
+import { PERMISSION } from "../../../../access-control/permissions";
 import { AddDataDockContext } from "./AddDataDockContext";
 import { installMaonoMapLayoutDebug } from "./map-layout-debug";
 import {
@@ -344,6 +347,20 @@ export default function MaonoMapRuntime({
     ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug, savedConfig);
   const unavailable = legacy || (savedConfig !== undefined && selection.project.status === "unavailable");
   const problem = selection.view.status === "error" ? selection.view.issue : null;
+  const pngOrganization = String(context?.organization?.id ?? "");
+  const pngContext = {organizationId: pngOrganization, organization: {id: pngOrganization}};
+  const pngTarget = LAB_SAVE_ENABLED && context?.allowed && context.mode === "editor" && projectSlug &&
+    context.project?.slug === projectSlug && context.project.id && context.organization?.id &&
+    location.pathname === "/projects/" + projectSlug + "/edit" &&
+    loaded?.slug === projectSlug && String(loaded.projectId) === String(context.project.id) &&
+    loaded.revision === (context.project.configRevision ?? context.version) && !legacy &&
+    session.authenticated && !session.loading && !loggingOut && !session.switchingOrganization &&
+    session.health === "healthy" && session.user?.id &&
+    String(session.activeOrganization?.id) === pngOrganization && context.capabilities.viewMap &&
+    context.capabilities.saveMap && can(session.user, PERMISSION.EXPORT_CREATE, pngContext) &&
+    can(session.user, PERMISSION.EXPORT_DOWNLOAD, pngContext)
+    ? {slug: projectSlug, projectId: Number(context.project.id), organizationId: Number(pngOrganization)}
+    : null;
   const territoryKey = "key" in selection.project ? selection.project.key : null;
   useLayoutEffect(() => {
     setTerritoryRevision(territoryKey);
@@ -425,6 +442,12 @@ export default function MaonoMapRuntime({
           onPanelTabSelect={selectPanelTab}
           onOpenBasemap={openBasemapPanel}
           onOpenData={handleOpenData}
+          pngAction={pngTarget ? <PngAction
+            key={JSON.stringify([session.user?.id,pngTarget,loaded?.revision])}
+            target={pngTarget} selection={selection} engine={engineState} closePanel={closePanel}
+            enabled={!basemapController.pendingId && (selection.project.status === "absent" ||
+              (selection.enabled && selection.project.status === "ready" && !unavailable))}
+          /> : null}
           onLogout={handleLogout}
           onNavigateHome={handleNavigateHome}
         />

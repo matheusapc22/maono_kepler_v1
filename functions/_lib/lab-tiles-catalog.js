@@ -73,20 +73,30 @@ export async function labSaveAccess(env, actor, target) {
     decision.scope.org === String(target.organization_id) && decision.scope.revision === IBGE_PILOT.revision;
 }
 
-async function labProjectAccess(env, user, slug) {
+async function assignedEditorProject(env, user, slug) {
   // This pilot only imports into saved projects with an assigned editor.
   // Ambient elevated privileges alone do not stand in for editor assignment.
-  if (!slug || typeof slug !== "string" || !["admin","owner","editor"].includes(user.role)) return {status:404};
+  if (!slug || typeof slug !== "string" || !["admin","owner","editor"].includes(user.role)) return null;
   const project = await getAuthorizedProject(env,user,slug);
   if (!project || project.organization_id !== user.activeOrganizationId ||
-      resolveEffectiveProjectMapRoute(user,project).mode !== "editor") return {status:404};
+      resolveEffectiveProjectMapRoute(user,project).mode !== "editor") return null;
   const context = {project,projectId:project.id,projectSlug:project.slug,
                    organizationId:project.organization_id,scopeType:"project"};
   const permissions = ["project.view","project.save"];
   if (getMapPanelFeatures(env).projectMapEditPermission) permissions.push("project.map.edit");
   for (const permission of permissions) {
-    if (!(await can(env,user,permission,context)).allowed) return {status:404};
+    if (!(await can(env,user,permission,context)).allowed) return null;
   }
+  return project;
+}
+
+async function labProjectAccess(env, user, slug) {
+  const project = await assignedEditorProject(env,user,slug);
+  if (!project) return {status:404};
+  return catalogForEditor(env,user,project);
+}
+
+async function catalogForEditor(env,user,project) {
   const access = await decideProjectGeoJsonAccess(env,user,project.organization_id,project.id);
   if (!access.allowed) return {status:404};
   // The pilot needs a current grant on this organization itself. A global or
@@ -110,4 +120,25 @@ async function labProjectAccess(env, user, slug) {
 export async function catalogDecision(env, request, slug) {
   const {status, datasets} = await authorizeLabProject(env, request, slug);
   return {status, datasets};
+}
+
+// A fresh read-only permission check for this click. No bearer capability
+// is minted here. Capture must repeat the authorization before delivery.
+export async function labPngPermission(env, request, slug, target) {
+  if (env.MAONO_RUNTIME_ENV !== "local" || env.LAB_TILES_ENABLED !== "true") return 404;
+  const user = await canonicalSession(env,request);
+  if (!user) return 401;
+  const project = await assignedEditorProject(env,user,slug);
+  if (!project) return 404;
+  if (project.id !== target.projectId || project.organization_id !== target.organizationId) return 409;
+  if (target.revision !== "local") {
+    const catalog = await catalogForEditor(env,user,project);
+    if (!catalog.scope) return 404;
+    if (catalog.scope.revision !== target.revision) return 409;
+  }
+  const context = {organizationId:project.organization_id,scopeType:"organization"};
+  for (const permission of ["export.create","export.download"]) {
+    if (!(await can(env,user,permission,context)).allowed) return 403;
+  }
+  return 200;
 }

@@ -1,0 +1,36 @@
+dialog.maono-png {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid #304053;
+  border-radius: 16px;
+  color: #f1f6fc;
+  background: #101925;
+  box-shadow: 0 20px 72px #0009;
+  font: 14px/1.5 system-ui,sans-serif;
+}
+dialog.maono-png::backdrop { background: #030810a8; }
+.maono-png header, .maono-png footer, .maono-png__source {
+  display: flex; align-items: center; gap: 12px;
+}
+.maono-png header { border-bottom: 1px solid #2a3849; padding: 18px 22px; }
+.maono-png header svg {color: #f6c969; width: 22px; height: 22px;}
+.maono-png h2 {font-size: 18px; font-weight: 650; margin: 0;}
+.maono-png__body {padding: 20px 22px;}
+.maono-png__source {justify-content: space-between; flex-wrap: wrap; font-weight: 600;}
+.maono-png__source span + span {color: #73d8c5; font-size: 12px;}
+.maono-png__body strong {display:block; margin:10px 0 2px; font-size: 26px; font-variant-numeric: tabular-nums;}
+.maono-png__version {font-size: 12px; overflow-wrap: anywhere; color:#aabbcf;}
+.maono-png__version code {color: inherit; font-size: 12px;}
+.maono-png p {margin:0; color:#d2ddea;}
+.maono-png__version + p {margin-top:18px; border-top:1px solid #2a3849; padding-top:16px;}
+.maono-png footer {justify-content:flex-end; padding: 0 22px 20px; flex-wrap:wrap;}
+.maono-png button {border:1px solid #59677c; border-radius:8px; background:transparent; color:inherit; padding:9px 18px; font-weight:600; cursor:pointer;}
+.maono-png button:last-child {background:#f6c969; color:#14181f; border-color:transparent;}
+.maono-png button:hover {filter: brightness(1.1);}
+.maono-png button:focus-visible {outline:2px solid #8bd9d1; outline-offset:3px;}
