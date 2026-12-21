@@ -2,7 +2,9 @@ import { readCatalog, type CatalogEntry, type CatalogScope } from "./maono-catal
 import type { MapPanelContextValue } from "../../map-panel/types";
 import type { CatalogMapLoad } from "./catalog-return";
 
-export type Scope = Extract<CatalogScope, { status: "ready" }>;
+import { compileSelection, municipalities, situations, units, type Analysis, type PanelRule } from "./territory-filters.ts";
+
+export type Scope = Extract<CatalogScope, { status: "ready" }> & { canFilter: boolean };
 export function selectionScope(catalog: CatalogScope, context: MapPanelContextValue | null,
   loaded: CatalogMapLoad | null, pathname: string): Scope | null {
   if (catalog.status !== "ready" || !context?.allowed || context.mode !== "editor" ||
@@ -11,12 +13,10 @@ export function selectionScope(catalog: CatalogScope, context: MapPanelContextVa
       String(loaded.projectId) !== String(context.project.id) || context.project.slug !== catalog.slug ||
       loaded.revision == null || (context.version ?? loaded.revision) !== loaded.revision ||
       (context.project.configRevision ?? loaded.revision) !== loaded.revision) return null;
-  return { ...catalog, generation: catalog.generation + ":" + loaded.revision };
+  const canFilter = context.capabilities.viewFilters === true && context.capabilities.editFilters === true;
+  return { ...catalog, canFilter, generation: catalog.generation + ":" + loaded.revision + ":" + canFilter };
 }
 
-const units = { populacao: "pessoas", domicilios: "domicílios", area_km2: "km²", densidade: "pessoas/km²" };
-const municipalities = { "2800308": "Aracaju", "2806701": "São Cristóvão" };
-const situations = ["Urbana", "Rural", "Sem informação"];
 const sourceUrl = "https://www.ibge.gov.br/estatisticas/sociais/trabalho/22827-censo-demografico-2022.html?edicao=41852&t=resultados";
 type Bounds = [number, number, number, number];
 type Indicator = { name: keyof typeof units; label: string; unit: string; type: "number"; min: number; max: number };
@@ -27,12 +27,12 @@ type Metadata = {
   spatial_rule: "intersects"; state_ttl_seconds: number; notice: string;
   source: { organization: "IBGE"; year: 2022; catalog: string };
 };
-type Summary = { count: number; populacao: number; domicilios: number; area_km2: number;
-  densidade: number; missing: {populacao: number}; area_rule: string; revision: string; state_id: string };
+type Summary = { count: number; populacao: number | null; domicilios: number | null; area_km2: number | null;
+  densidade: number | null; missing: {populacao: number}; area_rule: string; revision: string; state_id: string };
 type TileJSON = { tilejson: "3.0.0"; name: "setores"; scheme: "xyz"; attribution: string; bounds: Bounds;
   minzoom: 0; maxzoom: 18; tiles: [string]; state_id: string; revision: string };
 export type Territory = {
-  analysis: { dataset: "setores"; revision: string; mode: "territory" };
+  analysis: Analysis;
   metadata: Metadata; summary: Summary; source: TileJSON; expiresAt: number;
 };
 export type Stage = "checking" | "creating" | "reading" | "renewing";
@@ -73,14 +73,22 @@ function metadata(m: Record<string, unknown>): asserts m is Metadata {
   const values = exact(categories, "situacao") && categories.situacao;
   ensure(Array.isArray(values) && values.length === 3 && situations.every(v => values.includes(v)));
 }
-function summary(s: Record<string, unknown>, count: number): asserts s is Summary {
+function summary(s: Record<string, unknown>, total: number, a: Analysis): asserts s is Summary {
   ensure(exact(s, "state_id revision count populacao domicilios area_km2 densidade missing area_rule"));
-  ensure(s.count === count && typeof s.populacao === "number" && Number.isSafeInteger(s.populacao) && s.populacao >= 0 &&
+  const { count } = s;
+  ensure(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= total);
+  if (!a.filters && !a.categories && !a.region) ensure(count === total);
+  ensure(typeof s.area_rule === "string" && exact(s.missing, "populacao") &&
+    typeof s.missing.populacao === "number" && Number.isInteger(s.missing.populacao) &&
+    s.missing.populacao >= 0 && s.missing.populacao <= count);
+  if (count === 0) {
+    ensure(s.populacao === null && s.domicilios === null && s.area_km2 === null && s.densidade === null);
+    return;
+  }
+  ensure(typeof s.populacao === "number" && Number.isSafeInteger(s.populacao) && s.populacao >= 0 &&
     typeof s.domicilios === "number" && Number.isSafeInteger(s.domicilios) && s.domicilios >= 0 &&
     typeof s.area_km2 === "number" && Number.isFinite(s.area_km2) && s.area_km2 > 0 &&
-    typeof s.densidade === "number" && Number.isFinite(s.densidade) && s.densidade >= 0 &&
-    typeof s.area_rule === "string" && exact(s.missing, "populacao") && typeof s.missing.populacao === "number" &&
-    Number.isInteger(s.missing.populacao) && s.missing.populacao >= 0 && s.missing.populacao <= count);
+    typeof s.densidade === "number" && Number.isFinite(s.densidade) && s.densidade >= 0);
 }
 function source(t: Record<string, unknown>, meta: Metadata, template: string): asserts t is TileJSON {
   ensure(exact(t, "state_id revision tilejson scheme name bounds minzoom maxzoom attribution tiles"));
@@ -91,10 +99,17 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
 }
 
 export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal: AbortSignal,
-  stage: (step: Stage) => void, renewal = { used: false }): Promise<Territory> {
+  stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = []): Promise<Territory> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
   const { revision, dataset } = entry;
-  const analysis = { dataset, revision, mode: "territory" as const };
+  // Copy once, before awaiting the catalog. A renewal must replay the same rules.
+  let analysis: Analysis;
+  try {
+    analysis = compileSelection(entry, rules).analysis;
+  } catch {
+    throw new SelectionError("invalid");
+  }
+  if (analysis.filters || analysis.categories || analysis.region) ensure(scope.canFilter, "denied");
   async function request(path: string, reading?: AbortSignal) {
     const requestSignal = reading ?? signal;
     signal.throwIfAborted();
@@ -171,7 +186,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     const [{ data: totals }, { data: tiles }] = results;
     ensure(totals && tiles);
     ensure(totals.state_id === id && tiles.state_id === id);
-    summary(totals, entry.count);
+    summary(totals, entry.count, analysis);
     source(tiles, meta, base + "tiles/setores/{z}/{x}/{y}.mvt?revision=" + revision + "&state_id=" + id);
     if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");

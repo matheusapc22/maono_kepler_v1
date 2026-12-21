@@ -12,7 +12,7 @@ const meta={dataset:'setores',revision,bounds,minzoom:0,maxzoom:18,spatial_rule:
   categories:{situacao:['Urbana','Rural','Sem informação']},state_ttl_seconds:3600,notice:'Setores inteiros',
   regions:[{name:'Aracaju',code:'2800308',bounds},{name:'São Cristóvão',code:'2806701',bounds}],
   fields:Object.entries(units).map(([name,unit])=>({name,unit,label:name,min:0,max:10,type:'number'}))};
-function fixture(t,alter=()=>{}){
+function fixture(t,alter=()=>{},filtered=false){
   const orig=globalThis.fetch,calls=[];
   let n=0;
   t.after(()=>{globalThis.fetch=orig});
@@ -22,7 +22,8 @@ function fixture(t,alter=()=>{}){
     const [key,q]=path.slice(base.length).split('?');calls.push(key);
     if(key==='states'){
       n++;assert.equal(init.method,'POST');assert.equal(init.headers['Content-Type'],'application/json');
-      assert.deepEqual(JSON.parse(init.body),{dataset:'setores',revision,mode:'territory'});
+      assert.deepEqual(JSON.parse(init.body),{dataset:'setores',revision,mode:'territory',
+        ...(filtered?{filters:{populacao:{min:580,max:600}}}:{})});
     }else assert.equal(init.body,undefined);
     const id=String(n).padStart(32,'0');
     if(key==='summary'||key==='tilejson')assert.equal(q,'state_id='+id+(key==='tilejson'?'&revision='+revision:''));
@@ -133,4 +134,38 @@ test('a renovação do resumo consome também a tentativa da camada',async t=>{
   assert.equal(renewal.used,true);
   assert.equal(calls.filter(k=>k==='states').length,2);
   assert.equal(value.source.state_id,value.summary.state_id);
+});
+
+const filteredScope={...scope,canFilter:true};
+const filter={dataIds:['ibge-se-01'],fieldNames:['populacao'],type:'range',enabled:true,value:[580,600]};
+const filtered=(rules=[filter])=>prepareTerritory(filteredScope,entry,new AbortController().signal,()=>{},{used:false},rules);
+test('edição de filtros exige permissão antes do primeiro pedido',async t=>{
+  const calls=fixture(t);
+  await assert.rejects(prepareTerritory(scope,entry,new AbortController().signal,()=>{},undefined,[filter]),fail('denied'));
+  await assert.rejects(filtered([{...filter,value:[2,1]}]),fail('invalid'));
+  assert.deepEqual(calls,[]);
+});
+test('renovação preserva a consulta original mesmo se o controle já mudou',async t=>{
+  const rule=structuredClone(filter);
+  const calls=fixture(t,(key,d,n)=>{
+    if(key==='metadata')rule.value[0]=90;
+    if(key==='summary'){if(n===1)return 410;d.count=40}
+  },true);
+  const selected=await filtered([rule]);
+  assert.equal(selected.summary.count,40);
+  assert.equal(selected.analysis.filters.populacao.min,580);
+  assert.equal(calls.filter(x=>x==='states').length,2);
+});
+for(const [name,count,empty,ok] of [
+  ['vazio legítimo',0,true,true],['falso vazio',0,false,false],['somas ausentes',40,true,false],
+  ['excede o catálogo',1364,false,false],['negativo',-1,false,false],['fracionário',2.5,false,false]
+])test('resumo filtrado · '+name, async t=>{
+  fixture(t,(key,d)=>{
+    if(key==='summary'){
+      d.count=count;
+      if(empty)Object.assign(d,{populacao:null,domicilios:null,area_km2:null,densidade:null});
+    }
+  },true);
+  if(ok)assert.equal((await filtered()).summary.count,0);
+  else await assert.rejects(filtered(),fail('invalid'));
 });

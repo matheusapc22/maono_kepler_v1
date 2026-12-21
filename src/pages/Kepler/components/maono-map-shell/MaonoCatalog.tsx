@@ -38,11 +38,11 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
     return (
       <div className="maono-selection">
         <div role="status">
-          <h5>Camada adicionada</h5>
+          <h5>{summary.count === 0 ? "Nenhum setor atende aos filtros" : "Camada adicionada"}</h5>
           <dl>
             <dt>Setores</dt><dd>{summary.count.toLocaleString("pt-BR")}</dd>
-            <dt>População</dt><dd>{summary.populacao.toLocaleString("pt-BR")}</dd>
-            <dt>Domicílios</dt><dd>{summary.domicilios.toLocaleString("pt-BR")}</dd>
+            <dt>População</dt><dd>{summary.populacao?.toLocaleString("pt-BR") ?? "—"}</dd>
+            <dt>Domicílios</dt><dd>{summary.domicilios?.toLocaleString("pt-BR") ?? "—"}</dd>
           </dl>
           <p>Esta camada é temporária. Remova-a antes de salvar o projeto.</p>
         </div>

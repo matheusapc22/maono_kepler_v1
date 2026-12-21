@@ -115,7 +115,8 @@ test('CPU export cache is refreshed with active rules while raw records and perm
   const source = await readFile(new URL('../src/pages/Kepler/reducers/filter-enabled-compatibility.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /fetch\(|XMLHttpRequest|capabilities|permissions|generateHashId|\.value\s*=/);
   const reducer = await readFile(new URL('../src/pages/Kepler/reducers/index.ts', import.meta.url), 'utf8');
-  assert.match(reducer, /keplerGlReducer\.initialState\([\s\S]*?\}\)\.plugin\(reconcileFilterEnabledState\)/);
+  // The temporary-layer guard runs after reconciliation in the same plugin.
+  assert.match(reducer, /keplerGlReducer\.initialState\([\s\S]*?\}\)\.plugin\(\(state: KeplerGlState\) => \{\s*const next = reconcileFilterEnabledState\(state\);\s*if \(hasIbge\(next\.visState\?\.datasets\)[\s\S]*?return \{ \.\.\.next, uiState:[\s\S]*?return next;\s*\}\)/);
   assert.match(reducer, /map: reconcileFilterEnabledState\(keplerGlInstance\)/);
 });
 
