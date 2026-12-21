@@ -27,6 +27,7 @@ import { reorderLayerIdsAtTarget, type LayerDropPosition } from "./layer-drop-or
 import LayerPanelIcon from "./LayerPanelIcon";
 import { useLayerSidebarAccents } from "./useLayerSidebarAccents";
 import PanelSaveAction from "./PanelSaveAction";
+import SectorRemovalDialog from "./SectorRemovalDialog";
 import type { LayerStyleChange } from "./LayerStyleEditor";
 import "./maono-layer-panel.css";
 import "./map-panel-minimal.css";
@@ -67,6 +68,15 @@ export default function MaonoLayerPanel() {
   const canViewLayers = capabilities?.viewLayers === true;
   const canViewFilters = capabilities?.viewFilters === true;
   const territory = useContext(AddDataDockContext)?.selection;
+  const [removal, setRemoval] = useState<{ id: string; selection: NonNullable<typeof territory>["project"] } | null>(null);
+  const sectorLayers = layers.filter(item => item.dataIds.includes(IBGE_ID));
+  // A new mount, permission change or navigation invalidates the question.
+  const removalTarget = removal && capabilities?.removeLayer && canViewLayers &&
+    territory?.project === removal.selection && sectorLayers.length === 1 &&
+    sectorLayers[0].id === removal.id ? sectorLayers[0] : null;
+  useEffect(() => {
+    if (removal && !removalTarget) setRemoval(null);
+  }, [removal, removalTarget]);
   const remoteId = territory?.mounted || territory?.view.status === "pending" ? IBGE_ID : undefined;
   const controls = canViewFilters && capabilities?.editFilters ? territory?.controls : null;
   const displayed = controls ? [...filters, ...controls.rules.map(toMaonoFilterSnapshot)] : filters;
@@ -231,6 +241,10 @@ export default function MaonoLayerPanel() {
   }
 
   function removeLayer(layer: MaonoLayerSnapshot) {
+    if (territory && sectorLayers.length === 1 && sectorLayers[0].id === layer.id) {
+      setRemoval({ id: layer.id, selection: territory.readProject() });
+      return;
+    }
     if (
       !window.confirm(
         `Remover a camada “${layer.label}”? Esta alteração será efetivada ao salvar o mapa.`,
@@ -239,6 +253,10 @@ export default function MaonoLayerPanel() {
       return;
     }
 
+    commitLayerRemoval(layer);
+  }
+
+  function commitLayerRemoval(layer: MaonoLayerSnapshot) {
     if (applyCommand(controller.removeLayer(layer.id), "Camada removida.")) {
       if (view.kind === "layer" && view.layerId === layer.id) {
         setView({ kind: "list" });
@@ -615,6 +633,18 @@ export default function MaonoLayerPanel() {
       ) : null}
 
       <PanelSaveAction />
+      {removalTarget && removal && (
+        <SectorRemovalDialog
+          label={removalTarget.label}
+          onCancel={() => setRemoval(null)}
+          onConfirm={() => {
+            setRemoval(null);
+            if (!document.hidden && territory?.readProject() === removal.selection) {
+              commitLayerRemoval(removalTarget);
+            }
+          }}
+        />
+      )}
     </aside>
   );
 }

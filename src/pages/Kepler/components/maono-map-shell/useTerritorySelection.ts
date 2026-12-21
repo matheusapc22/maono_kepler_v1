@@ -82,12 +82,14 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     if (currentVisit.current !== visit) return;
     const prior = readProject();
     remember();
-    publish(savedConfig !== undefined && prior.status !== "removed"
+    const interrupted = interruptedProject(prior);
+    publish(savedConfig !== undefined && interrupted.status !== "removed"
       ? { status: "unavailable", key: "key" in prior ? prior.key : null }
-      : interruptedProject(prior));
+      : interrupted);
     setRestored(null);
     restoring.current = false;
     dispose();
+    setBlank(false);
     setLayer(null);
     setView({ status: "idle" });
   }, [dispose, publish, readProject, savedConfig, remember, visit]);
@@ -117,6 +119,7 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     }
     generation.current = scope?.generation;
     setRestored(null);
+    setBlank(false);
     setLayer(null);
     setView({ status: "idle" });
     function resume() {
@@ -313,8 +316,10 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
   } : null;
   const readings = view.status === "ready" && view.generation === scope?.generation &&
     scope.canFilter ? view.readings : null;
+  const reopening = savedConfig !== undefined && project.status !== "removed" &&
+    !(project.status === "pending" && project.afterRemoval);
   return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer, project, readProject, remove,
-    restored, reopening: savedConfig !== undefined && project.status !== "removed",
+    restored, reopening,
     canReopen: !opened.current || !!paused.current,
     add: (entry: CatalogEntry) => request(savedConfig !== undefined && readProject().status !== "removed" ? null : entry, null),
     retry: () => {

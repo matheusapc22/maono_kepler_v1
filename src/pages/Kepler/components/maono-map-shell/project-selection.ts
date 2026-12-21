@@ -2,10 +2,12 @@ import { encodeReference, referenceKey, type ReferenceInput } from "./project-re
 import { activeRules } from "./sector-filters.ts";
 import { compileSelection, type Analysis } from "./territory-filters.ts";
 
+type Removed = { status: "removed"; savedConfig?: unknown };
 export type ProjectSelection =
   | { status: "absent" }
-  | { status: "removed"; savedConfig?: unknown }
-  | { status: "pending" | "unavailable"; key: string | null }
+  | Removed
+  | { status: "pending"; key: string | null; afterRemoval?: Removed }
+  | { status: "unavailable"; key: string | null }
   | { status: "ready"; key: string; mount: string; input: ReferenceInput; savedConfig?: unknown };
 
 export function reopenDefinition(savedConfig: unknown, edits?: ReferenceInput) {
@@ -14,6 +16,10 @@ export function reopenDefinition(savedConfig: unknown, edits?: ReferenceInput) {
 }
 
 export function pendingProject(previous: ProjectSelection): ProjectSelection {
+  // Re-adding from the catalog starts with a clean layer. Preserve the prior
+  // explicit removal until the new layer has actually drawn, including when
+  // the original IBGE reference belongs to a project loaded from disk.
+  if (previous.status === "removed") return { status: "pending", key: null, afterRemoval: previous };
   return { status: "pending", key: "key" in previous ? previous.key : null };
 }
 
@@ -21,6 +27,7 @@ export function pendingProject(previous: ProjectSelection): ProjectSelection {
 // owner, revoked permission or failed refresh must block saving a partial map.
 export function interruptedProject(previous: ProjectSelection): ProjectSelection {
   if (previous.status === "removed" || previous.status === "absent") return previous;
+  if (previous.status === "pending" && previous.afterRemoval) return previous.afterRemoval;
   return previous.status === "pending" && previous.key === null
     ? { status: "absent" }
     : { status: "unavailable", key: previous.key };
