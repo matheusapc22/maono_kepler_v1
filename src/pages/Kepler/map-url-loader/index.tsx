@@ -155,7 +155,10 @@ async function loadProjectConfig(
     if (LAB_SAVE_ENABLED && !changeRequestId && !readOnly) {
       const receipt = "verifiedLab" in loaded ? loaded.verifiedLab : undefined;
       const lab = hasStoredTerritory((savedConfig as any)?.maono);
-      if (Boolean(receipt) !== lab) throw new Error("A referência do IBGE não corresponde ao recibo do projeto.");
+      if (receipt && !lab) throw new Error("A referência do IBGE não corresponde ao recibo do projeto.");
+      // Older projects can predate the receipt protocol. Allow local viewing
+      // only. Never create a catalog selection from unverified extensions.
+      if (lab && !receipt) identity.unverifiedTerritory = true;
       if (receipt && lab) {
         identity.savedConfig = savedConfig;
         identity.organizationId = receipt.organizationId;
@@ -184,6 +187,7 @@ async function loadProjectConfig(
       await yieldToBrowser(signal);
     }
 
+    throwIfLoadAborted(signal);
     const loadedConfig = hydrateSavedKeplerConfig(savedConfig, {
       featureEnabled: POINT_CLUSTERING_FEATURE_ENABLED,
     });
@@ -218,7 +222,7 @@ async function loadProjectConfig(
       signal,
     });
   } finally {
-    dispatch(setLoadingMapStatus(false));
+    if (!signal.aborted) dispatch(setLoadingMapStatus(false));
   }
 }
 
@@ -281,6 +285,8 @@ const MapUrlLoader = connectStore(
         projectSlug,
         changeRequestId ?? "head",
         context?.organization?.id ?? "none",
+        context.project.id,
+        context.project.configRevision ?? "none",
         context?.version ?? 0,
         context?.mode ?? "unknown",
         retryToken,
@@ -376,6 +382,8 @@ const MapUrlLoader = connectStore(
       });
 
       return () => {
+        loadedProjectRef.current = null;
+        onMapLoaded?.(null);
         controller.abort(
           new DOMException("Carregamento cancelado pela navegação.", "AbortError"),
         );
@@ -387,6 +395,7 @@ const MapUrlLoader = connectStore(
       context?.mode,
       context?.organization?.id,
       context?.project?.id,
+      context?.project?.configRevision,
       context?.version,
       dispatch,
       projectSlug,

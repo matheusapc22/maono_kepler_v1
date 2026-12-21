@@ -12,7 +12,7 @@ export const AddDataDockContext = createContext<{
   selection: TerritorySelection;
   setSaveTarget: (node: HTMLDivElement | null) => void;
   saveTarget: HTMLDivElement | null;
-  onMapLoaded: (identity: CatalogMapLoad) => void;
+  onMapLoaded: (identity: CatalogMapLoad | null) => void;
   focusCatalog: { current: boolean };
   close: () => void;
 } | null>(null);

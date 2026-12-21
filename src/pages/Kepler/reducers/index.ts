@@ -18,7 +18,8 @@ import keplerGlReducer, {
 } from "@kepler.gl/reducers";
 import KeplerGlSchema from "@kepler.gl/schemas";
 import { KeplerTable } from "@kepler.gl/table";
-import { hasIbge } from "../components/maono-map-shell/ibge-id";
+import { getMaonoConfigForSave } from "../clustering/point-cluster-store";
+import { blockedOutputModal } from "../components/maono-map-shell/ibge-id";
 import { MaonoVectorTileLayer } from "../components/maono-map-shell/MaonoVectorTileLayer";
 import { LayerClasses } from "@kepler.gl/layers";
 import { getApplicationConfig } from "@kepler.gl/utils";
@@ -178,8 +179,7 @@ const demoReducer = combineReducers({
     },
   }).plugin((state: KeplerGlState) => {
     const next = reconcileFilterEnabledState(state);
-    if (hasIbge(next.visState?.datasets) &&
-        ["exportMap", "exportData", "exportImage", "saveMap", "overwriteMap", "shareMap"].includes(String(next.uiState.currentModal))) {
+    if (blockedOutputModal(next.uiState.currentModal, next.visState?.datasets, getMaonoConfigForSave)) {
       return { ...next, uiState: { ...next.uiState, currentModal: null } };
     }
     return next;

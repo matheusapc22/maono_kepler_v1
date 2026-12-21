@@ -11,6 +11,13 @@ export const LAB_SAVE_ENABLED = typeof window !== "undefined" &&
 // operation over a live territory, or a territory operation inside a draft.
 export function compatibleSave(snapshot: DurableSaveSnapshot, selection: ProjectSelection | undefined,
   enabled: boolean, session: string, currentBase: number | undefined) {
+  if (snapshot.manifest.labTilesRemoved !== undefined) {
+    return snapshot.manifest.labTilesRemoved === true && enabled && selection?.status === "removed" &&
+      snapshot.manifest.labTilesVersion === undefined && snapshot.attempt.operation === "update" &&
+      snapshot.manifest.operation === "update" && !snapshot.creation && !!snapshot.scope.projectId &&
+      snapshot.scope.projectKey === "project:" + snapshot.scope.projectId &&
+      snapshot.expectedConfigRevision === currentBase && snapshot.editorSessionId === session;
+  }
   if (snapshot.manifest.labTilesVersion === undefined) {
     return !selection || selection.status === "absent" || selection.status === "removed";
   }

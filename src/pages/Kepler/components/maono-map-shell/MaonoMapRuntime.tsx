@@ -24,6 +24,7 @@ import { useMaonoBasemapController } from "../../engine-adapter/basemap-controll
 import { BasemapPendingContext, BasemapTrialContext } from "../../engine-adapter/basemap-trial-context";
 import { useKeplerEngineAdapter } from "../../engine-adapter";
 import "../../engine-adapter/map-flight.css";
+import "./project-unavailable.css";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
 import MaonoLayerPanelErrorBoundary from "../maono-layer-panel/ErrorBoundary";
 import MaonoLayerPanel from "../maono-layer-panel/MaonoLayerPanel";
@@ -336,8 +337,13 @@ export default function MaonoMapRuntime({
     String(loaded.projectId) === String(context?.project?.id) &&
     loaded.revision === (context?.project?.configRevision ?? context?.version)
     ? loaded.savedConfig : undefined;
-  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading
+  const legacy = loaded?.unverifiedTerritory && loaded.slug === projectSlug &&
+    String(loaded.projectId) === String(context?.project?.id) &&
+    loaded.revision === (context?.project?.configRevision ?? context?.version);
+  const selection = useTerritorySelection(!legacy && customMapShellEnabled && engineState.ready && !engineState.isLoading
     ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug, savedConfig);
+  const unavailable = legacy || (savedConfig !== undefined && selection.project.status === "unavailable");
+  const problem = selection.view.status === "error" ? selection.view.issue : null;
   const territoryKey = "key" in selection.project ? selection.project.key : null;
   useLayoutEffect(() => {
     setTerritoryRevision(territoryKey);
@@ -466,6 +472,20 @@ export default function MaonoMapRuntime({
           {children}
         </BasemapTrialContext.Provider>
       </BasemapPendingContext.Provider>
+      {unavailable && !engineState.isLoading && (
+        <div data-maono-project-unavailable role="alert">
+          <div>
+            <strong>{legacy ? "Referência do IBGE sem recibo"
+              : problem === "expired" ? "A sessão do IBGE expirou"
+              : problem === "incompatible" || problem === "invalid" || problem === "stale" ? "Revisão do IBGE indisponível"
+              : "Camada do IBGE indisponível"}</strong>
+            <span>A referência foi preservada. Salvar e exportar estão bloqueados.</span>
+          </div>
+          {!legacy && selection.enabled && selection.canReopen && (
+            <button type="button" onClick={selection.retry}>Tentar novamente</button>
+          )}
+        </div>
+      )}
       {selection.controls?.area.mode === "drawn" && (
         <SectorAreaOutline area={selection.controls.area} viewport={engineState.viewport} />
       )}

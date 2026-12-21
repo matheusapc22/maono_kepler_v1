@@ -103,8 +103,10 @@ export async function handleProjectSaveOperation(context,action) {
       if (input?.operation && !["update","create"].includes(input.operation)) throw httpError("Tipo de salvamento inválido.",400,"SAVE_OPERATION_KIND_INVALID");
       if (creation && input.operation!=="create") throw httpError("Operação incompatível com a reserva.",409,"OPERATION_PAYLOAD_MISMATCH");
       const lab=Object.hasOwn(input ?? {}, "labTilesVersion");
-      if(lab) {
-        if (creation || input.operation!=="update" || input.labTilesVersion!==1)
+      const removal=Object.hasOwn(input ?? {}, "labTilesRemoved");
+      if (lab || removal) {
+        if (creation || input.operation!=="update" || (lab && removal) ||
+            (lab ? input.labTilesVersion!==1 : input.labTilesRemoved!==true))
           throw httpError("Versão ou operação incompatível com a base.",422,"LAB_PROJECT_INVALID");
         await requireLabSession(env,request,user,project);
       }
@@ -115,7 +117,7 @@ export async function handleProjectSaveOperation(context,action) {
         manifest:{checksumAlgorithm:input.checksumAlgorithm,checksum:input.contentHash,sizeBytes:input.payloadBytes,
           serializationVersion:input.serializationVersion,schemaName:input.schemaName,schemaVersion:input.schemaVersion,
           configVersion:input.configVersion,datasetCount:input.datasetCount,contentType:"application/json; charset=utf-8"},
-        domain:creation ? {reservationId:project.reservation_id || project.organization_file_id,quotaReservationId:creation.quotaReservationId,creationKey:creation.idempotencyKey}:lab ? {labTilesVersion:1}:null,
+        domain:creation ? {reservationId:project.reservation_id || project.organization_file_id,quotaReservationId:creation.quotaReservationId,creationKey:creation.idempotencyKey}:lab ? {labTilesVersion:1}:removal ? {labTilesRemoved:true}:null,
       });
       return responseFor(env,operation,project,deployment,201);
     }
@@ -125,7 +127,8 @@ export async function handleProjectSaveOperation(context,action) {
     if (!/^[A-Za-z0-9:_-]{12,128}$/.test(operationId)) throw httpError("Identificador da tentativa inválido.",400,"PROJECT_SAVE_OPERATION_ID_INVALID");
     operation=await getProjectSaveOperation(env,{...scope,operationId});
     if (!operation) throw httpError("Operação não encontrada.",404,"SAVE_OPERATION_NOT_FOUND");
-    if (JSON.parse(operation.domain_json || "{}").labTilesVersion===1 && action!=="status")
+    const domain=JSON.parse(operation.domain_json || "{}");
+    if ((domain.labTilesVersion===1 || domain.labTilesRemoved===true) && action!=="status")
       await requireLabSession(env,request,user,project);
     if (action==="status") return responseFor(env,operation,project,deployment);
     if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return responseFor(env,operation,project,deployment);

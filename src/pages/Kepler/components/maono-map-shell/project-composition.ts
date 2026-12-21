@@ -1,15 +1,11 @@
-import { hasIbge, IBGE_ID, ibgeRef } from "./ibge-id.ts";
+import { hasStoredTerritory, territoryKeys as protectedKeys, hasIbge, IBGE_ID, ibgeRef } from "./ibge-id.ts";
 import type { ProjectSelection } from "./project-selection.ts";
 import { mergeReference, referenceKey } from "./project-reference.ts";
 import { saveProjectPresentation } from "./project-presentation.ts";
 
 type Extensions = Record<string, unknown>;
 type MapInput = { visState?: { datasets?: Record<string, unknown> } };
-const protectedKeys = ["labTiles", "labTilesPanel", "labTilesPresentation"];
-
-export function hasStoredTerritory(maono?: Extensions) {
-  return !!maono && protectedKeys.some(key => Object.hasOwn(maono, key));
-}
+export { hasStoredTerritory };
 
 // The clustering store preserves extension objects by identity. Only the
 // controller that reauthorized this exact document may replace its reference.

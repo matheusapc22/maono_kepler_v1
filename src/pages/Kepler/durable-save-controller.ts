@@ -24,10 +24,14 @@ export async function runWithSaveStallNotice<T>({ operation, stallAfterMs = SAVE
   const timer = setTimeout(onStall, Math.max(1, stallAfterMs));
   try { return await operation(); } finally { clearTimeout(timer); }
 }
-export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug, config, expectedConfigRevision, editorSessionId, editGeneration, creation, transport }: {
+export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug, config, expectedConfigRevision, editorSessionId, editGeneration, creation, transport, labTilesRemoved }: {
   attempt: ClientSaveAttempt; scope: SaveScope; projectSlug: string; config: any; expectedConfigRevision: number;
-  editorSessionId: string; editGeneration: number; creation?: DurableSaveSnapshot["creation"]; transport?: SerializedMapConfigTransport;
+  labTilesRemoved?: boolean; editorSessionId: string; editGeneration: number; creation?: DurableSaveSnapshot["creation"]; transport?: SerializedMapConfigTransport;
 }): Promise<DurableSaveSnapshot> {
+  if (labTilesRemoved && (attempt.operation !== "update" || creation || !scope.projectId ||
+      expectedConfigRevision < 1 || config?.maono?.labTiles || config?.maono?.labTilesPanel || config?.maono?.labTilesPresentation)) {
+    throw new Error("Remoção inválida da referência do IBGE.");
+  }
   const serialized = transport ?? serializeMapConfigTransport(attempt, config, expectedConfigRevision);
   const body = new Blob([serialized.body], { type: "application/vnd.maono.map-config+json" });
   const { ["X-Correlation-Id"]: _requestCorrelation, ...headers } = serialized.headers;
@@ -40,6 +44,7 @@ export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug
     manifest: { operationId: attempt.saveId, operation: attempt.operation, expectedConfigRevision, payloadBytes: body.size,
       contentHash: await hashSavePayload(body), checksumAlgorithm: "dropbox-content-hash", serializationVersion: 1,
       schemaName: "legacy-kepler", schemaVersion: 1, configVersion: String(config?.version || "").slice(0, 80), datasetCount: Array.isArray(config?.datasets) ? config.datasets.length : 0,
+      ...(labTilesRemoved ? { labTilesRemoved: true as const } : {}),
       ...(attempt.operation === "update" && config?.maono?.labTiles?.version === 1 ? { labTilesVersion: 1 as const } : {}),
       ...(creation ? { creationKey: creation.idempotencyKey } : {}),
     },
@@ -179,7 +184,7 @@ export async function executePreparedProjectUpdate({ snapshot, scope = snapshot.
       if (state === "PUBLISHED") {
         const receipt = result.data?.operation?.receipt ?? result.data?.receipt;
         if (!receipt || receipt.operationId !== snapshot.manifest.operationId || !receiptRevision(result.data) ||
-          (snapshot.manifest.labTilesVersion === 1 && receiptRevision(result.data) !== snapshot.expectedConfigRevision + 1) ||
+          ((snapshot.manifest.labTilesVersion === 1 || snapshot.manifest.labTilesRemoved) && receiptRevision(result.data) !== snapshot.expectedConfigRevision + 1) ||
           String(receipt.organizationId) !== snapshot.scope.organizationId ||
           (snapshot.scope.projectId && String(receipt.projectId) !== snapshot.scope.projectId) ||
           Number(receipt.baseRevision) !== snapshot.expectedConfigRevision ||

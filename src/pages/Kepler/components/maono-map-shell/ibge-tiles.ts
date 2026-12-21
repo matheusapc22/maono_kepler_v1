@@ -17,10 +17,12 @@ export async function loadSectorTile(value: Territory, tile: Tile, lifetime: Abo
   const response = await fetch(tileUrl(source.tiles[0], tile.index), {
     signal, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store",
   });
+  signal.throwIfAborted();
   const { headers, status } = response;
   if (status !== 200 && status !== 204) throw new SelectionError(
     status === 401 ? "expired" : status === 403 ? "denied" : status === 404 || status === 410 ?
       "stale" : status === 409 ? "incompatible" : status === 429 ? "busy" : "failed");
+  if (Date.now() >= expiresAt) throw new SelectionError("stale");
   const count = headers.get("X-Feature-Count");
   if (headers.get("X-State-Id") !== source.state_id ||
       headers.get("X-Dataset-Revision") !== source.revision ||
@@ -40,6 +42,7 @@ export async function loadSectorTile(value: Territory, tile: Tile, lifetime: Abo
     mvt: { shape: "geojson-table", coordinates: "wgs84", tileIndex: tile.index, layers: ["setores"] },
   });
   signal.throwIfAborted();
+  if (Date.now() >= expiresAt) throw new SelectionError("stale");
   const selected = value.analysis?.selected_ids?.length ? new Set(value.analysis.selected_ids) : null;
   if (!("features" in table) || !Array.isArray(table.features) || !table.features.length ||
       table.features.length !== Number(count) || table.features.some(f =>

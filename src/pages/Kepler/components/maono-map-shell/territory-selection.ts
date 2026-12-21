@@ -14,6 +14,7 @@ export function selectionScope(catalog: CatalogScope, context: MapPanelContextVa
       !context.capabilities.importData || !context.capabilities.createLayer || !context.project ||
       pathname !== "/projects/" + catalog.slug + "/edit" || loaded?.slug !== catalog.slug ||
       String(loaded.projectId) !== String(context.project.id) || context.project.slug !== catalog.slug ||
+      (loaded.organizationId !== undefined && String(loaded.organizationId) !== String(context.organization?.id)) ||
       loaded.revision == null || (context.version ?? loaded.revision) !== loaded.revision ||
       (context.project.configRevision ?? loaded.revision) !== loaded.revision) return null;
   const canFilter = context.capabilities.viewFilters === true && context.capabilities.editFilters === true;
@@ -169,12 +170,16 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
       analysis = compileSelection(meta, activeRules(saved.rules), saved.area, saved.selectedIds).analysis;
     }
     stage("creating");
+    const requestedAt = Date.now();
     const state = await request("states");
     ensure(exact(state, "state_id revision expires_at"));
     const id = state.state_id;
     ensure(typeof id === "string" && /^[0-9a-f]{32}$/.test(id) && typeof state.expires_at === "string");
     const expiresAt = Date.parse(state.expires_at);
-    ensure(Number.isFinite(expiresAt) && expiresAt > Date.now(), "stale");
+    // A state that predates our request was never valid for this creation.
+    ensure(Number.isFinite(expiresAt) && expiresAt > requestedAt, "stale");
+    if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
+    ensure(expiresAt > Date.now(), "stale");
     ensure(expiresAt - Date.now() <= meta.state_ttl_seconds * 1000 + 60000);
     stage("reading");
     // Retry the whole pair only once. A broken read must never mix two generations.

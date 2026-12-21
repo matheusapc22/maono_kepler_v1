@@ -13,3 +13,18 @@ export function ibgeRef(dataset: unknown) {
 export function hasIbge(datasets: unknown): boolean {
   return !!ibgeRef((datasets as Record<string, unknown> | undefined)?.[IBGE_ID]);
 }
+
+export const territoryKeys = ["labTiles", "labTilesPanel", "labTilesPresentation"] as const;
+export function hasStoredTerritory(maono?: Record<string, unknown>) {
+  return !!maono && territoryKeys.some(key => Object.hasOwn(maono, key));
+}
+
+// Native export and preview cannot serialize the remote layer. Keep the
+// reference protected even when no tiles can be loaded in this session.
+export function blocksIncompleteOutput(datasets: unknown, maono?: Record<string, unknown>) {
+  return hasIbge(datasets) || hasStoredTerritory(maono);
+}
+const nativeOutputs = new Set(["exportMap", "exportData", "exportImage", "saveMap", "overwriteMap", "shareMap"]);
+export function blockedOutputModal(modal: unknown, datasets: unknown, extensions: () => Record<string, unknown> | undefined) {
+  return nativeOutputs.has(String(modal)) && blocksIncompleteOutput(datasets, extensions());
+}
