@@ -31,7 +31,7 @@ export function catalogScope(
   };
 }
 
-const revision = "ibge2022-59b893faf81e3951";
+export const IBGE_REVISION = "ibge2022-59b893faf81e3951";
 const fields = ["cd_setor", "cd_mun", "nm_mun", "situacao", "populacao", "domicilios", "area_km2", "densidade"];
 export type CatalogEntry = {
   dataset: "setores"; revision: string; source: string; year: number; count: number; label: string; fields: string[];
@@ -46,7 +46,7 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function isEntry(value: unknown): value is CatalogEntry {
   return record(value) && Object.keys(value).length === 7 && value.dataset === "setores" &&
-    value.revision === revision && value.source === "IBGE" && value.year === 2022 && value.count === 1363 &&
+    value.revision === IBGE_REVISION && value.source === "IBGE" && value.year === 2022 && value.count === 1363 &&
     typeof value.label === "string" && value.label.trim().length > 0 && value.label.length <= 180 &&
     Array.isArray(value.fields) && value.fields.length === fields.length &&
     new Set(value.fields).size === fields.length && value.fields.every((f) => fields.includes(f));

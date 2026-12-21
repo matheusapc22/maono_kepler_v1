@@ -56,12 +56,13 @@ export function sectorRule(meta: Meta, field: string, value?: unknown, enabled =
 
 // Keep drafts, inactive choices and full ranges in the panel only. In particular,
 // a full numeric predicate would drop records with a missing indicator.
+export function hasSectorValue(rule: SectorRule) {
+  if (!Array.isArray(rule.value)) return false;
+  if (rule.type === "multiSelect") return rule.value.length > 0;
+  return rule.value[0] !== rule.domain[0] || rule.value[1] !== rule.domain[1];
+}
 export function activeRules(rules: readonly SectorRule[]) {
-  return rules.filter(rule => {
-    if (!rule.enabled || !Array.isArray(rule.value)) return false;
-    if (rule.type === "multiSelect") return rule.value.length > 0;
-    return rule.value[0] !== rule.domain[0] || rule.value[1] !== rule.domain[1];
-  });
+  return rules.filter(rule => rule.enabled && hasSectorValue(rule));
 }
 export function ruleKey(entry: Parameters<typeof compileSelection>[0], rules: readonly SectorRule[], area?: SectorArea) {
   const ordered = activeRules(rules).sort((a, b) => a.index - b.index);
