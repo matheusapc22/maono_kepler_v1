@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { AddDataDockContext } from "../components/maono-map-shell/AddDataDockContext";
+import type { CatalogMapLoad } from "../components/maono-map-shell/catalog-return";
+import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { connect, useStore } from "react-redux";
 import { useLocation, useParams } from "react-router";
@@ -122,6 +124,7 @@ async function loadProjectConfig(
   },
   signal: AbortSignal,
   readOnly: boolean,
+  onIdentity: (value: CatalogMapLoad) => void,
 ) {
   dispatch(toggleModal(null));
   dispatch(setLoadingMapStatus(true));
@@ -142,6 +145,7 @@ async function loadProjectConfig(
       schemaVersion: loaded.schemaVersion,
     };
     updateActiveMapLoadTraceContext(traceContext);
+    onIdentity({ slug: projectSlug, projectId: loaded.projectId, revision: loaded.revision });
 
     const savedConfig = loaded.config;
     validateSavedKeplerConfig(savedConfig);
@@ -222,6 +226,7 @@ const MapUrlLoader = connectStore(
     const { context, customMapShellEnabled } = useMapPanel();
     const location = useLocation();
     const store = useStore();
+    const onMapLoaded = useContext(AddDataDockContext)?.onMapLoaded;
     const loadedProjectRef = useRef<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [retryToken, setRetryToken] = useState(0);
@@ -255,6 +260,10 @@ const MapUrlLoader = connectStore(
         return;
       }
 
+      // A route change can render once with the previous draft context. Wait for
+      // the authorized project before reading its configuration.
+      if (context?.mode === "create" || context?.project?.slug !== projectSlug) return;
+
       const contextKey = [
         projectSlug,
         changeRequestId ?? "head",
@@ -271,6 +280,11 @@ const MapUrlLoader = connectStore(
       setError(null);
       setLoadCycleComplete(false);
 
+      let identity: CatalogMapLoad | undefined;
+      function ready() {
+        setLoadCycleComplete(true);
+        if (identity && !changeRequestId) onMapLoaded?.(identity);
+      }
       void loadProjectConfig(
         projectSlug,
         changeRequestId,
@@ -278,10 +292,11 @@ const MapUrlLoader = connectStore(
         store,
         controller.signal,
         context?.mode === "viewer" || Boolean(changeRequestId),
+        (value) => { identity = value; },
       )
         .then(() => {
           if (!controller.signal.aborted) {
-            setLoadCycleComplete(true);
+            ready();
           }
         })
         .catch(async (err) => {
@@ -303,7 +318,7 @@ const MapUrlLoader = connectStore(
           if (recovered) {
             setError(null);
             dispatch(setLoadingMapStatus(false));
-            setLoadCycleComplete(true);
+            ready();
             return;
           }
         }
@@ -356,6 +371,7 @@ const MapUrlLoader = connectStore(
       dispatch,
       projectSlug,
       retryToken,
+      onMapLoaded,
       store,
     ]);
 

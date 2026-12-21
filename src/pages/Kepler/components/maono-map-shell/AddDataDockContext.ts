@@ -1,3 +1,4 @@
+import type { CatalogMapLoad } from "./catalog-return";
 import { createContext } from "react";
 import type { CatalogScope } from "./maono-catalog";
 
@@ -7,5 +8,9 @@ export const AddDataDockContext = createContext<{
   target: HTMLDivElement | null;
   enabled: boolean;
   catalog: CatalogScope;
+  setSaveTarget: (node: HTMLDivElement | null) => void;
+  saveTarget: HTMLDivElement | null;
+  onMapLoaded: (identity: CatalogMapLoad) => void;
+  focusCatalog: { current: boolean };
   close: () => void;
 } | null>(null);

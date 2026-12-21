@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate, useParams } from "react-router";
+import { takeCatalogReturn, type CatalogMapLoad } from "./catalog-return";
+import { useLocation, useNavigate, useNavigationType, useParams } from "react-router";
 import { catalogScope } from "./maono-catalog";
 import { useDispatch, useSelector } from "react-redux";
 import { toggleModal, wrapTo } from "@kepler.gl/actions";
@@ -58,6 +59,11 @@ export default function MaonoMapRuntime({
     demo?: { keplerGl?: { map?: { uiState?: { currentModal?: string | null } } } };
   }) => state.demo?.keplerGl?.map?.uiState?.currentModal === "addData");
   const [dataTarget, setDataTarget] = useState<HTMLDivElement | null>(null);
+  const [saveTarget, setSaveTarget] = useState<HTMLDivElement | null>(null);
+  const [loaded, setLoaded] = useState<CatalogMapLoad | null>(null);
+  const focusCatalog = useRef(false);
+  const location = useLocation();
+  const navigation = useNavigationType();
   const dataSessionOpen = useRef(false);
   const dataSessionKey = useRef<string | null>(null);
   const session = useSession();
@@ -182,7 +188,7 @@ export default function MaonoMapRuntime({
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         closePanel();
       }
     }
@@ -313,20 +319,31 @@ export default function MaonoMapRuntime({
     commands.openAddDataModal();
   }, [closePanel, commands, context?.capabilities.importData, dataRequested, loadInteractionBlocked]);
 
+  const catalog = context ? catalogScope(
+    import.meta.env.VITE_LAB_TILES_ENABLED === "true",
+    session, context, projectSlug, loggingOut,
+  ) : { status: "blocked" as const };
+  const marker = location.state?.maonoCatalogReturn;
+  useEffect(() => {
+    if (!marker || !context || !loaded || !engineState.ready || engineState.isLoading) return;
+    if (!takeCatalogReturn(marker, location.pathname, session.user?.id, context, loaded,
+        navigation === "REPLACE" && customMapShellEnabled && catalog.status === "ready")) return;
+    if (!dataRequested) {
+      focusCatalog.current = true;
+      if (!commands.openAddDataModal().ok) focusCatalog.current = false;
+    }
+  }, [marker, context, loaded, engineState.ready, engineState.isLoading, location.pathname,
+    navigation, customMapShellEnabled, catalog.status, session.user?.id, dataRequested, commands]);
+
   if (!customMapShellEnabled || !context) {
     return <>{children}</>;
   }
-
-  const catalog = catalogScope(
-    import.meta.env.VITE_LAB_TILES_ENABLED === "true",
-    session, context, projectSlug, loggingOut,
-  );
   const effectivePanelOpen =
     panelAvailable && panelOpen &&
     (!loadInteractionBlocked || (activePanel === "data" && validDataSession));
 
   return (
-    <AddDataDockContext.Provider value={{ catalog, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
+    <AddDataDockContext.Provider value={{ catalog, setSaveTarget, saveTarget, focusCatalog, onMapLoaded: setLoaded, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
     <MaonoMapShell
       mode={context.mode}
       importOpen={activePanel === "data" && effectivePanelOpen && validDataSession}

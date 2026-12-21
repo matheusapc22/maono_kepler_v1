@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { AddDataDockContext } from "./maono-map-shell/AddDataDockContext";
+import { catalogSaveBlock, prepareCatalogReturn } from "./maono-map-shell/catalog-return";
 import { useSelector, useStore } from "react-redux";
 import { useNavigate, useParams } from "react-router";
 import { invalidateSection } from "../../../lib/section-cache";
@@ -101,6 +104,40 @@ const MaonoSaveButton: React.FC = () => {
   const [creationDraft, setCreationDraft] = useState<ProjectCreateInput | null>(null);
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const allowed = Boolean(authenticated && actorId && organizationId && context?.capabilities?.saveMap && String(context?.organization?.id ?? "") === organizationId && (!projectSlug || Boolean(projectId)));
+
+  const dock = React.useContext(AddDataDockContext);
+  const catalogDraft = dock?.catalog.status === "draft" && !projectSlug && !!context;
+  const saveBlock = catalogDraft && context ? catalogSaveBlock(context) : null;
+  const catalogIntent = useRef<{ route: string; operationId: string | null } | null>(null);
+  useLayoutEffect(() => {
+    if (!catalogDraft || saveBlock || catalogIntent.current?.route !== routeKey) catalogIntent.current = null;
+  }, [catalogDraft, saveBlock, routeKey]);
+
+  function openFromCatalog(event: React.MouseEvent<HTMLButtonElement>) {
+    if (!allowed || !catalogDraft || saveBlock || !mapState || pendingSnapshotRef.current ||
+        operationInFlightRef.current || pendingSaveRequestRef.current || createPanelOpen ||
+        createdSlug || switchingBasemap || transientIdsRef.current.length) return;
+    event.currentTarget.focus({ preventScroll: true });
+    catalogIntent.current = { route: routeKey, operationId: null };
+    handlePrimaryAction();
+  }
+
+  function enterCreatedProject(result: ProjectUpdateFlowResult, matches: boolean | undefined) {
+    const intent = catalogIntent.current;
+    catalogIntent.current = null;
+    const { snapshot } = result;
+    if (!confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current)) return;
+    const slug = snapshot.projectSlug;
+    if (!slug) return;
+    const destination = '/projects/' + encodeURIComponent(slug) + '/edit';
+    if (!intent) { navigate(destination, { replace: true }); return; }
+    if (!matches || intent.route !== contextRef.current || intent.operationId !== snapshot.manifest.operationId) return;
+    const state = prepareCatalogReturn({
+      actor: snapshot.scope.actorId, organization: snapshot.scope.organizationId,
+      project: String(snapshot.scope.projectId ?? ""), slug, revision: receiptRevision(result.data),
+    });
+    navigate(destination, { replace: true, state });
+  }
 
   const supportContext = { organizationId, organization: { id: organizationId } };
   const canOpenSupport = can(user, PERMISSION.TICKET_VIEW, supportContext) && can(user, PERMISSION.TICKET_CREATE, supportContext);
@@ -247,6 +284,7 @@ const MaonoSaveButton: React.FC = () => {
         },
       }).catch(() => { /* PNG recovery is independent of JSON success. */ });
     }
+    return matches;
   }
   async function runSnapshot(snapshot: DurableSaveSnapshot, recovery = true) {
     if (operationInFlightRef.current || !allowed) return;
@@ -268,8 +306,8 @@ const MaonoSaveButton: React.FC = () => {
       } else {
         result = await executePreparedProjectUpdate({ ...common, scope: { ...snapshot.scope, actorId, organizationId, projectId }, onStall });
       }
-      await accepted(result, recovery, route);
-      if (snapshot.attempt.operation === "create" && current() && confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current)) navigate(`/projects/${encodeURIComponent(snapshot.projectSlug || result.snapshot.projectSlug)}/edit`, { replace: true });
+      const matches = await accepted(result, recovery, route);
+      if (snapshot.attempt.operation === "create" && current()) enterCreatedProject(result, matches);
     } catch (error) {
       if (!current()) return;
       const conflict = error instanceof DurableSaveError && ((error.data?.operation?.state ?? error.data?.state) === "CONFLICT" || error.response.status === 409);
@@ -331,6 +369,7 @@ const MaonoSaveButton: React.FC = () => {
     try {
       const clicked = captureClickedConfig();
       const attempt = beginClientSaveAttempt("create");
+      if (catalogIntent.current?.route === route) catalogIntent.current.operationId = attempt.saveId;
       clickedOperationId = attempt.saveId;
       prepareClickedPreview(clicked, attempt.saveId, route);
       emitSaveTelemetry("map_save_requested", { operation: "create", saveId: attempt.saveId, correlationId: attempt.correlationId });
@@ -342,9 +381,9 @@ const MaonoSaveButton: React.FC = () => {
       if (contextRef.current === route) {
         setCreationStage("success"); setCreatePanelOpen(false); setCreatedSlug(result.createdSlug);
       }
-      await accepted(result, false, route);
+      const matches = await accepted(result, false, route);
       if (contextRef.current !== route) return;
-      if (confirmationMatchesEditor(result.snapshot, editorSessionId.current, editGeneration.current)) navigate(`/projects/${encodeURIComponent(result.createdSlug)}/edit`, { replace: true });
+      enterCreatedProject(result, matches);
     } catch (error) {
       if (contextRef.current !== route) return;
       const records = await defaultDurableSaveStore.listAccount(actorId, organizationId).catch(() => []);
@@ -365,7 +404,19 @@ const MaonoSaveButton: React.FC = () => {
     setCreatePanelOpen(true);
   }
   primaryActionRef.current = handlePrimaryAction;
-  if (!allowed) { return null; }
+  const catalogTarget = catalogDraft ? dock?.saveTarget : null;
+  const catalogMessage = saveBlock || (createdSlug ? "O projeto foi criado. Confira as alterações pendentes em Camadas."
+    : pending && !createPanelOpen ? "Há um salvamento pendente. Consulte o painel Camadas."
+    : engineState.transientDatasetIds.length ? "Confirme ou descarte a prévia de análise antes de salvar."
+    : null);
+  const catalogAction = catalogTarget && createPortal(
+    catalogMessage ? <p role="status">{catalogMessage}</p> :
+      <button type="button" onClick={openFromCatalog}
+        disabled={!allowed || !mapState || saving || switchingBasemap}
+        aria-haspopup="dialog">
+        {saving ? "Salvando…" : switchingBasemap ? "Aguarde o mapa-base…" : "Salvar projeto e continuar"}
+      </button>, catalogTarget);
+  if (!allowed) return catalogAction ?? null;
   const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
   const primaryLabel = saving ? (projectSlug ? defaultLabel : "Salvando…")
     : switchingBasemap && !pending ? "Aguarde o mapa-base…"
@@ -373,6 +424,7 @@ const MaonoSaveButton: React.FC = () => {
     : pending || messageType === "error" ? "Tentar novamente"
     : defaultLabel;
   return <>
+    {catalogAction}
     {saving && projectSlug && <MapSaveProgress />}
     {notice && !saving && <MapSaveNotice notice={notice} />}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
@@ -388,7 +440,7 @@ const MaonoSaveButton: React.FC = () => {
         <span data-maono-save-label="true">{primaryLabel}</span>
       </button>}
     </div>
-    <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />
+    <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { catalogIntent.current = null; setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />
   </>;
 };
 export default MaonoSaveButton;

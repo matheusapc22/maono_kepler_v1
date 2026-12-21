@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { AddDataDockContext } from "./AddDataDockContext";
+import { useContext, useEffect, useState } from "react";
 import { matchesQuery, readCatalog, type CatalogEntry, type CatalogResult, type CatalogScope } from "./maono-catalog";
 import "./maono-catalog.css";
 
@@ -93,6 +94,7 @@ function AuthorizedCatalog({ slug, query }: { slug: string; query: string }) {
 }
 
 export default function MaonoCatalog({ scope, query }: { scope: CatalogScope; query: string }) {
+  const dock = useContext(AddDataDockContext);
   return (
     <section className="maono-map-data-sidebar__catalog">
       <h3>Dados Maõno</h3>
@@ -101,8 +103,13 @@ export default function MaonoCatalog({ scope, query }: { scope: CatalogScope; qu
         <AuthorizedCatalog key={scope.generation} slug={scope.slug} query={query} />
       ) : (
         <div className="maono-catalog__feedback">
-          <p role="status">{scope.status === "blocked" ? "Catálogo indisponível neste contexto." : "Nenhuma fonte disponível no momento."}</p>
-          {scope.status === "draft" && <p>Salve o projeto para consultar as bases disponíveis.</p>}
+          {scope.status !== "draft" ? (
+            <p role="status">{scope.status === "blocked" ? "Catálogo indisponível neste contexto." : "Nenhuma fonte disponível no momento."}</p>
+          ) : query.trim() && <p role="status">A busca fica indisponível até o projeto ser salvo.</p>}
+          {scope.status === "draft" && <>
+            <p>Salve o projeto para consultar as bases disponíveis.</p>
+            <div ref={dock?.setSaveTarget} className="maono-catalog__save" />
+          </>}
         </div>
       )}
     </section>

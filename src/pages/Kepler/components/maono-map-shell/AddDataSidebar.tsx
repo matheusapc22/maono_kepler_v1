@@ -1,4 +1,5 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AddDataDockContext } from "./AddDataDockContext";
+import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import "./maono-map-data-sidebar.css";
 import MaonoCatalog from "./MaonoCatalog";
 import type { CatalogScope } from "./maono-catalog";
@@ -26,6 +27,14 @@ export default function AddDataSidebar({
   const [query, setQuery] = useState("");
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const scroll = useRef<HTMLDivElement | null>(null);
+
+  const focusCatalog = useContext(AddDataDockContext)?.focusCatalog;
+  useLayoutEffect(() => {
+    if (focusCatalog?.current && tabs.current[0]) {
+      focusCatalog.current = false;
+      tabs.current[0].focus({ preventScroll: true });
+    }
+  }, [focusCatalog]);
 
   function selectSource(source: SourceId) {
     setActiveSource(source);

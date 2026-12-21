@@ -62,3 +62,16 @@
   font-size: 13px;
   cursor: pointer;
 }
+.maono-catalog__save { margin-top: 12px; }
+.maono-catalog__save button {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  background: var(--maono-map-gold-bright);
+  color: var(--maono-map-panel);
+  border: 0;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.maono-catalog__save button:hover { filter: brightness(1.08); }
+.maono-catalog__save button:disabled { opacity: .65; cursor: wait; }
