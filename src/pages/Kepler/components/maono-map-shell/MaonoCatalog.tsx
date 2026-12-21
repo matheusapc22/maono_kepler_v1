@@ -50,6 +50,15 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
       </div>
     );
   }
+  if (view.status === "updating" || view.status === "interrupted") return (
+    <div className="maono-selection">
+      {view.status === "updating" ? <p role="status">Atualizando setores…</p> : <>
+        <p role="alert">A leitura dos setores foi interrompida.</p>
+        <button type="button" onClick={selection.retry}>Tentar novamente</button>
+      </>}
+      <button type="button" className="maono-selection__secondary" onClick={reset}>Remover camada</button>
+    </div>
+  );
   if (view.status === "pending") return (
     <div className="maono-selection">
       <p role="status">{progress[view.stage]}</p>

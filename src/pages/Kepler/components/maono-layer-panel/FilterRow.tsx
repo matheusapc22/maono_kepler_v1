@@ -25,7 +25,7 @@ export default function FilterRow({
   onToggle,
   onRemove,
 }: Props) {
-  const fieldName = filter.fieldNames[0] ?? `Filtro ${filter.index + 1}`;
+  const fieldName = filter.index < 0 ? filter.label : filter.fieldNames[0] ?? `Filtro ${filter.index + 1}`;
   const items: PanelActionMenuItem[] = [];
 
   if (editable && filter.compatible) {

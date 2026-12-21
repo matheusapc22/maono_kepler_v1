@@ -330,8 +330,8 @@ export default function MaonoMapRuntime({
   const shown = useRef<string | null>(null);
   useEffect(() => {
     const view = selection.view;
-    if (view.status !== "ready" || shown.current === view.value.source.state_id) return;
-    shown.current = view.value.source.state_id;
+    if (view.status !== "ready" || shown.current === view.mount) return;
+    shown.current = view.mount;
     if (window.matchMedia("(max-width: 1020px)").matches) closePanel();
   }, [selection.view, closePanel]);
   const marker = location.state?.maonoCatalogReturn;

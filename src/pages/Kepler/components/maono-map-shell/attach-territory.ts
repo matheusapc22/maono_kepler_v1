@@ -1,5 +1,5 @@
 import { WebMercatorViewport } from "@deck.gl/core";
-import { removeDataset, reorderLayer, updateMap, updateVisData, wrapTo } from "@kepler.gl/actions";
+import { removeDataset, reorderLayer, updateDatasetProps, onLayerHover, onLayerClick, updateMap, updateVisData, wrapTo } from "@kepler.gl/actions";
 import { ALL_FIELD_TYPES, DatasetType, REMOTE_TILE, RemoteTileFormat } from "@kepler.gl/constants";
 import type { KeplerGlState } from "@kepler.gl/reducers";
 import type { Store } from "redux";
@@ -32,7 +32,7 @@ function dataset(value: Territory, mount: string) {
 }
 
 export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
-  ready: () => void, failed: (error: unknown) => void, removed: () => void, fitCamera = true) {
+  ready: () => void, failed: (error: unknown) => void, removed: () => void, query: AbortSignal) {
   const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
   const initial = map();
   signal.throwIfAborted();
@@ -59,7 +59,9 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       ready();
     }
   };
-  connectSource(mount, value, signal, onReady, failed);
+  connectSource(mount, value, query, onReady, failed);
+  let onHidden: (() => void) | undefined;
+  let serial = 0;
   const owns = () => ibgeRef(map()?.visState.datasets[IBGE_ID])?.mount === mount;
   const drop = () => {
     if (owns()) store.dispatch(wrapTo("map", removeDataset(IBGE_ID)));
@@ -79,6 +81,7 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       removed();
       return;
     }
+    if (observed && layer && !layer.config.isVisible) onHidden?.();
     if (!observed && owns() && layer) {
       observed = true;
       const order = vis.layerOrder.filter(id => id !== layer.id);
@@ -92,12 +95,47 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     else window.setTimeout(stop, 30000);
     drop();
     const camera = map()?.mapState;
-    if (fitCamera && !drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
+    if (!drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
       store.dispatch(wrapTo("map", updateMap({ longitude, latitude, zoom, pitch, bearing })));
     }
   }, { once: true });
-  if (fitCamera) store.dispatch(wrapTo("map", updateMap({
+  store.dispatch(wrapTo("map", updateMap({
     longitude: fit.longitude, latitude: fit.latitude, zoom: fit.zoom, pitch: 0, bearing: 0,
   })));
   store.dispatch(wrapTo("map", updateVisData(dataset(value, mount), { autoCreateLayers: true, centerMap: false })));
+
+  function publish(count: number | null) {
+    if (signal.aborted || !owns()) return;
+    store.dispatch(wrapTo("map", updateDatasetProps(IBGE_ID, {
+      metadata: { maonoLab: { count, generation: ++serial } },
+    })));
+  }
+  return {
+    mount,
+    suspend() {
+      if (!owns() || signal.aborted) return;
+      onHidden = undefined;
+      const vis = map()?.visState;
+      const layer = vis?.layers.find(item => item.config.dataId === IBGE_ID);
+      if (layer?.isLayerHovered(vis?.hoverInfo)) store.dispatch(wrapTo("map", onLayerHover(null)));
+      if (layer?.isLayerHovered(vis?.clicked)) store.dispatch(wrapTo("map", onLayerClick(null)));
+      publish(null);
+    },
+    replace(next: Territory, lifetime: AbortSignal, done: () => void, fail: (error: unknown) => void) {
+      const layer = map()?.visState.layers.find(item => item.config.dataId === IBGE_ID);
+      if (signal.aborted || !owns() || !layer) throw new SelectionError("invalid");
+      let pending = true;
+      function finish() {
+        if (!pending || lifetime.aborted || signal.aborted || !owns()) return;
+        pending = false;
+        onHidden = undefined;
+        publish(next.summary.count);
+        done();
+      }
+      connectSource(mount, next, lifetime, finish, fail);
+      onHidden = () => queueMicrotask(finish);
+      publish(null);
+      if (next.summary.count === 0 || !layer.config.isVisible) queueMicrotask(finish);
+    },
+  };
 }

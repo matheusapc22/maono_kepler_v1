@@ -40,14 +40,21 @@ function useStableRange(range: [number, number] | null) {
   );
 }
 
+function LocalRangeEditor(props: Pick<Props, "filter" | "onChange">) {
+  const histogram = useSmartFilterHistogram(props.filter);
+  return <NumericRangeEditor {...props} histogram={histogram} />;
+}
+
 function NumericRangeEditor({
   filter,
   onChange,
+  histogram,
 }: {
   filter: MaonoFilterSnapshot;
+  histogram?: ReturnType<typeof useSmartFilterHistogram>;
   onChange: (value: [number, number]) => void;
 }) {
-  const histogram = useSmartFilterHistogram(filter);
+  const remote = filter.index < 0;
   const domain = useStableRange(numberPair(filter.domain, filter.domain));
   const value = useStableRange(numberPair(filter.value, filter.domain) ?? domain);
   const [draft, setDraft] = useState<[number, number] | null>(value);
@@ -87,14 +94,14 @@ function NumericRangeEditor({
 
   return (
     <div className="maono-filter-editor is-range">
-      <FilterHistogram
+      {histogram && <FilterHistogram
         histogram={histogram}
         selectedRange={currentDraft}
         editable={currentDomain[1] > currentDomain[0]}
         step={brushStep}
         onRangeChange={updateBrush}
         onRangeCommit={commit}
-      />
+      />}
 
       <div className="maono-filter-range__numbers">
         <label>
@@ -106,7 +113,7 @@ function NumericRangeEditor({
             step={inputStep}
             value={currentDraft[0]}
             onPreview={(next) => setDraft([next, currentDraft[1]])}
-            onCommit={(next) => commit([next, currentDraft[1]])}
+            onCommit={(next) => remote ? setDraft([Math.round(next), currentDraft[1]]) : commit([next, currentDraft[1]])}
           />
         </label>
         <label>
@@ -118,12 +125,18 @@ function NumericRangeEditor({
             step={inputStep}
             value={currentDraft[1]}
             onPreview={(next) => setDraft([currentDraft[0], next])}
-            onCommit={(next) => commit([currentDraft[0], next])}
+            onCommit={(next) => remote ? setDraft([currentDraft[0], Math.round(next)]) : commit([currentDraft[0], next])}
           />
         </label>
       </div>
 
-      <button
+      {remote ? <div className="maono-population-actions">
+        <button type="button" disabled={sameFilterValue(value, currentDraft)}
+          onClick={() => commit([Math.round(currentDraft[0]), Math.round(currentDraft[1])])}>Aplicar faixa</button>
+        <button type="button" disabled={sameFilterValue(value, currentDomain) && sameFilterValue(currentDraft, currentDomain)}
+          onClick={() => updateBrush(currentDomain)}>Limpar filtro</button>
+        <small>{filter.enabled ? "Os dois limites estão incluídos." : "Filtro desativado. Reative para aplicar a faixa."}</small>
+      </div> : <button
         type="button"
         className="maono-filter-editor__reset"
         disabled={sameFilterValue(value, currentDomain)}
@@ -132,7 +145,7 @@ function NumericRangeEditor({
         }}
       >
         Restaurar domínio completo
-      </button>
+      </button>}
     </div>
   );
 }
@@ -430,7 +443,9 @@ export default function FilterValueEditor({
   }
 
   if (filter.type === "range") {
-    return <NumericRangeEditor key={filter.id} filter={filter} onChange={onChange} />;
+    return filter.index < 0
+      ? <NumericRangeEditor key={filter.id} filter={filter} onChange={onChange} />
+      : <LocalRangeEditor key={filter.id} filter={filter} onChange={onChange} />;
   }
   if (filter.type === "timeRange") {
     return <TimeRangeEditor filter={filter} onChange={onChange} />;

@@ -397,7 +397,8 @@ export default function MapOverlayControls() {
       <div className="maono-map-attribution" data-maono-no-preview="true">
         <span>© maõno</span>
         <span aria-hidden="true">|</span>
-        <span>{ibge ? IBGE_CREDIT + " · " + ibge.rowCount?.toLocaleString("pt-BR") + " setores" : "Mapa interativo"}</span>
+        <span>{ibge ? IBGE_CREDIT + (ibge.rowCount == null ? "" :
+              " · " + ibge.rowCount.toLocaleString("pt-BR") + (ibge.rowCount === 1 ? " setor" : " setores")) : "Mapa interativo"}</span>
       </div>
 
       {marker.placing && marker.canvasRect ? (

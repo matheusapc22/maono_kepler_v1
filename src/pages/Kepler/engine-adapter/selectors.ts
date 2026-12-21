@@ -467,7 +467,7 @@ export function normalizeKeplerDatasets(
       .filter((field): field is MapDatasetField => Boolean(field));
 
     const territory = ibgeRef(dataset);
-    const rowCount = territory?.count ?? datasetRowCount(dataset);
+    const rowCount = territory ? territory.count : datasetRowCount(dataset);
 
     const rawError = readValue(dataset, "error") ?? readValue(dataset, "loadError");
     const source =
@@ -483,7 +483,7 @@ export function normalizeKeplerDatasets(
       ),
       fields,
       rowCount,
-      filteredRowCount: territory?.count ?? datasetFilteredRowCount(dataset),
+      filteredRowCount: territory ? territory.count : datasetFilteredRowCount(dataset),
       source: source == null ? null : String(source),
       status: datasetStatus(dataset),
       error:

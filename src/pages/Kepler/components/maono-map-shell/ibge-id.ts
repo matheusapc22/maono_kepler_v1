@@ -5,7 +5,7 @@ export const IBGE_CREDIT = "IBGE · Censo 2022";
 export const IBGE_LABEL = "Setores censitários · IBGE 2022";
 export function ibgeRef(dataset: unknown) {
   const ref = (dataset as { metadata?: { maonoLab?: {
-    nativeDatasetId: string; count: number; mount: string;
+    nativeDatasetId: string; count: number | null; mount: string;
     analysis: { dataset: string; revision: string; mode: string };
   } } } | undefined)?.metadata?.maonoLab;
   return ref?.nativeDatasetId === IBGE_ID && ref.analysis?.dataset === "setores" ? ref : null;

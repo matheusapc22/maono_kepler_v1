@@ -68,3 +68,35 @@
 .maono-filter-focus-results { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; color: #15130e; }
 .maono-filter-focus-results svg { width: 14px; height: 14px; }
 @media (max-width: 560px) { .maono-filter-range__numbers, .maono-filter-time__inputs { grid-template-columns: 1fr; } }
+
+.maono-sector-summary {
+  display: grid;
+  gap: 5px 10px;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  background: rgb(31 171 157 / 10%);
+  border-left: 3px solid #22ada4;
+  padding: 10px 12px;
+  margin: 0 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #f1f8fc;
+}
+.maono-sector-summary b {color: #85e2d6}
+.maono-sector-summary span {grid-column: 1 / -1; color: #c6d8e8; font-size: 11px;}
+.maono-population-actions {display: flex; flex-wrap: wrap; gap: 8px;}
+.maono-population-actions button,.maono-sector-summary button {
+  cursor: pointer;
+  color: var(--maono-layer-gold-bright);
+  background: rgb(197 160 89 / 10%);
+  border: 1px solid rgb(197 160 89 / 55%);
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+.maono-population-actions button:first-child {color: #111722; background: #edc671;}
+.maono-population-actions button:disabled {opacity: .58; cursor: default;}
+.maono-population-actions small {color: #c1d0df; font-size: 11px; flex-basis: 100%;}
+.maono-population-actions button:focus-visible {outline: 2px solid white; outline-offset: 2px;}

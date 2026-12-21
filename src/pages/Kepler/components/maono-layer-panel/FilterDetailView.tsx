@@ -57,10 +57,11 @@ export default function FilterDetailView({
     (candidate) => firstFilterableField(candidate) !== null,
   );
   const canEdit = editable && filter.compatible;
-  const title = fieldName || `Filtro ${filter.index + 1}`;
+  const remote = filter.index < 0;
+  const title = remote ? filter.label : fieldName || `Filtro ${filter.index + 1}`;
   const menuItems: PanelActionMenuItem[] = [];
 
-  if (datasetId) {
+  if (datasetId && !remote) {
     menuItems.push({
       label: "Exportar resultados (CSV)",
       icon: "download",
@@ -122,7 +123,7 @@ export default function FilterDetailView({
       <div className="maono-detail-view__scroll">
         <section className="maono-filter-essential">
           <header className="maono-filter-essential-title"><strong>Essencial</strong></header>
-          {canEdit ? (
+          {canEdit && !remote ? (
             <div className="maono-filter-binding">
               <label className="maono-style-field">
                 <span>Base de dados</span>
@@ -161,7 +162,7 @@ export default function FilterDetailView({
               </div>
               <div>
                 <dt>Propriedade</dt>
-                <dd>{fieldName || "Não encontrada"}</dd>
+                <dd>{remote ? filter.label : fieldName || "Não encontrada"}</dd>
               </div>
             </dl>
           )}
@@ -185,14 +186,14 @@ export default function FilterDetailView({
           />
         </section>
 
-        <button
+        {!remote && <button
           type="button"
           className="maono-filter-focus-results"
           onClick={onFocusResults}
         >
           <LayerPanelIcon name="settings" />
           Centralizar resultados filtrados
-        </button>
+        </button>}
 
         {!editable ? (
           <small className="maono-filter-card__readonly">

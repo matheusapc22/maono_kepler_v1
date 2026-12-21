@@ -5,8 +5,10 @@ import type { Territory } from "./territory-selection";
 
 type Source = {
   mount: string;
+  generation: string;
+  empty: boolean;
   getTileData: (tile: Parameters<typeof loadSectorTile>[1]) => ReturnType<typeof loadSectorTile>;
-  onViewport: (populated: boolean) => void;
+  onViewport: () => void;
 };
 // Only the editor holding the live selection may resolve a URL. Keep the
 // transport outside Redux, the Kepler dataset metadata and saved configs.
@@ -15,7 +17,7 @@ export function connectSource(mount: string, value: Territory, signal: AbortSign
   ready: () => void, fail: (e: unknown) => void) {
   if (current) throw new Error("Seleção em uso");
   const source: Source = {
-    mount,
+    mount, generation: crypto.randomUUID(), empty: value.summary.count === 0,
     async getTileData(tile) {
       try {
         return await loadSectorTile(value, tile, signal);
@@ -24,8 +26,8 @@ export function connectSource(mount: string, value: Territory, signal: AbortSign
         throw error;
       }
     },
-    onViewport(populated) {
-      if (!signal.aborted && populated) queueMicrotask(ready);
+    onViewport() {
+      if (!signal.aborted) queueMicrotask(ready);
     },
   };
   current = source;
@@ -34,6 +36,12 @@ export function connectSource(mount: string, value: Territory, signal: AbortSign
 
 export class MaonoVectorTileLayer extends VectorTileLayer {
   private ibgeMount?: string;
+  private generation?: string;
+  private deckId?: string;
+  override isLayerHovered(info: Parameters<VectorTileLayer["isLayerHovered"]>[0]) {
+    if (!this.ibgeMount) return super.isLayerHovered(info);
+    return Boolean(this.deckId && info?.picked && info.layer?.props?.id === this.deckId);
+  }
 
   override setInitialLayerConfig(dataset: Parameters<VectorTileLayer["setInitialLayerConfig"]>[0]): ReturnType<VectorTileLayer["setInitialLayerConfig"]> {
     const ref = ibgeRef(dataset);
@@ -53,21 +61,33 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
   override renderLayer(opts: Parameters<VectorTileLayer["renderLayer"]>[0]) {
     if (!this.ibgeMount) return super.renderLayer(opts);
     const source = current;
-    if (!source || source.mount !== this.ibgeMount) return [];
+    if (this.generation !== source?.generation) {
+      this.tileDataset.updateTiles([]);
+      this.generation = source?.generation;
+      this.deckId = undefined;
+    }
+    if (!source || source.mount !== this.ibgeMount || source.empty || !this.config.isVisible || opts.visible === false) return [];
     // The template is an opaque Deck cache key. All network reads go through
     // getTileData with the validated project path and the current state.
     const data = { ...opts.data, extent: opts.data.bounds, maxRequests: 4,
-      tilesetDataUrl: "maono://" + source.mount + "/{z}/{x}/{y}.mvt", tileSource: source };
+      tilesetDataUrl: "maono://" + source.generation + "/{z}/{x}/{y}.mvt", tileSource: source };
     const [base, ...rest] = super.renderLayer({ ...opts, data });
     if (!base) return [];
-    const loaded = (tiles: Parameters<typeof this.onViewportLoad>[0]) => {
-      this.onViewportLoad(tiles);
+    const accept = this.onViewportLoad.bind(this);
+    const loaded = (tiles: Parameters<typeof accept>[0]) => {
+      if (current !== source) return;
+      accept(tiles);
       const content = tiles as unknown as { content?: { features?: unknown[] } }[];
       if (content.every(t => Array.isArray(t.content?.features))) {
-        source.onViewport(content.some(t => !!t.content?.features?.length));
+        // Only the summary can say the selection is empty. An entire
+        // viewport of valid 204 tiles is also a completed draw.
+        source.onViewport();
       }
     };
-    const props = { ...base.props, onViewportLoad: loaded };
+    // A URL change alone lets Deck keep drawing the previous tiles.
+    // Rotate only the internal Deck ID, never the Kepler layer ID.
+    this.deckId = base.id + "-" + source.generation;
+    const props = { ...base.props, id: this.deckId, onViewportLoad: loaded };
     return [base.clone(props), ...rest];
   }
 }

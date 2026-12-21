@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { POPULATION_INDEX } from "../maono-map-shell/population-filter";
+import { toMaonoFilterSnapshot } from "../../integration/keplerBridge";
 
 import type { KeplerCommandResult, MapLayerColumns } from "../../engine-adapter";
 import { useDatasetCsvExport } from "../../engine-adapter/dataset-csv-export.ts";
@@ -61,6 +65,15 @@ export default function MaonoLayerPanel() {
   const capabilities = context?.capabilities;
   const canViewLayers = capabilities?.viewLayers === true;
   const canViewFilters = capabilities?.viewFilters === true;
+  const territory = useContext(AddDataDockContext)?.selection;
+  const remoteId = territory?.mounted || territory?.view.status === "pending" ? IBGE_ID : undefined;
+  const population = canViewFilters && capabilities?.editFilters ? territory?.population : null;
+  const displayed = population?.filter ? [...filters, toMaonoFilterSnapshot(population.filter)] : filters;
+  // Only the remote editor may offer a field on a tile dataset with no local rows.
+  const filterDatasets = datasets.map(d => d.id !== remoteId ? d : {
+    ...d, fields: population ? d.fields.filter(f => f.name === "populacao")
+      .map(f => ({ ...f, filterType: "range" as const })) : [],
+  });
   const canInspect = capabilities?.inspectLayer === true;
   const canRename = capabilities?.editLayers === true;
   const canEditStructure = capabilities?.editLayers === true;
@@ -353,6 +366,11 @@ export default function MaonoLayerPanel() {
   }
 
   function addFilter(dataId: string, fieldName: string) {
+    if (dataId === remoteId) {
+      if (!population || fieldName !== "populacao") return null;
+      population.create();
+      return POPULATION_INDEX;
+    }
     const result = controller.addFilter(dataId);
     if (!applyCommand(result, "Filtro adicionado.")) return null;
     if (!result.ok || result.value?.index === undefined) return null;
@@ -435,7 +453,7 @@ export default function MaonoLayerPanel() {
               role="tab"
             >
               <LayerPanelIcon name="filter" />
-              Filtros <span>{filters.length}</span>
+              Filtros <span>{displayed.length}</span>
             </button>
           ) : null}
         </nav>
@@ -567,25 +585,26 @@ export default function MaonoLayerPanel() {
           aria-labelledby="maono-filters-tab"
         >
           <FilterPanel
-            filters={filters}
+            filters={displayed}
             sidebarAccents={sidebarAccents}
-            datasets={datasets}
+            datasets={filterDatasets}
+            remoteId={remoteId}
             editable={Boolean(capabilities?.editFilters)}
             onAdd={addFilter}
             onBindField={(index, dataId, fieldName) =>
-              applyCommand(
+              index !== POPULATION_INDEX && dataId !== remoteId && applyCommand(
                 controller.bindFilterField(index, dataId, fieldName),
                 "Propriedade do filtro atualizada.",
               )
             }
             onRemove={(index) =>
-              applyCommand(controller.removeFilter(index), "Filtro removido.")
+              index === POPULATION_INDEX ? population?.remove() : applyCommand(controller.removeFilter(index), "Filtro removido.")
             }
             onChangeValue={(index, value) =>
-              applyCommand(controller.setFilterValue(index, value))
+              index === POPULATION_INDEX ? population?.change(value) : applyCommand(controller.setFilterValue(index, value))
             }
             onToggleEnabled={(index, enabled) =>
-              applyCommand(controller.setFilterEnabled(index, enabled))
+              index === POPULATION_INDEX ? population?.toggle(enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
             }
             onFocusResults={() => applyCommand(controller.fitFilteredData())}
             onExportCsv={exportCsv}

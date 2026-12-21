@@ -1,5 +1,6 @@
 import { MaonoSelect } from "../../../../components/selection/MaonoSelect";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useKeplerState } from "../../hooks/useKeplerState";
 import type {
@@ -16,6 +17,7 @@ import "./filters/advanced-filters.css";
 
 type Props = {
   filters: MaonoFilterSnapshot[];
+  remoteId?: string;
   datasets: MaonoDatasetSnapshot[];
   sidebarAccents: LayerSidebarAccents;
   editable: boolean;
@@ -40,6 +42,7 @@ function firstFilterableField(dataset: MaonoDatasetSnapshot | undefined) {
 
 export default function FilterPanel({
   filters,
+  remoteId,
   datasets,
   sidebarAccents,
   editable,
@@ -52,11 +55,15 @@ export default function FilterPanel({
   onExportCsv,
 }: Props) {
   const { layers } = useKeplerState();
+  const territory = useContext(AddDataDockContext)?.selection;
+  const state = territory?.view;
+  const totals = state?.status === "ready" ? state.value.summary : null;
+  const hasPopulation = filters.some(filter => filter.index < 0);
   const groupIdPrefix = useId();
   const previousSelectedGroupKey = useRef<string | null>(null);
   const filterableDatasets = useMemo(
-    () => datasets.filter((dataset) => firstFilterableField(dataset) !== null),
-    [datasets],
+    () => datasets.filter(d => firstFilterableField(d) !== null && !(hasPopulation && d.id === remoteId)),
+    [datasets, hasPopulation, remoteId],
   );
   const [selectedFilterId, setSelectedFilterId] = useState<string | null>(null);
   const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null);
@@ -138,6 +145,7 @@ export default function FilterPanel({
           <button
             type="button"
             className="maono-filter-add-button"
+            disabled={!filterableDatasets.length}
             aria-expanded={addOpen}
             aria-controls={`${groupIdPrefix}-add-filter`}
             onClick={() => setAddOpen((current) => !current)}
@@ -153,6 +161,17 @@ export default function FilterPanel({
       </header>
 
       <div className="maono-filter-list-region">
+        {territory?.mounted && <div className="maono-sector-summary" role="status" aria-live="polite">
+          <strong>IBGE · Censo 2022</strong>
+          {totals ? <>
+            <b>{totals.count.toLocaleString("pt-BR")} {totals.count === 1 ? "setor" : "setores"}</b>
+            <span>{totals.count ? totals.populacao?.toLocaleString("pt-BR") + " pessoas · " +
+              totals.domicilios?.toLocaleString("pt-BR") + " domicílios" : "Nenhum setor atende aos filtros"}</span>
+          </> : state?.status === "interrupted" ? <>
+            <span>Falha ao consultar os setores.</span>
+            <button type="button" onClick={territory.retry}>Tentar novamente</button>
+          </> : <span>Atualizando setores…</span>}
+        </div>}
         {addOpen ? (
           <div id={`${groupIdPrefix}-add-filter`} className="maono-filter-add-flow">
             <label className="maono-style-field">
@@ -183,7 +202,7 @@ export default function FilterPanel({
               >
                 {addFields.map((field) => (
                   <option key={field.name} value={field.name}>
-                    {field.name}
+                    {addDatasetId === remoteId && field.name === "populacao" ? "População" : field.name}
                   </option>
                 ))}
               </MaonoSelect>
@@ -261,7 +280,7 @@ export default function FilterPanel({
                           key={filter.id}
                           inline
                           filter={filter}
-                          datasets={datasets}
+                          datasets={remoteId ? datasets.filter(d => (d.id === remoteId) === (filter.index < 0)) : datasets}
                           editable={editable}
                           accent={group.accent}
                           onBack={() => setSelectedFilterId(null)}
