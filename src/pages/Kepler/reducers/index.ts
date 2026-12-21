@@ -19,7 +19,7 @@ import keplerGlReducer, {
 import KeplerGlSchema from "@kepler.gl/schemas";
 import { KeplerTable } from "@kepler.gl/table";
 import { getMaonoConfigForSave } from "../clustering/point-cluster-store";
-import { blockedOutputModal } from "../components/maono-map-shell/ibge-id";
+import { blockedNativeAction, blockedOutputModal } from "../components/maono-map-shell/ibge-id";
 import { MaonoVectorTileLayer } from "../components/maono-map-shell/MaonoVectorTileLayer";
 import { LayerClasses } from "@kepler.gl/layers";
 import { getApplicationConfig } from "@kepler.gl/utils";
@@ -378,6 +378,9 @@ const composedUpdaters: Partial<Record<string, (state: DemoState, action: AnyAct
 };
 
 const composedReducer = (state: DemoState | undefined, action: AnyAction): DemoState => {
+  if (state && blockedNativeAction(action, state.keplerGl.map?.visState?.datasets, getMaonoConfigForSave)) {
+    return state;
+  }
   const updater = composedUpdaters[action.type];
   if (updater) {
     // Redux initializes the state before dispatching these application actions.

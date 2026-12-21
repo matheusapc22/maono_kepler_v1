@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SectorPage } from "../maono-map-shell/sector-readings.ts";
+import { protectSectorSelection } from "./sector-copy.ts";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import "./sector-table.css";
 
@@ -13,9 +14,26 @@ const area = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
 const density = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 
 function SectorRows({ page }: { page: SectorPage }) {
+  const rows = useRef<HTMLTableElement>(null);
+  const [blocked, setBlocked] = useState(false);
+  useLayoutEffect(() => {
+    const table = rows.current;
+    if (!table) return;
+    let timer: number | undefined;
+    const release = protectSectorSelection(table, () => {
+      setBlocked(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setBlocked(false), 4500);
+    });
+    return () => { release(); window.clearTimeout(timer); };
+  }, []);
   return (
+    <>
+    {blocked && <div className="maono-sector-table__copy" data-maono-copy-blocked="" role="status">
+      Os setores estão disponíveis para consulta. A cópia dessas linhas está desativada.
+    </div>}
     <div className="maono-sector-table__scroll" role="region" aria-label="Linhas e colunas dos setores" tabIndex={0}>
-      <table aria-label="Setores censitários do IBGE">
+      <table ref={rows} aria-label="Setores censitários do IBGE">
         <thead><tr>
           <th scope="col">Código do setor</th>
           <th scope="col">Município</th>
@@ -42,6 +60,7 @@ function SectorRows({ page }: { page: SectorPage }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 

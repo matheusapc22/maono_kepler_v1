@@ -21,10 +21,45 @@ export function hasStoredTerritory(maono?: Record<string, unknown>) {
 
 // Native export and preview cannot serialize the remote layer. Keep the
 // reference protected even when no tiles can be loaded in this session.
+// Output cannot depend on successful hydration. Reserve the dataset key and
+// metadata marker even if the remote reference is partial or under a new key.
+export function protectedDataset(id:unknown, dataset:unknown) {
+  if (id === IBGE_ID) return true;
+  const item = dataset as {id?:unknown; metadata?:object} | undefined;
+  return item?.id === IBGE_ID || (!!item?.metadata && Object.hasOwn(item.metadata, "maonoLab"));
+}
 export function blocksIncompleteOutput(datasets: unknown, maono?: Record<string, unknown>) {
-  return hasIbge(datasets) || hasStoredTerritory(maono);
+  if (hasStoredTerritory(maono)) return true;
+  if (!datasets || typeof datasets !== "object") return false;
+  const entries = datasets instanceof Map ? datasets : Object.entries(datasets);
+  for (const [id,dataset] of entries) if (protectedDataset(id,dataset)) return true;
+  return false;
 }
 const nativeOutputs = new Set(["exportMap", "exportData", "exportImage", "saveMap", "overwriteMap", "shareMap"]);
 export function blockedOutputModal(modal: unknown, datasets: unknown, extensions: () => Record<string, unknown> | undefined) {
   return nativeOutputs.has(String(modal)) && blocksIncompleteOutput(datasets, extensions());
+}
+
+const wholeMapActions = new Set([
+  "@@kepler.gl/EXPORT_FILE_TO_CLOUD", "@@kepler.gl/START_EXPORTING_IMAGE",
+  "@@kepler.gl/SET_EXPORT_IMAGE_DATA_URI", "@@kepler.gl/SET_EXPORT_DATA",
+]);
+
+type NativeAction = {type?:unknown; dataId?:unknown; payload?:unknown; meta?:{_forward_?:string}};
+// Kepler's column updater writes the clipboard inside the reducer. Filtering
+// the resulting state alone is too late. wrapTo keeps the original action type.
+export function blockedNativeAction(input:NativeAction, datasets:unknown, extensions:()=>Record<string,unknown>|undefined) {
+  let action=input;
+  if (input.meta?._forward_==="@redux-forward/FORWARD") {
+    if (!input.payload || typeof input.payload!=="object") return true;
+    action=input.payload as NativeAction;
+  }
+  if (action.type==="@@kepler.gl/COPY_TABLE_COLUMN" || action.type==="@@kepler.gl/SHOW_DATASET_TABLE") {
+    const id=action.dataId;
+    if (typeof id!=="string" || !id || !datasets || typeof datasets!=="object") return blocksIncompleteOutput(datasets,extensions());
+    const dataset=datasets instanceof Map ? datasets.get(id) : (datasets as Record<string,unknown>)[id];
+    return protectedDataset(id,dataset);
+  }
+  if (action.type==="@@kepler.gl/TOGGLE_MODAL") return blockedOutputModal(action.payload,datasets,extensions);
+  return wholeMapActions.has(String(action.type)) && blocksIncompleteOutput(datasets,extensions());
 }

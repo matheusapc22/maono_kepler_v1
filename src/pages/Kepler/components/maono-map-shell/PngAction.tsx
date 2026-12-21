@@ -7,7 +7,9 @@ import type { TerritorySelection } from "./useTerritorySelection";
 import { getMaonoConfigForSave } from "../../clustering/point-cluster-store";
 import { checkPngAccess, pngSubject, type Decision, type Invitation, type Subject } from "./png-export";
 import { cameraKey,currentMap,invalidateScene,snapshot,type Scene } from "./png-scene";
-import { mapCaptureRenderInputs } from "../../thumbnail/capture-render-generation";
+import { useSession } from "../../../../auth/session";
+import { capturePreviewSessionFence } from "../../thumbnail/preview-recovery";
+import { pngAttempt, pngContext, pngDeadline } from "./png-cancellation";
 import { PngPreview } from "./PngPreview";
 import MapShellIcon from "./MapShellIcon";
 import "./png-action.css";
@@ -20,7 +22,7 @@ type Props = {
   closePanel: () => void;
 };
 type Status = Decision | "checking" | "changed";
-type Feedback = { status: Status; scene: string; subject?: Subject; preview?:Scene; inputs?:unknown[] };
+type Feedback = { status: Status; scene: string; subject?: Subject; preview?:Scene; current?:()=>boolean; deadline?:number };
 const messages = {
   checking: "Verificando o acesso ao projeto e à exportação…",
   denied: "Esta conta não pode exportar imagens neste projeto.",
@@ -34,7 +36,8 @@ export default function PngAction({target, selection, engine, enabled, closePane
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const pending = useRef<AbortController | null>(null);
+  const pending = useRef<ReturnType<typeof pngAttempt> | null>(null);
+  const session = useSession();
   const dispatch = useDispatch();
   const store = useStore();
   const active = enabled && engine.ready && !engine.isLoading && !engine.error && !!engine.viewport;
@@ -49,19 +52,31 @@ export default function PngAction({target, selection, engine, enabled, closePane
   const latest = useRef(scene);
   useLayoutEffect(() => {
     latest.current = scene;
-    return () => { pending.current?.abort(); pending.current = null; };
+    return () => { pending.current?.cancel(); pending.current = null; };
   }, [scene]);
   const visible = !!feedback;
   useLayoutEffect(()=>{
-    if (!visible) return;
+    if (!feedback?.current) return;
+    const current=feedback.current;
     const invalidate=()=>{
-      pending.current?.abort();
+      pending.current?.cancel();
       pending.current=null;
       setFeedback(prev=>invalidateScene(prev));
     };
+    // Observe the first state change, including edits React batches together.
+    const check=()=>{if (!current()) invalidate();};
+    const unsubscribe=store.subscribe(check);
     window.addEventListener("resize",invalidate);
-    return ()=>window.removeEventListener("resize",invalidate);
-  },[visible]);
+    window.addEventListener("popstate",check);
+    window.addEventListener("pagehide",invalidate);
+    check();
+    return ()=>{
+      unsubscribe();
+      window.removeEventListener("resize",invalidate);
+      window.removeEventListener("popstate",check);
+      window.removeEventListener("pagehide",invalidate);
+    };
+  },[feedback,store]);
   useLayoutEffect(() => {
     if (!visible) return;
     const node = dialog.current!;
@@ -89,26 +104,30 @@ export default function PngAction({target, selection, engine, enabled, closePane
     return () => window.clearTimeout(timer);
   }, [status,feedback]);
   function close() {
-    pending.current?.abort();
+    pending.current?.cancel();
     pending.current = null;
     setFeedback(null);
   }
   async function start() {
     const clicked = inspect();
     if (!active || !clicked || pending.current || document.hidden) return;
-    const owner = new AbortController();
-    pending.current = owner;
-    setFeedback({status:"checking",scene});
-    const timeout = window.setTimeout(() => {
-      if (pending.current !== owner) return;
-      owner.abort();
-      pending.current = null;
+    const deadline=pngDeadline();
+    const sessionFence=capturePreviewSessionFence(String(session.user?.id),String(target.organizationId));
+    const path=window.location.pathname;
+    const current=pngContext(store.getState,clicked,inspect,()=>
+      latest.current===scene && !document.hidden && window.location.pathname===path && sessionFence.isCurrent());
+    // Keep the shorter access request limit inside the total capture budget.
+    const owner=pngAttempt(Math.min(deadline,performance.now()+12000),()=>{
+      if (pending.current!==owner) return;
+      pending.current=null;
       setFeedback({status:"failed",scene});
-    }, 12000);
+    });
+    pending.current=owner;
+    setFeedback({status:"checking",scene,current});
     try {
       const decision = await checkPngAccess({...target,revision:clicked.revision},owner.signal);
-      if (pending.current !== owner || owner.signal.aborted || document.hidden) return;
-      if (latest.current !== scene || JSON.stringify(inspect()) !== JSON.stringify(clicked)) {
+      if (pending.current !== owner || !owner.valid()) return;
+      if (!current()) {
         setFeedback({status:"changed",scene}); return;
       }
       if (decision !== "ready") {
@@ -125,24 +144,19 @@ export default function PngAction({target, selection, engine, enabled, closePane
       if (selection.view.status!=="ready") {setFeedback({status:"changed",scene});return;}
       const map=currentMap(store.getState());
       const preview=snapshot(map,selection.view.value,clicked);
-      setFeedback({status:"ready",scene,subject:clicked,preview,inputs:mapCaptureRenderInputs(map)});
+      if (!owner.valid()) return;
+      setFeedback({status:"ready",scene,subject:clicked,preview,current,deadline});
     } catch {
       if (pending.current === owner && !owner.signal.aborted) setFeedback({status:"failed",scene});
     } finally {
-      window.clearTimeout(timeout);
+      owner.finish();
       if (pending.current === owner) pending.current = null;
     }
   }
   function isCurrent() {
-    if (latest.current!==scene || feedback?.scene!==scene || !feedback.preview || !feedback.inputs ||
-        !dialog.current?.open || document.hidden || !active) return false;
-    const live=currentMap(store.getState());
-    const inputs=mapCaptureRenderInputs(live);
-    return JSON.stringify(inspect())===JSON.stringify(feedback.subject) &&
-      cameraKey(live)===cameraKey(currentMapFromRender) &&
-      feedback.inputs.length===inputs.length && feedback.inputs.every((x,i)=>x===inputs[i]);
+    return active && feedback?.scene===scene && !!feedback.preview &&
+      !!dialog.current?.open && feedback.current?.()===true;
   }
-  const currentMapFromRender=currentMap(store.getState());
   const title = !enabled ? "Exportação não autorizada" : !subject ? "Aguarde um mapa disponível para exportar" : "Exportar PNG";
   return <>
     <button type="button" aria-label="Exportar PNG" aria-haspopup="dialog" aria-expanded={visible}
@@ -157,8 +171,8 @@ export default function PngAction({target, selection, engine, enabled, closePane
         onKeyDown={(event)=>{if(event.key==="Escape")event.stopPropagation();}}>
         <header><MapShellIcon name="png" /><h2 id="maono-png-title">Exportar PNG</h2></header>
         <div className="maono-png__body" aria-live="polite" aria-busy={status==="checking"}>
-          {status==="ready" && feedback?.preview
-            ? <PngPreview scene={feedback.preview} showLegend={!!engine.interaction.legendVisible}
+          {status==="ready" && feedback?.preview && feedback.deadline!==undefined
+            ? <PngPreview initialDeadline={feedback.deadline} scene={feedback.preview} showLegend={!!engine.interaction.legendVisible}
                 current={isCurrent} close={close}
                 authorize={signal=>checkPngAccess({...target,revision:feedback.preview!.territory.analysis.revision},signal)}
                 stop={decision=>{

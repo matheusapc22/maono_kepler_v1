@@ -136,3 +136,12 @@
   .maono-sector-table nav { gap: 6px; }
   .maono-sector-table :is(th, td) { padding-inline: 7px; }
 }
+
+.maono-sector-table__copy {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border-block: 1px solid #775e35;
+  background: #352c20;
+  color: #ffdf97;
+  font-size: 13px;
+}

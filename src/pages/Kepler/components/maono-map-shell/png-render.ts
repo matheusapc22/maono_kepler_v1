@@ -36,6 +36,7 @@ async function drawStyle(ctx:CanvasRenderingContext2D, style:StyleSpecification 
   const host=document.createElement("div");
   host.style.cssText="position:fixed;top:0;left:-20000px;pointer-events:none;width:"+p.width+"px;height:"+p.height+"px";
   host.setAttribute("aria-hidden","true");
+  host.dataset.maonoPngHost="";
   document.body.appendChild(host);
   let map:StyleMap|undefined;
   try {
@@ -46,12 +47,12 @@ async function drawStyle(ctx:CanvasRenderingContext2D, style:StyleSpecification 
     await new Promise<void>((resolve,reject)=>{
       const stop=()=>reject(signal.reason);
       signal.addEventListener("abort",stop,{once:true});
-      map!.once("error",()=>reject(new Error("PNG_STYLE")));
+      map!.once("error",()=>{signal.removeEventListener("abort",stop);reject(new Error("PNG_STYLE"));});
       map!.once("idle",()=>{signal.removeEventListener("abort",stop);resolve();});
     });
     signal.throwIfAborted();
     ctx.drawImage(map.getCanvas(),0,0,p.width,p.height);
-  } finally { map?.remove(); host.remove(); }
+  } finally { try { map?.remove(); } finally { host.remove(); } }
 }
 
 // Compute native Deck props with independent instance fields. Bypass the live
@@ -108,6 +109,7 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
   const host=document.createElement("div");
   host.style.cssText="position:fixed;top:0;left:-20000px;pointer-events:none;width:"+p.width+"px;height:"+p.height+"px";
   host.setAttribute("aria-hidden","true");
+  host.dataset.maonoPngHost="";
   host.appendChild(canvas); document.body.appendChild(host);
   let deck:Deck|undefined, raf=0, painted=0;
   const stop=()=>fail(signal.reason);
@@ -149,7 +151,7 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
     });
   } finally {
     cancelAnimationFrame(raf); signal.removeEventListener("abort",stop);
-    deck?.finalize(); host.remove();
+    try { deck?.finalize(); } finally { host.remove(); }
   }
 }
 

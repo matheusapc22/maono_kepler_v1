@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useState, type ComponentProps } from "react";
+import { useMemo, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -8,6 +8,8 @@ import {
   getSelectedFeature,
 } from "@kepler.gl/components";
 
+import { IBGE_ID } from "../components/maono-map-shell/ibge-id.ts";
+import { protectSectorSelection } from "../components/maono-layer-panel/sector-copy.ts";
 import GeometryFilterMenu from "../components/map-overlay/GeometryFilterMenu";
 import { isPolygonGeometryFeature } from "../engine-adapter/geometry-filter-command.ts";
 import "./maono-map-popover.css";
@@ -90,6 +92,24 @@ export function MaonoMapPopoverFactory(MapPopoverContent: Parameters<typeof MapP
     onClose,
   }: ComponentProps<ReturnType<typeof MapPopoverFactory>>) => {
     const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+    const content = useRef<HTMLDivElement>(null);
+    const restricted = layerHoverProp?.layer?.config?.dataId === IBGE_ID;
+    const [copyBlocked, setCopyBlocked] = useState(false);
+    useLayoutEffect(() => {
+      const node = content.current;
+      if (!restricted || !node) return;
+      let timeout: number | undefined;
+      const release = protectSectorSelection(node, () => {
+        setCopyBlocked(true);
+        window.clearTimeout(timeout);
+        timeout = window.setTimeout(() => setCopyBlocked(false), 4500);
+      });
+      return () => {
+        release();
+        window.clearTimeout(timeout);
+        setCopyBlocked(false);
+      };
+    }, [restricted, container?.ownerDocument]);
     const feature = useMemo(
       () => (frozen ? getSelectedFeature(layerHoverProp) : null),
       [frozen, layerHoverProp],
@@ -133,7 +153,12 @@ export function MaonoMapPopoverFactory(MapPopoverContent: Parameters<typeof MapP
         </header>
 
         <div className="maono-map-tooltip__body">
-          <div className="maono-map-tooltip__content">
+          {restricted && copyBlocked && (
+            <p role="status" data-maono-copy-blocked="">
+              Os dados do setor estão disponíveis apenas para consulta.
+            </p>
+          )}
+          <div ref={content} className="maono-map-tooltip__content" data-maono-restricted={restricted || undefined}>
             <MapPopoverContent
               coordinate={coordinate}
               zoom={zoom}
