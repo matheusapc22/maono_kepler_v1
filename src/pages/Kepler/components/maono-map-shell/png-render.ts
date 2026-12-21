@@ -191,6 +191,13 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
   const ctx=output.getContext("2d");
   if (!ctx) throw new Error("PNG_OUTPUT");
   const vis=scene.visState;
+  // The base and the optional legend describe the same visible layers. Reject
+  // an unresolved theme before drawing, even for a preview without a legend.
+  const items=vis.layerOrder.flatMap(id=>vis.layers.filter(layer=>layer.id===id && layer.config.isVisible &&
+    (!scene.mapState.isSplit || vis.splitMaps.some(map=>map.layers[layer.id]))));
+  const ramps=items.map(({config})=>classesForLayer(config));
+  if (items.some(({config},i)=>config.dataId===IBGE_ID && config.colorField && !ramps[i]))
+    throw new Error("PNG_THEME");
   const {width,height}=base;
   ctx.drawImage(base,0,0);
   ctx.font="13px system-ui,sans-serif";
@@ -198,22 +205,16 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
   const space=Math.min(width,Math.ceil(ctx.measureText(credit).width)+28);
   ctx.fillStyle="rgba(7,15,25,.88)"; ctx.fillRect(width-space,height-29,space,29);
   ctx.fillStyle="#eef3fa";ctx.fillText(credit,width-space+14,height-10,space-24);
-  if (!legend) return;
-  const items=vis.layerOrder.flatMap(id=>vis.layers.filter(layer=>layer.id===id && layer.config.isVisible &&
-    (!scene.mapState.isSplit || vis.splitMaps.some(map=>map.layers[layer.id]))));
-  if (!items.length) return;
+  if (!legend || !items.length) return;
   // Draw the same bins as the native floating legend, never rebuild them
   // from the visible tiles. Reserve the bottom strip for attribution.
-  const ramps=items.map(({config})=>classesForLayer(config));
-  if (items.some(({config},i)=>config.dataId===IBGE_ID && config.colorField && !ramps[i]))
-    throw new Error("PNG_THEME");
   const longest=Math.max(0,...ramps.map(spec=>spec?.bins.length ?? 0));
   const columns=longest>10 && width>=730 && height<605 ? 2 : 1;
-  const w=Math.min(columns===2 ? 444 : 284,Math.max(1,width-32));
+  const w=columns===2 ? 444 : 284;
   const rowHeight=19;
   const extra=ramps.map(spec=>spec ? 56+rowHeight*(Math.ceil(spec.bins.length/columns)+1) : 0);
   const boxHeight=45+items.length*26+extra.reduce((n,v)=>n+v,0);
-  const fit=Math.min(1,Math.max(0,height-58)/boxHeight,Math.max(0,width-32)/(columns===2 ? 444 : 284));
+  const fit=Math.min(1,Math.max(0,height-58)/boxHeight,Math.max(0,width-32)/w);
   ctx.save();
   ctx.translate(16,16);ctx.scale(fit,fit);ctx.translate(-16,-16);
   ctx.fillStyle="rgba(7,15,25,.94)";ctx.beginPath();ctx.roundRect(16,16,w,boxHeight,10);ctx.fill();
