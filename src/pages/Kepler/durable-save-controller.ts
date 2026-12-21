@@ -40,6 +40,7 @@ export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug
     manifest: { operationId: attempt.saveId, operation: attempt.operation, expectedConfigRevision, payloadBytes: body.size,
       contentHash: await hashSavePayload(body), checksumAlgorithm: "dropbox-content-hash", serializationVersion: 1,
       schemaName: "legacy-kepler", schemaVersion: 1, configVersion: String(config?.version || "").slice(0, 80), datasetCount: Array.isArray(config?.datasets) ? config.datasets.length : 0,
+      ...(attempt.operation === "update" && config?.maono?.labTiles?.version === 1 ? { labTilesVersion: 1 as const } : {}),
       ...(creation ? { creationKey: creation.idempotencyKey } : {}),
     },
     serialized: { ...serialized, body }, editorSessionId, editGeneration, createdAt: Date.now(), expiresAt: Date.now() + LOCAL_SAVE_RETENTION_MS, localState: "pending", ...(creation ? { creation } : {}),
@@ -178,6 +179,7 @@ export async function executePreparedProjectUpdate({ snapshot, scope = snapshot.
       if (state === "PUBLISHED") {
         const receipt = result.data?.operation?.receipt ?? result.data?.receipt;
         if (!receipt || receipt.operationId !== snapshot.manifest.operationId || !receiptRevision(result.data) ||
+          (snapshot.manifest.labTilesVersion === 1 && receiptRevision(result.data) !== snapshot.expectedConfigRevision + 1) ||
           String(receipt.organizationId) !== snapshot.scope.organizationId ||
           (snapshot.scope.projectId && String(receipt.projectId) !== snapshot.scope.projectId) ||
           Number(receipt.baseRevision) !== snapshot.expectedConfigRevision ||

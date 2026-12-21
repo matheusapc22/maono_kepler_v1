@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { blocksProjectSave, composeProject, hasStoredTerritory } from "./maono-map-shell/project-composition";
+import { compatibleSave, LAB_SAVE_ENABLED } from "./maono-map-shell/project-save-client";
 import { hasIbge, SAVE_BLOCKED } from "./maono-map-shell/ibge-id";
 import { AddDataDockContext } from "./maono-map-shell/AddDataDockContext";
 import { catalogSaveBlock, prepareCatalogReturn } from "./maono-map-shell/catalog-return";
@@ -114,9 +115,15 @@ const MaonoSaveButton: React.FC = () => {
   const selection = dock?.selection?.project;
   const territoryKey = selection && "key" in selection ? selection.key : null;
   const unbound = React.useSyncExternalStore(subscribePointClusterStore, storedTerritory);
-  const isTemporary = unbound || blocksProjectSave(mapState, selection);
+  const labAllowed = Boolean(LAB_SAVE_ENABLED && allowed && projectSlug && context?.mode === "editor" &&
+    context.allowed && context.project?.slug === projectSlug && dock?.catalog.status === "ready" &&
+    dock.catalog.slug === projectSlug && dock.selection.enabled);
+  const labAccess = useRef(labAllowed);
+  labAccess.current = labAllowed;
+  const isTemporary = unbound || blocksProjectSave(mapState, selection, undefined, labAllowed) ||
+    Boolean(pending && !compatibleSave(pending, selection, labAllowed, editorSessionId.current, expectedRevisionRef.current?.revision));
   const blockedNow = useCallback(() => blocksProjectSave(
-    reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(),
+    reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(), labAccess.current,
   ), [reduxStore, readProject]);
   const observeNow = useRef<() => void>(() => {});
   const catalogDraft = dock?.catalog.status === "draft" && !projectSlug && !!context;
@@ -251,12 +258,12 @@ const MaonoSaveButton: React.FC = () => {
     return { config, generation: editGeneration.current, mapState: current };
   }
   function captureClickedConfig() {
-    // Keep writes and previews gated until the Maps server validates the binding.
+    // Recheck the current binding at click time, before preparing a durable operation.
     if (blockedNow()) throw new Error(SAVE_BLOCKED);
     return captureProjectComposition();
   }
   function prepareClickedPreview(clicked: ReturnType<typeof captureClickedConfig>, saveOperationId: string, route: string) {
-    if (!ASYNC_THUMBNAIL_ENABLED) return;
+    if (!ASYNC_THUMBNAIL_ENABLED || hasStoredTerritory(clicked.config.maono)) return;
     const roots = document.querySelectorAll<HTMLElement>(".maono-kepler-viewport");
     const root = roots.length === 1 ? roots[0] : null;
     const generation = clicked.generation;
@@ -285,7 +292,10 @@ const MaonoSaveButton: React.FC = () => {
     const snapshot = result.snapshot;
     const revision = receiptRevision(result.data);
     const currentRevision = Number(result.data?.operation?.currentRevision ?? result.data?.currentRevision ?? revision);
-    const matches = confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current) && currentRevision === revision;
+    observeNow.current();
+    const remote = snapshot.manifest.labTilesVersion === 1;
+    const matches = confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current) &&
+      currentRevision === revision && (!remote || (readProject?.().status === "ready" && !blockedNow()));
     if (expectedRevisionRef.current?.route === route && canAdvanceOwnSaveBase(snapshot, editorSessionId.current, expectedRevisionRef.current.revision, result.data)) expectedRevisionRef.current = { route, revision };
     const previewMessageOwner = { route, operationId: snapshot.manifest.operationId, revision };
     previewMessageOwnerRef.current = previewMessageOwner;
@@ -300,8 +310,8 @@ const MaonoSaveButton: React.FC = () => {
     // The render inputs were captured at the click. JSON confirmation never waits for the PNG.
     const capture = previewCaptures.current.get(snapshot.manifest.operationId);
     previewCaptures.current.delete(snapshot.manifest.operationId);
-    if (!ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
-    if (ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
+    if (remote || !ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
+    if (!remote && ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
       if (capture && matches && revision > 0) capture.handoff.confirmed = true;
       const previewSnapshot = previewSnapshotWithoutPayload(snapshot);
       void enqueueProjectThumbnailJob({ snapshot: previewSnapshot, data: { receipt: result.data?.operation?.receipt ?? result.data?.receipt }, capture,
@@ -317,8 +327,16 @@ const MaonoSaveButton: React.FC = () => {
     return matches;
   }
   async function runSnapshot(snapshot: DurableSaveSnapshot, recovery = true) {
-    if (operationInFlightRef.current || !allowed || blockedNow()) return;
+    if (operationInFlightRef.current || !allowed) return;
     if (snapshot.scope.actorId !== actorId || snapshot.scope.organizationId !== organizationId || (projectSlug && !snapshotMatchesProject(snapshot, actorId, organizationId, projectSlug, projectId))) return;
+    const remote = snapshot.manifest.labTilesVersion === 1;
+    const live = readProject?.();
+    if (!compatibleSave(snapshot, live, labAccess.current, editorSessionId.current, expectedRevisionRef.current?.revision) ||
+        (blockedNow() && !(remote && live?.status === "pending" && !storedTerritory()))) {
+      setPending(snapshot);
+      report("warning", "Há um salvamento pendente. Confira o projeto e a camada do IBGE antes de tentar novamente.");
+      return;
+    }
     const route = routeKey;
     previewMessageOwnerRef.current = null;
     const controller = new AbortController(); controllerRef.current = controller;
@@ -327,7 +345,9 @@ const MaonoSaveButton: React.FC = () => {
     if (recovery) emitSaveTelemetry("map_save_recovery_requested", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId, expectedRevision: snapshot.expectedConfigRevision });
     const onStall = () => { if (current()) { emitSaveTelemetry("map_save_stalled", { saveId: snapshot.attempt.saveId, operation: snapshot.attempt.operation, payloadBytes: snapshot.manifest.payloadBytes }); } };
     try {
-      const common = { snapshot, signal: controller.signal, isScopeCurrent: current, onPhase: () => { if (current()) phaseChanged(); } };
+      const common = { snapshot, signal: controller.signal,
+        isScopeCurrent: () => current() && (!remote || labAccess.current),
+        onPhase: () => { if (current()) phaseChanged(); } };
       let result: ProjectUpdateFlowResult;
       if (snapshot.attempt.operation === "create") {
         const created = await executeProjectCreateFlow({ ...common, attempt: snapshot.attempt, actorId, organizationId, idempotencyKey: snapshot.creation!.idempotencyKey, name: "", description: "", config: null, editorSessionId: editorSessionId.current, editGeneration: editGeneration.current, onStage: stage => { if (current()) setCreationStage(stage); }, onStall });
@@ -449,16 +469,24 @@ const MaonoSaveButton: React.FC = () => {
       </button>, catalogTarget);
   if (!allowed) return catalogAction ?? null;
   const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
-  const blockLabel = hasIbge(mapState?.visState?.datasets) && !unbound ? SAVE_BLOCKED
-    : selection?.status === "pending" ? "Aguarde a consulta do IBGE" : "Referência do IBGE indisponível";
-  const primaryLabel = isTemporary ? blockLabel : saving ? (projectSlug ? defaultLabel : "Salvando…")
+  const blockLabel = selection?.status === "pending" ? "Aguarde a consulta do IBGE"
+    : hasIbge(mapState?.visState?.datasets) && !unbound && !labAllowed ? SAVE_BLOCKED
+    : pending ? "Verifique o salvamento pendente" : "Referência do IBGE indisponível";
+  const sendingTerritory = saving && labAllowed && (pending?.manifest.labTilesVersion === 1 ||
+    selection?.status === "ready" || selection?.status === "pending");
+  const primaryLabel = isTemporary ? blockLabel : saving ? (projectSlug && !sendingTerritory ? defaultLabel : "Salvando…")
     : switchingBasemap && !pending ? "Aguarde o mapa-base…"
     : saved ? "Salvo"
     : pending || messageType === "error" ? "Tentar novamente"
     : defaultLabel;
   return <>
     {catalogAction}
-    {saving && projectSlug && <MapSaveProgress />}
+    {sendingTerritory ? createPortal(
+      <div role="status" aria-live="polite" aria-atomic="true" data-maono-no-preview="true"
+        className="maono-map-save-notice" style={{ "--notice-tone": "#72bbff" } as React.CSSProperties}>
+        Salvando o mapa… Você pode continuar editando.
+      </div>, document.body,
+    ) : saving && projectSlug && <MapSaveProgress />}
     {notice && !saving && <MapSaveNotice notice={notice} />}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}

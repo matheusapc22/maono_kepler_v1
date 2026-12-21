@@ -58,6 +58,22 @@ export async function authorizeLabProject(environment, request, slug) {
   const env = { ...environment, DB: db.withSession ? db.withSession("first-primary") : db };
   const user = await canonicalSession(env,request);
   if (!user) return {status:401};
+  return labProjectAccess(env, user, slug);
+}
+
+// Reuse the catalog policy on the durable processor. Workers have an operation
+// actor and an organization, never the browser's cookie or transport credentials.
+export async function labSaveAccess(env, actor, target) {
+  if (env.MAONO_RUNTIME_ENV !== "local" || env.LAB_TILES_SAVE_ENABLED !== "true" ||
+      env.LAB_TILES_ENABLED !== "true" || !target?.active || !actor?.active) return false;
+  const user = { ...actor, organizationId: target.organization_id,
+    organization_id: target.organization_id, activeOrganizationId: target.organization_id };
+  const decision = await labProjectAccess(env, user, target.slug);
+  return decision.status === 200 && decision.scope?.project === String(target.id) &&
+    decision.scope.org === String(target.organization_id) && decision.scope.revision === IBGE_PILOT.revision;
+}
+
+async function labProjectAccess(env, user, slug) {
   // This pilot only imports into saved projects with an assigned editor.
   // Ambient elevated privileges alone do not stand in for editor assignment.
   if (!slug || typeof slug !== "string" || !["admin","owner","editor"].includes(user.role)) return {status:404};

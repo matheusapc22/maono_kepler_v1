@@ -179,7 +179,7 @@ const demoReducer = combineReducers({
   }).plugin((state: KeplerGlState) => {
     const next = reconcileFilterEnabledState(state);
     if (hasIbge(next.visState?.datasets) &&
-        ["exportMap", "exportData", "saveMap", "overwriteMap", "shareMap"].includes(String(next.uiState.currentModal))) {
+        ["exportMap", "exportData", "exportImage", "saveMap", "overwriteMap", "shareMap"].includes(String(next.uiState.currentModal))) {
       return { ...next, uiState: { ...next.uiState, currentModal: null } };
     }
     return next;

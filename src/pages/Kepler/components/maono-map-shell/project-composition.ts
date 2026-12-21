@@ -13,8 +13,14 @@ export function hasStoredTerritory(maono?: Extensions) {
 
 // A stored territory still needs an authorized binding to this editor (5.4).
 // A new catalog insertion, a lost mount or a reset cannot erase that file.
-export function blocksProjectSave(map: MapInput | undefined, selection?: ProjectSelection, maono?: Extensions) {
-  return hasStoredTerritory(maono) || hasIbge(map?.visState?.datasets) ||
+export function blocksProjectSave(map: MapInput | undefined, selection?: ProjectSelection, maono?: Extensions, allowLabUpdate = false) {
+  if (hasStoredTerritory(maono)) return true;
+  if (allowLabUpdate && selection?.status === "ready") {
+    const ref = ibgeRef(map?.visState?.datasets?.[IBGE_ID]);
+    return !ref || !selection.mount || selection.mount !== ref.mount ||
+      selection.input.metadata.revision !== ref.analysis.revision;
+  }
+  return hasIbge(map?.visState?.datasets) ||
     (!!selection && selection.status !== "absent" && selection.status !== "removed");
 }
 

@@ -1,0 +1,449 @@
+{
+  "datasets": [
+    {
+      "version": "v1",
+      "data": {
+        "id": "golden-points",
+        "label": "Pontos sintéticos",
+        "color": [
+          232,
+          184,
+          74
+        ],
+        "allData": [
+          [
+            -37.073,
+            -10.925,
+            "A"
+          ],
+          [
+            -37.205,
+            -11.012,
+            "B"
+          ],
+          [
+            -37.096,
+            -10.987,
+            "C"
+          ]
+        ],
+        "fields": [
+          {
+            "name": "lng",
+            "type": "real",
+            "format": "",
+            "analyzerType": "FLOAT"
+          },
+          {
+            "name": "lat",
+            "type": "real",
+            "format": "",
+            "analyzerType": "FLOAT"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "format": "",
+            "analyzerType": "STRING"
+          }
+        ],
+        "type": "",
+        "metadata": {
+          "id": "golden-points",
+          "format": "",
+          "label": "Pontos sintéticos"
+        },
+        "disableDataOperation": false
+      }
+    }
+  ],
+  "config": {
+    "version": "v1",
+    "config": {
+      "visState": {
+        "filters": [],
+        "layers": [
+          {
+            "id": "points",
+            "type": "point",
+            "config": {
+              "dataId": "golden-points",
+              "columnMode": "points",
+              "label": "Pontos",
+              "color": [
+                254,
+                183,
+                52
+              ],
+              "highlightColor": [
+                252,
+                242,
+                26,
+                255
+              ],
+              "columns": {
+                "lat": "lat",
+                "lng": "lng"
+              },
+              "isVisible": true,
+              "visConfig": {
+                "radius": 8,
+                "fixedRadius": false,
+                "opacity": 1,
+                "outline": false,
+                "thickness": 2,
+                "strokeColor": [
+                  254,
+                  183,
+                  52
+                ],
+                "colorRange": {
+                  "name": "Global Warming",
+                  "type": "sequential",
+                  "category": "Uber",
+                  "colors": [
+                    "#4C0035",
+                    "#880030",
+                    "#B72F15",
+                    "#D6610A",
+                    "#EF9100",
+                    "#FFC300"
+                  ]
+                },
+                "strokeColorRange": {
+                  "name": "Global Warming",
+                  "type": "sequential",
+                  "category": "Uber",
+                  "colors": [
+                    "#4C0035",
+                    "#880030",
+                    "#B72F15",
+                    "#D6610A",
+                    "#EF9100",
+                    "#FFC300"
+                  ]
+                },
+                "radiusRange": [
+                  0,
+                  50
+                ],
+                "filled": true,
+                "billboard": false,
+                "allowHover": true,
+                "showNeighborOnHover": false,
+                "showHighlightColor": true
+              },
+              "hidden": false,
+              "textLabel": [
+                {
+                  "field": null,
+                  "color": [
+                    255,
+                    255,
+                    255
+                  ],
+                  "size": 18,
+                  "offset": [
+                    0,
+                    0
+                  ],
+                  "anchor": "start",
+                  "alignment": "center",
+                  "outlineWidth": 0,
+                  "outlineColor": [
+                    255,
+                    0,
+                    0,
+                    255
+                  ],
+                  "background": false,
+                  "backgroundColor": [
+                    0,
+                    0,
+                    200,
+                    255
+                  ]
+                }
+              ]
+            },
+            "visualChannels": {
+              "colorField": null,
+              "colorScale": "quantile",
+              "strokeColorField": null,
+              "strokeColorScale": "quantile",
+              "sizeField": null,
+              "sizeScale": "linear"
+            }
+          }
+        ],
+        "effects": [],
+        "interactionConfig": {
+          "tooltip": {
+            "fieldsToShow": {
+              "golden-points": [
+                {
+                  "name": "name",
+                  "format": null
+                }
+              ]
+            },
+            "compareMode": false,
+            "compareType": "absolute",
+            "enabled": true
+          },
+          "brush": {
+            "size": 0.5,
+            "enabled": false
+          },
+          "geocoder": {
+            "enabled": false
+          },
+          "coordinate": {
+            "enabled": false
+          }
+        },
+        "layerBlending": "normal",
+        "overlayBlending": "normal",
+        "splitMaps": [],
+        "animationConfig": {
+          "currentTime": null,
+          "speed": 1
+        },
+        "editor": {
+          "features": [],
+          "visible": false
+        }
+      },
+      "mapState": {
+        "bearing": 0,
+        "dragRotate": false,
+        "latitude": -10.996948600659465,
+        "longitude": -37.27509253210233,
+        "pitch": 0,
+        "zoom": 10.621787863015026,
+        "isSplit": false,
+        "isViewportSynced": true,
+        "isZoomLocked": false,
+        "splitMapViewports": []
+      },
+      "mapStyle": {
+        "styleType": "dark",
+        "topLayerGroups": {},
+        "visibleLayerGroups": {
+          "label": true,
+          "road": true,
+          "border": false,
+          "building": true,
+          "water": true,
+          "land": true,
+          "3d building": false
+        },
+        "threeDBuildingColor": [
+          9,
+          20,
+          26.2
+        ],
+        "backgroundColor": [
+          0,
+          0,
+          0
+        ],
+        "mapStyles": {}
+      },
+      "uiState": {
+        "mapControls": {
+          "mapLegend": {
+            "active": false
+          }
+        }
+      }
+    }
+  },
+  "info": {
+    "app": "kepler.gl",
+    "created_at": "Mon Dec 21 2026 12:40:57 GMT-0300 (Horário Padrão de Brasília)",
+    "title": "",
+    "description": ""
+  },
+  "version": "v1",
+  "maono": {
+    "labTiles": {
+      "version": 1,
+      "datasets": [
+        {
+          "nativeDatasetId": "ibge-se-01",
+          "analysis": {
+            "dataset": "setores",
+            "revision": "ibge2022-59b893faf81e3951",
+            "mode": "territory",
+            "filters": {
+              "populacao": {
+                "min": 500,
+                "max": 600
+              }
+            }
+          },
+          "disabled": {
+            "categories": {
+              "situacao": [
+                "Rural"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "labTilesPresentation": {
+      "version": 1,
+      "nativeDatasetId": "ibge-se-01",
+      "index": 1,
+      "layer": {
+        "id": "7w0h22",
+        "type": "vectorTile",
+        "config": {
+          "dataId": "ibge-se-01",
+          "label": "Setores censitários · IBGE 2022",
+          "color": [
+            34,
+            173,
+            164
+          ],
+          "highlightColor": [
+            252,
+            242,
+            26,
+            255
+          ],
+          "columns": {},
+          "isVisible": true,
+          "visConfig": {
+            "strokeColor": [
+              11,
+              79,
+              91
+            ],
+            "strokeOpacity": 0.95,
+            "radius": 1,
+            "radiusUnits": true,
+            "enable3d": false,
+            "stroked": true,
+            "transition": false,
+            "heightRange": [
+              0,
+              500
+            ],
+            "elevationScale": 5,
+            "opacity": 0.6,
+            "colorRange": {
+              "name": "Global Warming",
+              "type": "sequential",
+              "category": "Uber",
+              "colors": [
+                "#4C0035",
+                "#880030",
+                "#B72F15",
+                "#D6610A",
+                "#EF9100",
+                "#FFC300"
+              ]
+            },
+            "radiusByZoom": {
+              "enabled": false,
+              "stops": null
+            },
+            "dynamicColor": false,
+            "strokeColorRange": {
+              "name": "Global Warming",
+              "type": "sequential",
+              "category": "Uber",
+              "colors": [
+                "#4C0035",
+                "#880030",
+                "#B72F15",
+                "#D6610A",
+                "#EF9100",
+                "#FFC300"
+              ]
+            },
+            "sizeRange": [
+              0,
+              10
+            ],
+            "strokeWidth": 1,
+            "radiusRange": [
+              0,
+              1
+            ]
+          },
+          "hidden": false,
+          "textLabel": [
+            {
+              "field": null,
+              "color": [
+                255,
+                255,
+                255
+              ],
+              "size": 18,
+              "offset": [
+                0,
+                0
+              ],
+              "anchor": "start",
+              "alignment": "center",
+              "outlineWidth": 0,
+              "outlineColor": [
+                255,
+                0,
+                0,
+                255
+              ],
+              "background": false,
+              "backgroundColor": [
+                0,
+                0,
+                200,
+                255
+              ]
+            }
+          ]
+        },
+        "visualChannels": {
+          "colorField": null,
+          "colorScale": "quantize",
+          "heightField": null,
+          "heightScale": "linear",
+          "strokeColorField": null,
+          "strokeColorScale": "quantile",
+          "sizeField": null,
+          "sizeScale": "linear",
+          "radiusField": null,
+          "radiusScale": "linear"
+        }
+      },
+      "tooltip": [
+        {
+          "name": "cd_setor",
+          "format": null
+        },
+        {
+          "name": "cd_mun",
+          "format": null
+        },
+        {
+          "name": "nm_mun",
+          "format": null
+        },
+        {
+          "name": "situacao",
+          "format": null
+        },
+        {
+          "name": "populacao",
+          "format": null
+        }
+      ],
+      "split": []
+    }
+  }
+}

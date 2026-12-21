@@ -51,6 +51,9 @@ async function receiptFor(db, op) {
     AND EXISTS(SELECT 1 FROM project_config_revisions r WHERE r.save_operation_id=s.id
       AND r.project_id=s.project_id AND r.revision=? AND r.status='READY' AND r.checksum=?)`)
     .bind(op.save_operation_id || op.save_operation_key,op.organization_id,op.project_id,op.revision,op.config_checksum).first();
+  // The local portion alone would produce an incomplete project thumbnail.
+  if (save?.domain_json && JSON.parse(save.domain_json).labTilesVersion === 1)
+    throw previewError('LAB_PROJECT_PREVIEW_UNAVAILABLE',409);
   const receipt = save?.receipt_json ? JSON.parse(save.receipt_json) : null;
   if (!save || !receipt || receipt.operationId !== op.save_operation_key || Number(receipt.organizationId) !== op.organization_id ||
     Number(receipt.projectId) !== op.project_id || Number(receipt.publishedRevision) !== op.revision || receipt.checksum !== op.config_checksum ||

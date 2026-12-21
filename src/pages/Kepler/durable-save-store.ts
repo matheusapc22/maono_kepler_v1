@@ -17,6 +17,7 @@ export type SaveManifest = {
   schemaVersion: 1;
   configVersion: string;
   datasetCount: number;
+  labTilesVersion?: 1;
   creationKey?: string;
 };
 export type SaveReceipt = {
@@ -113,6 +114,9 @@ export function validateLocalSnapshot(value: DurableSaveSnapshot) {
     value.attempt.saveId !== value.manifest.operationId || value.manifest.serializationVersion !== 1 ||
     value.manifest.checksumAlgorithm !== "dropbox-content-hash" || !/^[a-f0-9]{64}$/.test(value.manifest.contentHash) ||
     value.manifest.expectedConfigRevision !== value.expectedConfigRevision ||
+    (value.manifest.labTilesVersion !== undefined &&
+      (value.manifest.labTilesVersion !== 1 || value.manifest.operation !== "update" ||
+       value.attempt.operation !== "update" || !!value.creation || !value.scope.projectId)) ||
     (value.scope.projectId && value.manifest.operation !== "change_request" && value.headers["X-Maono-Project-Id"] !== value.scope.projectId) ||
     (value.serialized.body !== null && !(value.serialized.body instanceof Blob)) ||
     value.serialized.payloadBytes !== value.manifest.payloadBytes ||

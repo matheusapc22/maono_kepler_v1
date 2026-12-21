@@ -2,6 +2,7 @@ import { AddDataDockContext } from "./AddDataDockContext";
 import { useContext, useEffect, useState } from "react";
 import { matchesQuery, readCatalog, type CatalogEntry, type CatalogResult, type CatalogScope } from "./maono-catalog";
 import type { TerritorySelection } from "./useTerritorySelection";
+import { LAB_SAVE_ENABLED } from "./project-save-client";
 import "./maono-catalog.css";
 
 const messages = {
@@ -44,7 +45,8 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
             <dt>População</dt><dd>{summary.populacao?.toLocaleString("pt-BR") ?? "—"}</dd>
             <dt>Domicílios</dt><dd>{summary.domicilios?.toLocaleString("pt-BR") ?? "—"}</dd>
           </dl>
-          <p>Esta camada é temporária. Remova-a antes de salvar o projeto.</p>
+          <p>{LAB_SAVE_ENABLED ? "Salve os filtros e a aparência da camada no projeto. A reabertura ainda está em teste."
+            : "Esta camada é temporária. Remova-a antes de salvar o projeto."}</p>
         </div>
         <button type="button" className="maono-selection__secondary" onClick={remove}>Remover camada</button>
       </div>

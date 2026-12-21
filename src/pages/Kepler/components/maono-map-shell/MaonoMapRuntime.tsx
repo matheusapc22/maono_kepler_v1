@@ -329,7 +329,7 @@ export default function MaonoMapRuntime({
     import.meta.env.VITE_LAB_TILES_ENABLED === "true",
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
-  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading && engineState.save.status !== "saving"
+  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading
     ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug);
   const territoryKey = "key" in selection.project ? selection.project.key : null;
   useLayoutEffect(() => {

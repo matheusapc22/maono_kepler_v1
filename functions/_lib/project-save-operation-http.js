@@ -1,3 +1,4 @@
+import { authorizeLabProject } from "./lab-tiles-catalog.js";
 import {createSaveTrace} from "./save-observability.js";
 import {getOrCreateCorrelationId} from "./maono-error.js";
 import { requireSession } from "./auth.js";
@@ -56,6 +57,15 @@ async function authorizedContext(env,request,slug,{write=false}={}) {
   return {user,project,creation};
 }
 
+async function requireLabSession(env, request, user, project) {
+  if (env.MAONO_RUNTIME_ENV!=="local" || env.LAB_TILES_SAVE_ENABLED!=="true")
+    throw httpError("Salvamento da base indisponível.",403,"LAB_PROJECT_DENIED");
+  const grant=await authorizeLabProject(env,request,project.slug);
+  if(grant.status!==200 || grant.scope?.actor!==String(user.id) ||
+    grant.scope.project!==String(project.id) || grant.scope.org!==String(project.organization_id))
+    throw httpError("Sem acesso à base deste projeto.",403,"LAB_PROJECT_DENIED");
+}
+
 async function responseFor(env,operation,project,deployment,status=200) {
   const current=await getProjectLifecycleRow(env,{projectId:project.id,organizationId:project.organization_id});
   const head={...project,...current};
@@ -92,6 +102,12 @@ export async function handleProjectSaveOperation(context,action) {
       if (input?.operation === "create" && !creation) throw httpError("Contexto de criação ausente.",403,"PROJECT_CREATION_CONTEXT_FORBIDDEN");
       if (input?.operation && !["update","create"].includes(input.operation)) throw httpError("Tipo de salvamento inválido.",400,"SAVE_OPERATION_KIND_INVALID");
       if (creation && input.operation!=="create") throw httpError("Operação incompatível com a reserva.",409,"OPERATION_PAYLOAD_MISMATCH");
+      const lab=Object.hasOwn(input ?? {}, "labTilesVersion");
+      if(lab) {
+        if (creation || input.operation!=="update" || input.labTilesVersion!==1)
+          throw httpError("Versão ou operação incompatível com a base.",422,"LAB_PROJECT_INVALID");
+        await requireLabSession(env,request,user,project);
+      }
       operation=await registerProjectSaveOperation(env,{
         ...scope,actor:user,project,operationId:input.operationId,
         kind:creation ? "create" : "update",
@@ -99,7 +115,7 @@ export async function handleProjectSaveOperation(context,action) {
         manifest:{checksumAlgorithm:input.checksumAlgorithm,checksum:input.contentHash,sizeBytes:input.payloadBytes,
           serializationVersion:input.serializationVersion,schemaName:input.schemaName,schemaVersion:input.schemaVersion,
           configVersion:input.configVersion,datasetCount:input.datasetCount,contentType:"application/json; charset=utf-8"},
-        domain:creation ? {reservationId:project.reservation_id || project.organization_file_id,quotaReservationId:creation.quotaReservationId,creationKey:creation.idempotencyKey}:null,
+        domain:creation ? {reservationId:project.reservation_id || project.organization_file_id,quotaReservationId:creation.quotaReservationId,creationKey:creation.idempotencyKey}:lab ? {labTilesVersion:1}:null,
       });
       return responseFor(env,operation,project,deployment,201);
     }
@@ -109,6 +125,8 @@ export async function handleProjectSaveOperation(context,action) {
     if (!/^[A-Za-z0-9:_-]{12,128}$/.test(operationId)) throw httpError("Identificador da tentativa inválido.",400,"PROJECT_SAVE_OPERATION_ID_INVALID");
     operation=await getProjectSaveOperation(env,{...scope,operationId});
     if (!operation) throw httpError("Operação não encontrada.",404,"SAVE_OPERATION_NOT_FOUND");
+    if (JSON.parse(operation.domain_json || "{}").labTilesVersion===1 && action!=="status")
+      await requireLabSession(env,request,user,project);
     if (action==="status") return responseFor(env,operation,project,deployment);
     if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return responseFor(env,operation,project,deployment);
     if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return responseFor(env,operation,project,deployment,202);
