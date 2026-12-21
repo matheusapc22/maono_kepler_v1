@@ -39,8 +39,11 @@ const editor = buildMapCapabilities({ viewerAllowed: true, editorAllowed: true }
 const summary = /<section[^>]*aria-label="Aparência dos setores"[^>]*>/;
 const mutable = /<(input|select|textarea|button)\b|role="(slider|switch|combobox|spinbutton)"/;
 
-function inspect({ capabilities = consultation, thematic = false, stroked = true, attached = true, strokeWidth = 0.4 } = {}) {
-  const fields = [{ name: "populacao", type: "integer", fieldIdx: 0, filterProps: { domain: [0, 1624] } }];
+function inspect({ capabilities = consultation, thematic = false, stroked = true, attached = true, strokeWidth = 0.4,
+  reversed = false, indicator = "populacao", domain = [0, 1624] } = {}) {
+  const fields = [{ name: indicator, type: ["area_km2", "densidade"].includes(indicator) ? "real" : "integer", fieldIdx: 0, filterProps: { domain } }];
+  const colors = [...paletteById("fire").colors];
+  if (reversed) colors.reverse();
   const dataset = {
     id: IBGE_ID, label: "Setores", fields,
     metadata: attached ? {
@@ -56,7 +59,7 @@ function inspect({ capabilities = consultation, thematic = false, stroked = true
       dataId: IBGE_ID, label: "Setores", color: [34, 173, 164],
       colorField: thematic ? fields[0] : null, colorScale: "quantize",
       visConfig: {
-        colorRange: { name: "maono:fire", colors: paletteById("fire").colors },
+        colorRange: { name: "maono:fire", colors, reversed },
         opacity: 0.6, stroked, strokeColor: [11, 79, 91], strokeWidth, strokeOpacity: 0.95,
       },
     },
@@ -90,6 +93,33 @@ test("consulta temática apresenta indicador e paleta e identifica a borda desat
   assert.match(html, /Maõno Fogo/);
   assert.match(html, /Desativado/i);
   assert.doesNotMatch(html, mutable);
+});
+
+test("a escala pelo indicador apresenta os limites da base, unidade e sentido nos dois perfis", () => {
+  for (const [indicator, domain, unit, lo, hi] of [
+    ["populacao",[0,1624],"pessoas","0","1.624"],
+    ["domicilios",[0,805],"domicílios","0","805"],
+    ["area_km2",[0.003243955,66.6931716],"km²","0,0032","66,6932"],
+    ["densidade",[0,77838.380712],"pessoas/km²","0","77.838,3807"],
+  ]) for (const reversed of [true, false]) for (const capabilities of [editor,consultation]) {
+    const html = inspect({ capabilities, thematic:true, indicator, domain, reversed });
+    const ramp = html.match(/class="maono-sector-ramp"[^]*?<\/small>/)?.[0] ?? "";
+    for(const label of [unit,">"+lo+"<",">"+hi+"<",reversed ? "Cores invertidas" : "Ordem original"]) assert.ok(ramp.includes(label),label);
+    const colors = [...paletteById("fire").colors];
+    assert.deepEqual(ramp.match(/#[A-F0-9]{6}/g),reversed ? colors.reverse() : colors);
+    if(capabilities === editor) {
+      assert.match(html,new RegExp('aria-pressed="' + reversed + '"[^>]*><span aria-hidden="true">⇄</span> Inverter cores'));
+      assert.equal((html.match(/<button[^>]+aria-label="[^"]+, (Sequencial|Divergente)"/g) ?? []).length,5);
+      assert.equal((html.match(/class="is-selected" aria-pressed="true"/g) ?? []).length,1);
+    } else assert.doesNotMatch(html,mutable);
+  }
+});
+
+test("domínio ilegível não vira rótulo inventado e cor fixa não exibe inversão", () => {
+  for(const domain of [[0,0], [0,null], [0,Infinity], [9,2], []]) {
+    assert.match(inspect({thematic:true,domain}),/Escala indisponível/);
+  }
+  assert.doesNotMatch(inspect({capabilities:editor}),/Inverter cores|maono-sector-ramp/);
 });
 
 test("uma referência sem vínculo não recebe o resumo do IBGE nem o editor de aparência", () => {

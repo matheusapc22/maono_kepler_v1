@@ -27,9 +27,12 @@ import {
   DEFAULT_MAONO_PALETTE,
   MAONO_LAYER_PALETTES,
   hexToRgb,
+  invertSectorPalette,
+  orderedPalette,
   paletteById,
   paletteKindLabel,
   palettesForScale,
+  sectorPalette,
 } from "./palettes.ts";
 import PanelHint from "./PanelHint";
 import LayerPanelIcon from "./LayerPanelIcon";
@@ -37,7 +40,7 @@ import RangeControl from "./SliderNumberControl";
 import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
-import { SectorColor, ThinStroke } from "./SectorAppearance";
+import { SectorColor, SectorRamp, ThinStroke } from "./SectorAppearance";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
   quantile: "Quantile (distribuição)",
@@ -154,11 +157,13 @@ function PalettePicker({
   paletteId,
   colors,
   scale,
+  reversed = false,
   onChange,
 }: {
   paletteId: string | null;
   colors: string[];
   scale: MapColorScale | null;
+  reversed?: boolean;
   onChange: (palette: MapPaletteSelection) => void;
 }) {
   const candidates = palettesForScale(scale);
@@ -167,6 +172,7 @@ function PalettePicker({
   return (
     <div className="maono-style-palettes" aria-label="Paleta de cores">
       {candidates.map((palette) => {
+        const choice = orderedPalette(palette, reversed);
         const active = selected
           ? selected.id === palette.id
           : colors.length === palette.colors.length &&
@@ -183,19 +189,12 @@ function PalettePicker({
             className={active ? "is-selected" : ""}
             aria-pressed={active}
             aria-label={`${palette.label}, ${paletteKindLabel(palette.kind)}`}
-            onClick={() =>
-              onChange({
-                id: palette.id,
-                label: palette.label,
-                kind: palette.kind,
-                colors: [...palette.colors],
-              })
-            }
+            onClick={() => onChange(choice)}
           >
             <span
               aria-hidden="true"
               style={{
-                background: `linear-gradient(90deg, ${palette.colors.join(",")})`,
+                background: `linear-gradient(90deg, ${choice.colors.join(",")})`,
               }}
             />
             <small>{palette.label}</small>
@@ -319,6 +318,9 @@ export default function LayerStyleEditor({
   );
   const compatibility = style.compatibility;
   const sectors = layer.type === "vectorTile" && layer.dataIds[0] === IBGE_ID;
+  const theme = sectors && style.colorField
+    ? sectorPalette(style.colorPalette, style.colorPaletteReversed)
+    : null;
   const colorFields = sectors ? fields.filter(isIbgeColorField) : fields;
   const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? "")
     ? (layerBlending as MapLayerBlendingMode)
@@ -456,21 +458,41 @@ export default function LayerStyleEditor({
                       : "Escala do preenchimento"}
                 </strong>
               </header>
-              {sectors ? (
-                <p className="maono-layer-inspector__notice">
-                  Intervalos iguais. As faixas de cor usam os limites da base completa.
-                </p>
-              ) : null}
+              {theme ? (
+                <>
+                  {style.colorScale === "quantize" ? (
+                    <SectorRamp style={style} palette={theme} />
+                  ) : (
+                    <button type="button" className="maono-sector-action"
+                      onClick={() => onChange({kind: "fillScale", value: "quantize"})}>
+                      Usar intervalos iguais da base completa
+                    </button>
+                  )}
+                  <div className="maono-style-inline-heading maono-sector-direction">
+                    <span>{theme.label}</span>
+                    <button type="button" className="maono-sector-action"
+                      aria-pressed={Boolean(theme.reversed)}
+                      disabled={theme.colors.length < 2 || theme.colors.length > 20}
+                      onClick={() => onChange({kind: "fillPalette", value: invertSectorPalette(theme)})}>
+                      <span aria-hidden="true">⇄</span> Inverter cores
+                    </button>
+                  </div>
+                  <PalettePicker paletteId={theme.id} colors={theme.colors} scale="quantize"
+                    reversed={theme.reversed}
+                    onChange={value => onChange({kind: "fillPalette", value})} />
+                </>
+              ) : (
               <ColorScaleControl
                 field={style.colorField}
-                scale={sectors ? "quantize" : style.colorScale}
+                scale={style.colorScale}
                 paletteId={style.colorPaletteId}
                 palette={style.colorPalette}
                 fields={colorFields}
-                paletteOnly={sectors || layer.type === "heatmap"}
+                paletteOnly={layer.type === "heatmap"}
                 onScaleChange={(value) => onChange({ kind: "fillScale", value })}
                 onPaletteChange={(value) => onChange({ kind: "fillPalette", value })}
               />
+              )}
             </section>
           ) : null}
 

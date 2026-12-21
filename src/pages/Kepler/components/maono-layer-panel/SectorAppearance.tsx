@@ -1,8 +1,9 @@
 import { useId, useState } from "react";
-import type { MapRgbColor } from "../../engine-adapter/types.ts";
+import type { MapPaletteSelection, MapRgbColor } from "../../engine-adapter/types.ts";
 import type { MaonoLayerSnapshot } from "../../integration/keplerBridge";
 import { sectorField } from "../maono-map-shell/sector-filters";
-import { hexToRgb, paletteById } from "./palettes";
+import { units } from "../maono-map-shell/territory-filters";
+import { hexToRgb, sectorPalette } from "./palettes";
 import { opacityToPercent } from "./numeric-control";
 import "./sector-appearance.css";
 
@@ -84,13 +85,41 @@ export function ThinStroke({ width, onChange }: {width: number; onChange: (v: nu
   );
 }
 
+const limit = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 4 });
+
+export function SectorRamp({style, palette}: {
+  style: MaonoLayerSnapshot["style"];
+  palette: MapPaletteSelection;
+}) {
+  if (!style.colorField || style.colorScale !== "quantize") return null;
+  if (!style.sectorDomain || palette.colors.length < 2) {
+    return <small className="maono-style-help">Escala indisponível. Confira o indicador e a paleta.</small>;
+  }
+  const [min, max] = style.sectorDomain;
+  const unit = units[style.colorField as keyof typeof units];
+  return (
+    <div className="maono-sector-ramp" aria-live="polite">
+      <div className="maono-sector-ramp__strip" aria-hidden="true">
+        {palette.colors.map((color, i) => <span key={i} style={{backgroundColor: color}} />)}
+      </div>
+      <div className="maono-sector-ramp__bounds">
+        <b title={String(min)}>{limit.format(min)}</b>
+        <span>{unit}</span>
+        <b title={String(max)}>{limit.format(max)}</b>
+      </div>
+      <small>Intervalos iguais · Base completa · {palette.reversed ? "Cores invertidas" : "Ordem original"}</small>
+    </div>
+  );
+}
+
 export function SectorAppearanceSummary({style}: {style: MaonoLayerSnapshot["style"]}) {
   const field = style.colorField;
-  const palette = paletteById(style.colorPaletteId);
+  const palette = field ? sectorPalette(style.colorPalette, style.colorPaletteReversed) : null;
   const fill = field ? sectorField(field)?.label ?? field : hex(style.color);
   return (
     <section className="maono-detail-card maono-sector-read" aria-label="Aparência dos setores">
       <strong>Aparência dos setores</strong>
+      {palette && <SectorRamp style={style} palette={palette} />}
       <dl>
         <dt>{field ? "Indicador" : "Cor fixa"}</dt>
         <dd>{!field && <span style={{background: fill}} />}{fill}</dd>

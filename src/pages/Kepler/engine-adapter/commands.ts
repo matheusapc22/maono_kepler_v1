@@ -219,7 +219,10 @@ function paletteSelection(
   if (kind !== "sequential" && kind !== "divergent" && kind !== "categorical") {
     fail("COMMAND_INVALID", "O tipo da paleta deve ser sequential, divergent ou categorical.");
   }
-  return {id, label, kind, colors: colorPalette(value.colors)};
+  if (value.reversed !== undefined && typeof value.reversed !== "boolean") {
+    fail("COMMAND_INVALID", "O sentido da paleta é inválido.");
+  }
+  return {id, label, kind, colors: colorPalette(value.colors), ...(value.reversed ? {reversed: true} : {})};
 }
 
 function colorScale(value: unknown, field = "Escala de cor"): MapColorScale {
@@ -843,9 +846,11 @@ export function createKeplerEngineCommands(
       channel === "stroke" ? "strokeColorRange" : "colorRange";
     const selection = paletteSelection(value);
     const currentRange = readValue(layerVisConfigRecord(layer), property);
+    const sectors = channel === "fill" && readValue(layer, "type") === "vectorTile";
     const currentId = String(readValue(currentRange, "name") ?? "").replace(/^maono:/, "");
     if (
       currentId === selection.id &&
+      (!sectors || (readValue(currentRange, "reversed") === true) === Boolean(selection.reversed)) &&
       colorsEqual(currentPalette(layer, property), selection.colors)
     ) {
       return NO_CHANGE;
@@ -863,6 +868,7 @@ export function createKeplerEngineCommands(
         type: keplerPaletteType,
         category: "Maõno",
         colors: selection.colors,
+        ...(sectors && selection.reversed ? {reversed: true} : {}),
       },
     }));
   }

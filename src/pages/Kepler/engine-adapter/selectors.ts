@@ -1,7 +1,7 @@
 import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
-import { layerStyleCompatibilityForType } from "./layer-style-management.ts";
+import { isIbgeColorField, layerStyleCompatibilityForType } from "./layer-style-management.ts";
 import type {
   KeplerEngineState,
   MapBasemapSnapshot,
@@ -210,19 +210,35 @@ export function layerStyleCompatibility(layer: unknown, datasets: unknown) {
   return layerStyleCompatibilityForType(type, dataId, dataset);
 }
 
+// Only the two published bounds may leave the live dataset. Never infer
+// limits from the subset currently visible, the viewport or a saved filter.
+function sectorDomain(datasets: unknown, name: string | null): readonly [number, number] | undefined {
+  const dataset = readValue(datasets, IBGE_ID);
+  if (!name || !ibgeRef(dataset)) return;
+  const field = collectionToArray(readValue(dataset, "fields"))
+    .find(f => readValue(f, "name") === name);
+  const normalized = normalizedField(field);
+  if (!normalized || !isIbgeColorField(normalized)) return;
+  const limits = readValue(readValue(field, "filterProps"), "domain");
+  if (Array.isArray(limits) && limits.length === 2 && limits.every(Number.isFinite)
+    && limits[0] >= 0 && limits[0] < limits[1]) return [limits[0], limits[1]];
+}
+
 function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
   const config = toPlainRecord(readValue(layer, "config"));
   const visConfig = toPlainRecord(config.visConfig);
   const layerType = String(readValue(layer, "type") ?? "");
   const sectors = layerType === "vectorTile" && config.dataId === IBGE_ID;
+  const colorField = normalizedFieldName(config.colorField ?? readValue(layer, "colorField"));
 
   return {
     fillEnabled: sectors || visConfig.filled !== false,
     opacity: finiteNumber(visConfig.opacity, 0.8, 0, 1),
     color: normalizedColor(config.color),
-    colorField: normalizedFieldName(
-      config.colorField ?? readValue(layer, "colorField"),
-    ),
+    colorField,
+    ...(sectors && colorField ? {sectorDomain: sectorDomain(datasets, colorField)} : {}),
+    ...(sectors && readValue(visConfig.colorRange, "reversed") === true
+      ? {colorPaletteReversed: true} : {}),
     colorScale: normalizedColorScale(config.colorScale ?? visConfig.colorScale),
     colorPalette: normalizedPalette(visConfig.colorRange),
     colorPaletteId: normalizedPaletteId(visConfig.colorRange),

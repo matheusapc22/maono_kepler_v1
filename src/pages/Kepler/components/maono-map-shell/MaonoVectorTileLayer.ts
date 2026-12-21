@@ -1,4 +1,5 @@
 import { VectorTileLayer } from "@kepler.gl/layers";
+import { paletteById } from "../maono-layer-panel/palettes";
 import { ibgeRef, IBGE_ID } from "./ibge-id";
 import { loadSectorTile } from "./ibge-tiles";
 import type { Territory } from "./territory-selection";
@@ -51,7 +52,12 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
     const ref = ibgeRef(dataset);
     if (!ref) return super.setInitialLayerConfig(dataset);
     this.updateLayerConfig({ color: [34, 173, 164], colorField: null });
+    // The initial fill stays fixed. The first numeric indicator uses a
+    // sequential palette, without replacing a restored project's colors.
+    const fire = paletteById("fire")!;
     this.updateLayerVisConfig({ opacity: 0.6, stroked: true, strokeColor: [11, 79, 91],
+      dynamicColor: false,
+      colorRange: { name: "maono:" + fire.id, type: "sequential", category: "Maõno", colors: [...fire.colors] },
       strokeWidth: 1, strokeOpacity: 0.95 });
     this.config.uniqueIdField = "cd_setor";
     return this;

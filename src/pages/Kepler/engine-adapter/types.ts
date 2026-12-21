@@ -31,6 +31,7 @@ export type MapPaletteSelection = {
   label: string;
   kind: MapPaletteKind;
   colors: string[];
+  reversed?: boolean;
 };
 export type MapOverlayBlendingMode = "normal" | "screen" | "darken";
 
@@ -131,6 +132,8 @@ export type MapLayerStyle = {
   colorScale: MapColorScale | null;
   colorPalette: string[];
   colorPaletteId: string | null;
+  colorPaletteReversed?: boolean;
+  sectorDomain?: readonly [number, number];
   strokeEnabled: boolean;
   strokeColor: MapRgbColor;
   strokeColorField: string | null;

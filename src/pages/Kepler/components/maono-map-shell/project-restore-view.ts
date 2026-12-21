@@ -27,6 +27,12 @@ export function prepareTerritoryView(saved: unknown, vis: Runtime) {
   const { index, tooltip, split } = input as ProjectPresentation;
   check(Array.isArray(state.layers) && Array.isArray(project.datasets));
   const layer = object(state.layers[index]);
+  // This detached copy is about to enter the tile renderer. In the Maõno
+  // catalog the scale belongs to the publication, even on a legacy project.
+  const appearance = object(layer.config).visConfig;
+  if (appearance && object(appearance).dynamicColor === true) {
+    object(appearance).dynamicColor = false;
+  }
   const id = String(layer.id);
   const local = state.layers.map(row => object(row).id);
   local.splice(index, 1);
