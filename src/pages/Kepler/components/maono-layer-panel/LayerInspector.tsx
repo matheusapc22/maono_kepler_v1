@@ -15,6 +15,7 @@ import LayerStyleEditor, {
   type LayerStyleChange,
 } from "./LayerStyleEditor";
 import PointSpatialGroupingSection from "./PointSpatialGroupingSection";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
 
 type Props = {
   layer: MaonoLayerSnapshot | null;
@@ -64,6 +65,7 @@ export default function LayerInspector({
 
   const activeLayer = layer;
   const datasetId = activeLayer.dataIds[0] ?? null;
+  const sectors = activeLayer.type === "vectorTile" && datasetId === IBGE_ID;
   const dataset =
     datasets.find((candidate) => candidate.id === datasetId) ?? null;
   const structure = activeLayer.structure;
@@ -71,7 +73,7 @@ export default function LayerInspector({
     ...structure.requiredColumns,
     ...structure.optionalColumns,
   ];
-  const grouping = (
+  const grouping = sectors ? null : (
     <PointSpatialGroupingSection
       layerId={activeLayer.id}
       editable={canEditStructure || canEditStyle}
@@ -122,7 +124,7 @@ export default function LayerInspector({
           <p className="maono-layer-inspector__notice">
             Modo de visualização: a aparência permanece somente leitura.
           </p>
-          <details className="maono-progressive-section">
+          {grouping ? <details className="maono-progressive-section">
             <summary>
               <span>
                 <strong>Dimensão e agrupamento</strong>
@@ -130,7 +132,7 @@ export default function LayerInspector({
               <LayerPanelIcon name="chevron-down" />
             </summary>
             <div className="maono-progressive-section__content">{grouping}</div>
-          </details>
+          </details> : null}
         </>
       )}
 
@@ -138,12 +140,16 @@ export default function LayerInspector({
         <summary>
           <span>
             <strong>Dados</strong>
-            <small>Dataset e campos geográficos</small>
+            <small>{sectors ? "Fonte e geometria dos setores" : "Dataset e campos geográficos"}</small>
           </span>
           <LayerPanelIcon name="chevron-down" />
         </summary>
         <div className="maono-progressive-section__content">
-          {structure.supported ? (
+          {sectors ? (
+            <p className="maono-layer-inspector__notice">
+              IBGE · Censo 2022. A fonte e os limites dos setores são definidos pela biblioteca.
+            </p>
+          ) : structure.supported ? (
             <section className="maono-layer-structure" aria-label="Estrutura da camada">
               <label className="maono-style-field">
                 <span>Dataset associado</span>
@@ -156,7 +162,7 @@ export default function LayerInspector({
                   <option value="" disabled>
                     Selecione um dataset
                   </option>
-                  {datasets.map((candidate) => (
+                  {datasets.filter((candidate) => candidate.id !== IBGE_ID).map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>
                       {candidate.label}
                     </option>

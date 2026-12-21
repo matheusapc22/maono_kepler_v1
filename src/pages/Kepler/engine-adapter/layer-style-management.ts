@@ -1,3 +1,4 @@
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import type {
   MapColorScale,
   MapDatasetField,
@@ -40,9 +41,37 @@ export function managedStyleType(value: string): MapManagedLayerType | null {
     : null;
 }
 
+// Only indicators in the published MVT schema have a fixed numeric domain.
+export function isIbgeColorField(field: Pick<MapDatasetField, "name" | "type">) {
+  return ((field.name === "populacao" || field.name === "domicilios") && field.type === "integer") ||
+    ((field.name === "area_km2" || field.name === "densidade") && field.type === "real");
+}
+
 export function layerStyleCompatibilityForType(
   value: string,
+  dataId?: unknown,
+  dataset?: unknown,
 ): MapLayerStyleCompatibility {
+  // A generic vector tile (or a saved label alone) cannot opt in. The
+  // authorized live dataset must have been reattached by the IBGE bridge.
+  if (value === "vectorTile" && dataId === IBGE_ID && ibgeRef(dataset)) {
+    return {
+      supported: true,
+      fixedColor: true,
+      colorField: true,
+      colorScale: true,
+      palette: true,
+      opacity: true,
+      fill: true,
+      stroke: true,
+      strokeField: false,
+      radius: false,
+      radiusField: false,
+      radiusRange: false,
+      clusterRadius: false,
+      heatmapRadius: false,
+    };
+  }
   const type = managedStyleType(value);
 
   if (type === "point") {

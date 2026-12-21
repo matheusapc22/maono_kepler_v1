@@ -202,11 +202,35 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
     (!scene.mapState.isSplit || vis.splitMaps.some(map=>map.layers[layer.id]))));
   if (!items.length) return;
   const w=Math.min(284,width-32);
-  ctx.fillStyle="rgba(7,15,25,.93)";ctx.beginPath();ctx.roundRect(16,16,w,45+items.length*26,10);ctx.fill();
+  const ramp=items.map(({config})=>config.dataId===IBGE_ID && config.colorField
+    ? scene.territory.metadata.fields.find(f=>f.name===config.colorField?.name) : undefined);
+  const nScale=ramp.filter(Boolean).length;
+  ctx.fillStyle="rgba(7,15,25,.93)";ctx.beginPath();ctx.roundRect(16,16,w,45+items.length*26+56*nScale,10);ctx.fill();
   ctx.fillStyle="#fff";ctx.font="600 14px system-ui,sans-serif";ctx.fillText("Legenda",32,42);
   ctx.font="13px system-ui,sans-serif";
+  let offset=0;
   items.forEach(({config,type},i)=>{
-    const y=65+i*26;
+    const y=65+i*26+offset;
+    const indicator=ramp[i];
+    if(indicator) {
+      const colors:unknown[] = config.visConfig.colorRange?.colors ?? [];
+      if(!colors.length || config.colorScale!=="quantize")throw new Error("PNG_THEME");
+      ctx.fillStyle="#f5f7fa";ctx.fillText(config.label,32,y,w-32);
+      ctx.save();
+      ctx.font="12px system-ui,sans-serif";
+      ctx.fillStyle="#cedde1";ctx.fillText(indicator.label+" · "+indicator.unit,32,y+17,w-32);
+      colors.forEach((color,j)=>{
+        const x=(i:number)=>32+Math.round((w-32)*i/colors.length);
+        ctx.fillStyle=Array.isArray(color)?"rgb("+color.slice(0,3).join(",")+")":String(color);
+        ctx.fillRect(x(j),y+25,x(j+1)-x(j),11);
+      });
+      const number=new Intl.NumberFormat("pt-BR",{maximumFractionDigits:4});
+      ctx.fillStyle="#f5f7fa";ctx.fillText(number.format(indicator.min),32,y+52,(w-36)/2);
+      ctx.textAlign="right";ctx.fillText(number.format(indicator.max),w,y+52,(w-36)/2);
+      ctx.restore();
+      offset+=56;
+      return;
+    }
     ctx.fillStyle="rgb("+config.color.slice(0,3).join(",")+")";
     if (type==="point") {ctx.beginPath();ctx.arc(38,y,5,0,Math.PI*2);ctx.fill();}
     else ctx.fillRect(32,y-5,12,10);

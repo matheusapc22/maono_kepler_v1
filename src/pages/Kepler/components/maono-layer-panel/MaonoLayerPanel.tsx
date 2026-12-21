@@ -504,9 +504,9 @@ export default function MaonoLayerPanel() {
               datasets={datasets}
               canToggle={Boolean(capabilities?.toggleLayerVisibility)}
               canRename={canRename}
-              canDuplicate={Boolean(capabilities?.duplicateLayer)}
+              canDuplicate={Boolean(capabilities?.duplicateLayer) && !activeLayer.dataIds.includes(IBGE_ID)}
               canRemove={Boolean(capabilities?.removeLayer)}
-              canExport={activeLayer.dataIds.length === 1}
+              canExport={activeLayer.dataIds.length === 1 && activeLayer.dataIds[0] !== IBGE_ID}
               canEditStructure={canEditStructure}
               canEditStyle={canEditStyle}
               layerBlending={basemap.blending.layers}
@@ -546,7 +546,7 @@ export default function MaonoLayerPanel() {
                 </label>
                 {capabilities?.createLayer ? (
                   <AddLayerMenu
-                    datasets={datasets}
+                    datasets={datasets.filter((dataset) => dataset.id !== IBGE_ID)}
                     onCreate={createLayer}
                     onImport={openDataImport}
                   />

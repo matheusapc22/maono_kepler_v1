@@ -34,9 +34,18 @@ export type Panel = Frame["views"][number];
 // Kepler layers are class instances. Keep their native accessors and immutable
 // data columns. Each panel gets its own instance fields and style configuration.
 export function forkLayer<T extends {config:object}>(layer:T):T {
-  return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{
-    config:structuredClone(layer.config)
-  });
+  const config = layer.config as {dataId?: string; colorField?: {valueAccessor?: unknown}};
+  const field = config.colorField;
+  // KeplerTable adds a function to each field at runtime. Clone its data and
+  // keep the read accessor in memory only, including on the second panel fork.
+  if (config.dataId === IBGE_ID && typeof field?.valueAccessor === "function") {
+    const {valueAccessor, ...description} = field;
+    const copy = structuredClone({...config, colorField:description});
+    return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{
+      config:{...copy,colorField:{...copy.colorField,valueAccessor}}
+    });
+  }
+  return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{config:structuredClone(layer.config)});
 }
 
 export function currentMap(root:unknown) {

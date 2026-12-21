@@ -1,4 +1,4 @@
-import { ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
 import { layerStyleCompatibilityForType } from "./layer-style-management.ts";
@@ -183,7 +183,7 @@ function visualChannel(
   };
 }
 
-function layerCompatibility(type: string): MapLayerCompatibility {
+function layerCompatibility(type: string, sectors: boolean): MapLayerCompatibility {
   const normalized = type.toLocaleLowerCase();
   const pointLike = ["point", "cluster", "heatmap"].includes(normalized);
 
@@ -191,10 +191,10 @@ function layerCompatibility(type: string): MapLayerCompatibility {
     supportsColumns: ["point", "cluster", "heatmap", "geojson"].includes(
       normalized,
     ),
-    supportsFill: ["point", "cluster", "heatmap", "geojson", "polygon"].includes(
+    supportsFill: sectors || ["point", "cluster", "heatmap", "geojson", "polygon"].includes(
       normalized,
     ),
-    supportsStroke: ["point", "geojson", "polygon", "line", "arc"].includes(
+    supportsStroke: sectors || ["point", "geojson", "polygon", "line", "arc"].includes(
       normalized,
     ),
     supportsRadius: pointLike,
@@ -203,7 +203,14 @@ function layerCompatibility(type: string): MapLayerCompatibility {
   };
 }
 
-function layerStyle(layer: any): MapLayerStyle {
+export function layerStyleCompatibility(layer: unknown, datasets: unknown) {
+  const type = String(readValue(layer, "type") ?? "");
+  const dataId = readValue(readValue(layer, "config"), "dataId");
+  const dataset = dataId === IBGE_ID ? readValue(datasets, IBGE_ID) : undefined;
+  return layerStyleCompatibilityForType(type, dataId, dataset);
+}
+
+function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
   const config = toPlainRecord(readValue(layer, "config"));
   const visConfig = toPlainRecord(config.visConfig);
   const layerType = String(readValue(layer, "type") ?? "");
@@ -261,7 +268,7 @@ function layerStyle(layer: any): MapLayerStyle {
             ? null
             : finiteNumber(visConfig.radius, 20, 0)
           : finiteNumber(visConfig.heatmapRadius, 20, 0),
-    compatibility: layerStyleCompatibilityForType(layerType),
+    compatibility: layerStyleCompatibility(layer, datasets),
   };
 }
 
@@ -290,12 +297,14 @@ export function normalizeKeplerLayers(
   value: unknown,
   layerOrder?: unknown,
   selectedLayerId: string | null = null,
+  datasets?: unknown,
 ): MapLayerSummary[] {
   return orderedLayers(value, layerOrder).map((layer, order) => {
     const config = toPlainRecord(readValue(layer, "config"));
     const visConfig = toPlainRecord(config.visConfig);
     const id = layerId(layer);
     const type = String(readValue(layer, "type") || "layer");
+    const style = layerStyle(layer, datasets);
 
     return {
       id,
@@ -306,7 +315,7 @@ export function normalizeKeplerLayers(
       isVisible: config.isVisible !== false,
       dataIds: normalizedDataIds(config.dataId ?? readValue(layer, "dataId")),
       columns: layerColumns(config),
-      style: layerStyle(layer),
+      style,
       visualChannels: {
         color: visualChannel(layer, "colorField", config.colorScale ?? visConfig.colorScale),
         strokeColor: visualChannel(
@@ -317,7 +326,7 @@ export function normalizeKeplerLayers(
         size: visualChannel(layer, "sizeField", config.sizeScale ?? visConfig.sizeScale),
         height: visualChannel(layer, "heightField", config.heightScale ?? visConfig.heightScale),
       },
-      compatibility: layerCompatibility(type),
+      compatibility: layerCompatibility(type, type === "vectorTile" && style.compatibility.supported),
       structure: layerStructureForType(type),
     };
   });
@@ -1193,6 +1202,8 @@ function visStateSlice(visState: any) {
   const layers = normalizeKeplerLayers(
     rawLayers,
     readValue(visState, "layerOrder"),
+    null,
+    readValue(visState, "datasets"),
   );
   const visibleLayerIds = layers
     .filter((layer) => layer.isVisible)

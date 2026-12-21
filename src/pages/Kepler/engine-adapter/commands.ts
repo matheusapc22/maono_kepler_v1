@@ -36,8 +36,8 @@ import {
 import {
   colorsEqual,
   defaultScaleForDatasetField,
+  isIbgeColorField,
   layerBlendingMode,
-  layerStyleCompatibilityForType,
   normalizePalette,
   numericRange,
   overlayBlendingMode,
@@ -59,6 +59,7 @@ import {
   findRawFilter,
   findRawLayer,
   firstFilterableDataset,
+  layerStyleCompatibility,
   normalizeKeplerDatasets,
   normalizeKeplerLayers,
   readValue,
@@ -794,6 +795,11 @@ export function createKeplerEngineCommands(
     return readValue(layerConfigRecord(layer), "visConfig") ?? {};
   }
 
+  // Resolve again for each action, including after filters remount the tiles.
+  function styleFor(layer: unknown) {
+    return layerStyleCompatibility(layer, readValue(selectKeplerVisState(getState()), "datasets"));
+  }
+
   function sameScalar(left: unknown, right: unknown) {
     return Object.is(left, right) || String(left ?? "") === String(right ?? "");
   }
@@ -1177,7 +1183,7 @@ export function createKeplerEngineCommands(
     setLayerOpacity(layerId, opacity) {
       return run("setLayerOpacity", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).opacity) {
+        if (!styleFor(layer).opacity) {
           fail("UNSUPPORTED", "Este tipo de camada não expõe opacidade no painel Maõno.");
         }
         return updateVisConfig(layerId, {
@@ -1189,7 +1195,7 @@ export function createKeplerEngineCommands(
     setFixedColor(layerId, color) {
       return run("setFixedColor", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).fixedColor) {
+        if (!styleFor(layer).fixedColor) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita cor fixa.");
         }
         const next = rgbColor(color);
@@ -1202,7 +1208,7 @@ export function createKeplerEngineCommands(
     setColorField(layerId, fieldName) {
       return run("setColorField", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).colorField) {
+        if (!styleFor(layer).colorField) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita campo de cor.");
         }
         const config = layerConfigRecord(layer);
@@ -1231,9 +1237,16 @@ export function createKeplerEngineCommands(
             `O campo ${fieldName} não existe no dataset da camada.`,
           );
         }
-        if (currentName === normalizedFieldName) return NO_CHANGE;
-
-        const scale = defaultScaleForField(field);
+        const sectors = readValue(layer, "type") === "vectorTile";
+        if (sectors && !isIbgeColorField(datasetFieldSummary(field))) {
+          fail("COMMAND_INVALID", "Escolha um indicador numérico dos setores do IBGE.");
+        }
+        // The MVT metadata gives min/max, not an ordered set of values. A
+        // quantile scale would change the meaning of colors between tiles.
+        const scale = sectors ? "quantize" : defaultScaleForField(field);
+        if (currentName === normalizedFieldName && (!sectors || readValue(config, "colorScale") === scale)) {
+          return NO_CHANGE;
+        }
         dispatchKepler(
           layerVisualChannelConfigChange(
             layer,
@@ -1247,13 +1260,17 @@ export function createKeplerEngineCommands(
     setColorScale(layerId, scale) {
       return run("setColorScale", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).colorScale) {
+        if (!styleFor(layer).colorScale) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita escala de cor configurável.");
         }
         const nextScale = colorScale(scale);
         const field = readValue(layerConfigRecord(layer), "colorField");
         if (!field) {
           fail("COMMAND_INVALID", "Selecione um campo de cor antes de alterar a escala.");
+        }
+        if (readValue(layer, "type") === "vectorTile" &&
+            (nextScale !== "quantize" || !isIbgeColorField(datasetFieldSummary(field)))) {
+          fail("COMMAND_INVALID", "Use intervalos iguais para o indicador dos setores do IBGE.");
         }
         ensureScaleSupportsRawField(nextScale, field, "A escala de cor");
         const currentScale = String(readValue(layerConfigRecord(layer), "colorScale") ?? "");
@@ -1271,7 +1288,7 @@ export function createKeplerEngineCommands(
     setColorPalette(layerId, colors) {
       return run("setColorPalette", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).palette) {
+        if (!styleFor(layer).palette) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita paleta de cor.");
         }
         return setPalette(layerId, colors, "fill");
@@ -1281,7 +1298,7 @@ export function createKeplerEngineCommands(
     setFillEnabled(layerId, enabled) {
       return run("setFillEnabled", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).fill) {
+        if (!styleFor(layer).fill || readValue(layer, "type") === "vectorTile") {
           fail("UNSUPPORTED", "Este tipo de camada não possui preenchimento configurável.");
         }
         return updateVisConfig(layerId, { filled: Boolean(enabled) });
@@ -1291,7 +1308,7 @@ export function createKeplerEngineCommands(
     setStrokeEnabled(layerId, enabled) {
       return run("setStrokeEnabled", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).stroke) {
+        if (!styleFor(layer).stroke) {
           fail("UNSUPPORTED", "Este tipo de camada não possui contorno configurável.");
         }
         const property =
@@ -1305,7 +1322,7 @@ export function createKeplerEngineCommands(
     setStrokeColor(layerId, color) {
       return run("setStrokeColor", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).stroke) {
+        if (!styleFor(layer).stroke) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita cor de contorno.");
         }
         const next = rgbColor(color, "Cor do contorno");
@@ -1318,7 +1335,7 @@ export function createKeplerEngineCommands(
     setStrokeColorField(layerId, fieldName) {
       return run("setStrokeColorField", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).strokeField) {
+        if (!styleFor(layer).strokeField) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita campo de cor do contorno.");
         }
         const config = layerConfigRecord(layer);
@@ -1366,7 +1383,7 @@ export function createKeplerEngineCommands(
     setStrokeColorScale(layerId, scale) {
       return run("setStrokeColorScale", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).strokeField) {
+        if (!styleFor(layer).strokeField) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita escala de contorno.");
         }
         const nextScale = colorScale(scale, "Escala de cor do contorno");
@@ -1390,7 +1407,7 @@ export function createKeplerEngineCommands(
     setStrokeColorPalette(layerId, colors) {
       return run("setStrokeColorPalette", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).stroke) {
+        if (!styleFor(layer).strokeField) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita paleta de contorno.");
         }
         return setPalette(layerId, colors, "stroke");
@@ -1400,8 +1417,9 @@ export function createKeplerEngineCommands(
     setStrokeOpacity(layerId, opacity) {
       return run("setStrokeOpacity", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (String(readValue(layer, "type") ?? "") !== "geojson") {
-          fail("UNSUPPORTED", "A opacidade de contorno foi confirmada somente para GeoJSON.");
+        const type = readValue(layer, "type");
+        if (type !== "geojson" && !(type === "vectorTile" && styleFor(layer).stroke)) {
+          fail("UNSUPPORTED", "Este tipo de camada não aceita opacidade de contorno.");
         }
         return updateVisConfig(layerId, {
           strokeOpacity: boundedNumber(opacity, "Opacidade do contorno", 0, 1),
@@ -1412,11 +1430,16 @@ export function createKeplerEngineCommands(
     setStrokeWidth(layerId, width) {
       return run("setStrokeWidth", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).stroke) {
+        if (!styleFor(layer).stroke) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita espessura de contorno.");
         }
+        const sectors = readValue(layer, "type") === "vectorTile";
+        // Kepler's MVT accessor treats width 0 as its 1 px default. The
+        // separate "stroked" switch is the reliable way to hide a line.
         return updateVisConfig(layerId, {
-          thickness: boundedNumber(width, "Espessura do contorno", 0, 100),
+          [sectors ? "strokeWidth" : "thickness"]: boundedNumber(
+            width, "Espessura do contorno", sectors ? 0.1 : 0, sectors ? 10 : 100,
+          ),
         });
       });
     },
@@ -1424,7 +1447,7 @@ export function createKeplerEngineCommands(
     setPointRadius(layerId, radius) {
       return run("setPointRadius", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).radius) {
+        if (!styleFor(layer).radius) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita raio fixo.");
         }
         return updateVisConfig(layerId, {
@@ -1436,7 +1459,7 @@ export function createKeplerEngineCommands(
     setRadiusField(layerId, fieldName) {
       return run("setRadiusField", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).radiusField) {
+        if (!styleFor(layer).radiusField) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita raio orientado por campo.");
         }
         const config = layerConfigRecord(layer);
@@ -1483,7 +1506,7 @@ export function createKeplerEngineCommands(
     setLayerRadiusRange(layerId, range) {
       return run("setLayerRadiusRange", "editLayerStyle", () => {
         const layer = requireLayer(layerId);
-        if (!layerStyleCompatibilityForType(String(readValue(layer, "type") ?? "")).radiusRange) {
+        if (!styleFor(layer).radiusRange) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita faixa de raio.");
         }
         const type = String(readValue(layer, "type") ?? "");

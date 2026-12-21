@@ -8,6 +8,7 @@ import {
   LAYER_BLENDING_MODES,
   OVERLAY_BLENDING_MODES,
   fieldKind,
+  isIbgeColorField,
   scalesForField,
 } from "../../engine-adapter/layer-style-management.ts";
 import type {
@@ -34,6 +35,8 @@ import PanelHint from "./PanelHint";
 import LayerPanelIcon from "./LayerPanelIcon";
 import RangeControl from "./SliderNumberControl";
 import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { sectorField } from "../maono-map-shell/sector-filters";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
   quantile: "Quantile (distribuição)",
@@ -207,12 +210,14 @@ function FieldSelect({
   field,
   fields,
   emptyLabel,
+  sectorLabels = false,
   onChange,
 }: {
   label: string;
   field: string | null;
   fields: MaonoDatasetSnapshot["fields"];
   emptyLabel: string;
+  sectorLabels?: boolean;
   onChange: (value: string | null) => void;
 }) {
   return (
@@ -225,7 +230,7 @@ function FieldSelect({
         <option value="">{emptyLabel}</option>
         {fields.map((candidate) => (
           <option key={candidate.name} value={candidate.name}>
-            {candidate.name}
+            {sectorLabels ? sectorField(candidate.name)?.label : candidate.name}
           </option>
         ))}
       </MaonoSelect>
@@ -312,6 +317,8 @@ export default function LayerStyleEditor({
     [fields],
   );
   const compatibility = style.compatibility;
+  const sectors = layer.type === "vectorTile" && layer.dataIds[0] === IBGE_ID;
+  const colorFields = sectors ? fields.filter(isIbgeColorField) : fields;
   const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? "")
     ? (layerBlending as MapLayerBlendingMode)
     : "normal";
@@ -327,7 +334,9 @@ export default function LayerStyleEditor({
   if (!compatibility.supported) {
     return (
       <p className="maono-layer-inspector__notice">
-        O estilo deste tipo continua disponível no configurador nativo do Kepler.
+        {sectors
+          ? "A edição de cores requer uma consulta ativa dos setores do IBGE."
+          : "O estilo deste tipo continua disponível no configurador nativo do Kepler."}
       </p>
     );
   }
@@ -377,11 +386,13 @@ export default function LayerStyleEditor({
           <div className="maono-style-essential-color">
             <div className="maono-style-inline-heading">
               <span>Preenchimento</span>
-              <Toggle
-                checked={style.fillEnabled}
-                label="Ativar preenchimento"
-                onChange={(value) => onChange({ kind: "fillEnabled", value })}
-              />
+              {!sectors ? (
+                <Toggle
+                  checked={style.fillEnabled}
+                  label="Ativar preenchimento"
+                  onChange={(value) => onChange({ kind: "fillEnabled", value })}
+                />
+              ) : null}
             </div>
 
             {style.fillEnabled ? (
@@ -402,11 +413,12 @@ export default function LayerStyleEditor({
                   </label>
                 ) : null}
 
-                {compatibility.colorField && fields.length ? (
+                {compatibility.colorField && colorFields.length ? (
                   <FieldSelect
                     label="Colorir por"
                     field={style.colorField}
-                    fields={fields}
+                    fields={colorFields}
+                    sectorLabels={sectors}
                     emptyLabel="Cor fixa"
                     onChange={(value) => onChange({ kind: "fillField", value })}
                   />
@@ -417,7 +429,7 @@ export default function LayerStyleEditor({
         ) : null}
       </section>
 
-      <details className="maono-detail-section">
+      <details className="maono-detail-section" open={sectors && style.colorField ? true : undefined}>
         <summary>
           <span>
             <strong>Aparência</strong>
@@ -437,13 +449,18 @@ export default function LayerStyleEditor({
                       : "Escala do preenchimento"}
                 </strong>
               </header>
+              {sectors ? (
+                <p className="maono-layer-inspector__notice">
+                  Intervalos iguais. As faixas de cor usam os limites da base completa.
+                </p>
+              ) : null}
               <ColorScaleControl
                 field={style.colorField}
-                scale={style.colorScale}
+                scale={sectors ? "quantize" : style.colorScale}
                 paletteId={style.colorPaletteId}
                 palette={style.colorPalette}
-                fields={fields}
-                paletteOnly={layer.type === "heatmap"}
+                fields={colorFields}
+                paletteOnly={sectors || layer.type === "heatmap"}
                 onScaleChange={(value) => onChange({ kind: "fillScale", value })}
                 onPaletteChange={(value) => onChange({ kind: "fillPalette", value })}
               />
@@ -492,7 +509,7 @@ export default function LayerStyleEditor({
                     />
                   ) : null}
 
-                  {style.strokeColorField ? (
+                  {style.strokeColorField && !sectors ? (
                     <ColorScaleControl
                       field={style.strokeColorField}
                       scale={style.strokeColorScale}
@@ -507,14 +524,14 @@ export default function LayerStyleEditor({
                   <RangeControl
                     label="Espessura"
                     value={style.strokeWidth}
-                    minimum={0}
-                    maximum={100}
+                    minimum={sectors ? 0.1 : 0}
+                    maximum={sectors ? 10 : 100}
                     step={0.1}
                     suffix=" px"
                     onCommit={(value) => onChange({ kind: "strokeWidth", value })}
                   />
 
-                  {layer.type === "geojson" ? (
+                  {layer.type === "geojson" || sectors ? (
                     <RangeControl
                       label="Opacidade do contorno"
                       value={opacityToPercent(style.strokeOpacity)}
@@ -652,7 +669,7 @@ export default function LayerStyleEditor({
         </details>
       ) : null}
 
-      <details className="maono-detail-section">
+      {!sectors ? <details className="maono-detail-section">
         <summary>
           <span>
             <strong>Avançado</strong>
@@ -702,7 +719,7 @@ export default function LayerStyleEditor({
           </label>
 
         </div>
-      </details>
+      </details> : null}
 
       <span className="maono-style-palette-catalog" hidden>
         {MAONO_LAYER_PALETTES.length} paletas Maõno disponíveis
