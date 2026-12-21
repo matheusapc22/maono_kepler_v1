@@ -44,7 +44,7 @@ export function useTerritorySelection(scope: Scope | null) {
     };
   }, [scope?.generation, reset]);
 
-  async function add(entry: CatalogEntry) {
+  async function add(entry: CatalogEntry, renewal = { used: false }, fitCamera = true) {
     if (!scope || generation.current !== scope.generation || document.hidden || active.current || completed.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -59,7 +59,7 @@ export function useTerritorySelection(scope: Scope | null) {
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (current()) setView({ status: "pending", stage });
-      });
+      }, renewal);
       if (!current()) return;
       setView({ status: "pending", stage: "drawing" });
       deadline.current = window.setTimeout(() => fail(new SelectionError("stale")),
@@ -69,7 +69,23 @@ export function useTerritorySelection(scope: Scope | null) {
         window.clearTimeout(timer);
         completed.current = true;
         setView({ status: "ready", value });
-      }, fail, () => { if (current()) reset(); });
+      }, error => {
+        if (!current()) return;
+        // 404 can mean either an expired state or loss of access. Tear down
+        // this mount and cancel its siblings before a single reauthorization.
+        if (error instanceof SelectionError && error.issue === "stale") {
+          if (renewal.used) {
+            fail(new SelectionError("denied"));
+            return;
+          }
+          const firstScenePending = !completed.current;
+          renewal.used = true;
+          reset();
+          void add(entry, renewal, firstScenePending);
+          return;
+        }
+        fail(error);
+      }, () => { if (current()) reset(); }, fitCamera);
     } catch (error) {
       fail(error);
     }

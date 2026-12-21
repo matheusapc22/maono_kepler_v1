@@ -32,7 +32,7 @@ function dataset(value: Territory, mount: string) {
 }
 
 export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
-  ready: () => void, failed: (error: unknown) => void, removed: () => void) {
+  ready: () => void, failed: (error: unknown) => void, removed: () => void, fitCamera = true) {
   const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
   const initial = map();
   signal.throwIfAborted();
@@ -92,11 +92,11 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     else window.setTimeout(stop, 30000);
     drop();
     const camera = map()?.mapState;
-    if (!drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
+    if (fitCamera && !drawn && camera && camera.longitude === fit.longitude && camera.latitude === fit.latitude && camera.zoom === fit.zoom) {
       store.dispatch(wrapTo("map", updateMap({ longitude, latitude, zoom, pitch, bearing })));
     }
   }, { once: true });
-  store.dispatch(wrapTo("map", updateMap({
+  if (fitCamera) store.dispatch(wrapTo("map", updateMap({
     longitude: fit.longitude, latitude: fit.latitude, zoom: fit.zoom, pitch: 0, bearing: 0,
   })));
   store.dispatch(wrapTo("map", updateVisData(dataset(value, mount), { autoCreateLayers: true, centerMap: false })));

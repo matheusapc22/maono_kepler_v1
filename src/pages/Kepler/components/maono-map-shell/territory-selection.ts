@@ -91,7 +91,7 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
 }
 
 export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal: AbortSignal,
-  stage: (step: Stage) => void): Promise<Territory> {
+  stage: (step: Stage) => void, renewal = { used: false }): Promise<Territory> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
   const { revision, dataset } = entry;
   const analysis = { dataset, revision, mode: "territory" as const };
@@ -121,9 +121,9 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     return data;
   }
 
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     signal.throwIfAborted();
-    stage(attempt ? "renewing" : "checking");
+    stage(renewal.used ? "renewing" : "checking");
     const catalog = await readCatalog(scope.slug, signal);
     signal.throwIfAborted();
     if (catalog.status !== "entry") throw new SelectionError(catalog.status);
@@ -165,7 +165,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     if (failed.length) {
       const other = failed.find(r => !(r.error instanceof SelectionError) || r.error.issue !== "stale");
       if (other) throw other.error;
-      if (attempt === 0) continue;
+      if (!renewal.used) { renewal.used = true; continue; }
       throw new SelectionError("stale");
     }
     const [{ data: totals }, { data: tiles }] = results;
@@ -173,7 +173,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal
     ensure(totals.state_id === id && tiles.state_id === id);
     summary(totals, entry.count);
     source(tiles, meta, base + "tiles/setores/{z}/{x}/{y}.mvt?revision=" + revision + "&state_id=" + id);
-    if (expiresAt <= Date.now() && attempt === 0) continue;
+    if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");
     return { analysis, metadata: meta, summary: totals, source: tiles, expiresAt };
   }

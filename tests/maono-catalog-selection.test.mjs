@@ -114,3 +114,23 @@ test('rejeita indicador não previsto no município',async t=>{
   fixture(t,(k,d)=>{if(k==='metadata')d.regions[0].extra=123});
   await assert.rejects(run(),fail('invalid'));
 });
+
+test('a renovação de MVT e resumo compartilha a única recriação autorizada',async t=>{
+  const calls=fixture(t,key=>key==='summary'?410:undefined);
+  const renewal={used:true};
+  await assert.rejects(prepareTerritory(scope,entry,new AbortController().signal,()=>{},renewal),fail('stale'));
+  assert.deepEqual(calls,['catalog','metadata','states','summary','tilejson']);
+});
+test('a nova autorização para MVT interrompe a leitura se o catálogo recusar acesso',async t=>{
+  const calls=fixture(t,key=>key==='catalog'?404:undefined);
+  await assert.rejects(prepareTerritory(scope,entry,new AbortController().signal,()=>{},{used:true}),fail('denied'));
+  assert.deepEqual(calls,['catalog']);
+});
+test('a renovação do resumo consome também a tentativa da camada',async t=>{
+  const calls=fixture(t,(key,_,n)=>n===1&&key==='summary'?410:undefined);
+  const renewal={used:false};
+  const value=await prepareTerritory(scope,entry,new AbortController().signal,()=>{},renewal);
+  assert.equal(renewal.used,true);
+  assert.equal(calls.filter(k=>k==='states').length,2);
+  assert.equal(value.source.state_id,value.summary.state_id);
+});
