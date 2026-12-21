@@ -7,6 +7,7 @@ import type { TerritorySelection } from "./useTerritorySelection";
 import { getMaonoConfigForSave } from "../../clustering/point-cluster-store";
 import { checkPngAccess, pngSubject, type Decision, type Invitation, type Subject } from "./png-export";
 import { cameraKey,currentMap,invalidateScene,snapshot,type Scene } from "./png-scene";
+import { mapCaptureRenderInputs } from "../../thumbnail/capture-render-generation";
 import { PngPreview } from "./PngPreview";
 import MapShellIcon from "./MapShellIcon";
 import "./png-action.css";
@@ -19,7 +20,7 @@ type Props = {
   closePanel: () => void;
 };
 type Status = Decision | "checking" | "changed";
-type Feedback = { status: Status; scene: string; subject?: Subject; preview?:Scene };
+type Feedback = { status: Status; scene: string; subject?: Subject; preview?:Scene; inputs?:unknown[] };
 const messages = {
   checking: "Verificando o acesso ao projeto e à exportação…",
   denied: "Esta conta não pode exportar imagens neste projeto.",
@@ -122,8 +123,9 @@ export default function PngAction({target, selection, engine, enabled, closePane
         return;
       }
       if (selection.view.status!=="ready") {setFeedback({status:"changed",scene});return;}
-      const preview=snapshot(currentMap(store.getState()),selection.view.value,clicked);
-      setFeedback({status:"ready",scene,subject:clicked,preview});
+      const map=currentMap(store.getState());
+      const preview=snapshot(map,selection.view.value,clicked);
+      setFeedback({status:"ready",scene,subject:clicked,preview,inputs:mapCaptureRenderInputs(map)});
     } catch {
       if (pending.current === owner && !owner.signal.aborted) setFeedback({status:"failed",scene});
     } finally {
@@ -131,6 +133,16 @@ export default function PngAction({target, selection, engine, enabled, closePane
       if (pending.current === owner) pending.current = null;
     }
   }
+  function isCurrent() {
+    if (latest.current!==scene || feedback?.scene!==scene || !feedback.preview || !feedback.inputs ||
+        !dialog.current?.open || document.hidden || !active) return false;
+    const live=currentMap(store.getState());
+    const inputs=mapCaptureRenderInputs(live);
+    return JSON.stringify(inspect())===JSON.stringify(feedback.subject) &&
+      cameraKey(live)===cameraKey(currentMapFromRender) &&
+      feedback.inputs.length===inputs.length && feedback.inputs.every((x,i)=>x===inputs[i]);
+  }
+  const currentMapFromRender=currentMap(store.getState());
   const title = !enabled ? "Exportação não autorizada" : !subject ? "Aguarde um mapa disponível para exportar" : "Exportar PNG";
   return <>
     <button type="button" aria-label="Exportar PNG" aria-haspopup="dialog" aria-expanded={visible}
@@ -146,14 +158,20 @@ export default function PngAction({target, selection, engine, enabled, closePane
         <header><MapShellIcon name="png" /><h2 id="maono-png-title">Exportar PNG</h2></header>
         <div className="maono-png__body" aria-live="polite" aria-busy={status==="checking"}>
           {status==="ready" && feedback?.preview
-            ? <PngPreview scene={feedback.preview} showLegend={!!engine.interaction.legendVisible}/>
+            ? <PngPreview scene={feedback.preview} showLegend={!!engine.interaction.legendVisible}
+                current={isCurrent} close={close}
+                authorize={signal=>checkPngAccess({...target,revision:feedback.preview!.territory.analysis.revision},signal)}
+                stop={decision=>{
+                  setFeedback({status:decision,scene});
+                  if (decision==="expired" || decision==="unavailable") selection.reset();
+                }}/>
             : <p id="maono-png-explanation">{status!=="ready" && messages[status]}</p>}
         </div>
-        <footer>
+        {status!=="ready" && <footer>
           {(status==="failed" || status==="changed") && subject &&
             <button type="button" onClick={()=>void start()}>Verificar novamente</button>}
           <button type="button" onClick={close}>Fechar</button>
-        </footer>
+        </footer>}
       </dialog>,document.body)}
   </>;
 }

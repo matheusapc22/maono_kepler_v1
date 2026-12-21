@@ -7,6 +7,11 @@ import { IBGE_CREDIT, IBGE_ID } from "./ibge-id";
 import { loadSectorTile } from "./ibge-tiles";
 import { forkLayer, type Frame, type Panel, type Scene } from "./png-scene";
 
+import { _Tileset2D } from "@deck.gl/geo-layers/typed";
+import { WebMercatorViewport } from "@deck.gl/core/typed";
+import { captureCameraMatches, type CaptureDeckRuntime } from "../../thumbnail/capture-render-generation";
+import { tilePlan, type Coverage } from "./png-proof";
+
 export function surface(width:number,height:number) {
   const canvas=document.createElement("canvas");
   canvas.width=width; canvas.height=height;
@@ -55,7 +60,14 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
   signal.throwIfAborted();
   const {territory,visState:vis}=scene;
   const layerData=vis.layerData.slice();
-  const waiting=new Set<string>();
+  const options={tileSize:512,zoomOffset:0,extent:territory.metadata.bounds,
+    minZoom:territory.source.minzoom,maxZoom:territory.source.maxzoom};
+  // Plan from the output camera, separately from the renderer and its requests.
+  const planner=new _Tileset2D({...options,getTileData:async()=>null});
+  const indices=planner.getTileIndices({viewport:new WebMercatorViewport({...p,legacyMeterSizes:true}),
+    minZoom:options.minZoom,maxZoom:options.maxZoom,zRange:null});
+  planner.finalize();
+  const plans:ReturnType<typeof tilePlan>[]=[];
   let fail:(error:unknown)=>void=()=>{};
   const layers=vis.layers.map((original,i)=>{
     const layer=forkLayer(original);
@@ -66,15 +78,23 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
       layer.renderLayer=()=>[];
       return layer;
     }
-    waiting.add(layer.id);
+    if (plans.length) throw new Error("PNG_MULTIPLE_IBGE");
+    const plan=tilePlan(indices);
+    plans.push(plan);
     layer.renderLayer=VectorTileLayer.prototype.renderLayer;
-    layer.onViewportLoad=(tiles)=>{
-      if (tiles.every(t=>Array.isArray((t.content as {features?:unknown[]}|undefined)?.features))) waiting.delete(layer.id);
+    layer.onViewportLoad=tiles=>{
+      try {plan.select(tiles);} catch(error) {fail(error);}
     };
-    layerData[i]={...layerData[i], extent:layerData[i].bounds, maxRequests:4,
+    layerData[i]={...layerData[i], ...options, maxRequests:4,
+      onTileError:(error:unknown)=>{if (!signal.aborted) fail(error);},
       tilesetDataUrl:"maono://"+crypto.randomUUID()+"/{z}/{x}/{y}.mvt",
       tileSource:{async getTileData(tile:Parameters<typeof loadSectorTile>[1]){
-        try {return await loadSectorTile(territory,tile,signal);}
+        try {
+          const decoded=await loadSectorTile(territory,tile,signal);
+          signal.throwIfAborted(); tile.signal?.throwIfAborted();
+          plan.receive(tile.index,decoded);
+          return decoded;
+        }
         catch(error){if (!signal.aborted && !tile.signal?.aborted) fail(error); throw error;}
       }}};
     return layer;
@@ -89,10 +109,10 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
   host.style.cssText="position:fixed;top:0;left:-20000px;pointer-events:none;width:"+p.width+"px;height:"+p.height+"px";
   host.setAttribute("aria-hidden","true");
   host.appendChild(canvas); document.body.appendChild(host);
-  let deck:Deck|undefined, raf=0;
+  let deck:Deck|undefined, raf=0, painted=0;
   const stop=()=>fail(signal.reason);
   try {
-    await new Promise<void>((resolve,reject)=>{
+    return await new Promise<Coverage>((resolve,reject)=>{
       fail=reject;
       signal.addEventListener("abort",stop,{once:true});
       deck=new Deck({
@@ -100,17 +120,29 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
         views:[new MapView({legacyMeterSizes:true})],viewState:p,
         glOptions:{preserveDrawingBuffer:true},layers:overlays,
         onBeforeRender:({gl})=>setLayerBlending(gl,vis.layerBlending),
+        onAfterRender:({gl})=>{if (!gl.isContextLost()) painted++;},
         onError:error=>reject(error)
       });
       function check() {
         if (signal.aborted || !deck) return;
         try {
-          if (!waiting.size && overlays.flat().every(l=>!l || l.props.visible===false || l.isLoaded)) {
-            deck.redraw("maono-png-preview");
-            if (canvas.width!==p.width || canvas.height!==p.height) throw new Error("PNG_RESOLUTION");
-            ctx.drawImage(canvas,0,0);
-            resolve();
-          } else raf=requestAnimationFrame(check);
+          const runtime=deck as unknown as CaptureDeckRuntime;
+          const loaded=()=>plans.every(plan=>plan.ready()) &&
+            overlays.flat().every(l=>!l || l.props.visible===false || l.isLoaded) &&
+            !runtime.layerManager?.needsUpdate?.();
+          if (!runtime.isInitialized || !loaded()) { raf=requestAnimationFrame(check);return; }
+          const before=painted;
+          deck.redraw("maono-png-complete");
+          const views=runtime.getViewports?.();
+          if (painted<=before || runtime.gl?.isContextLost?.() || !loaded() ||
+              views?.length!==1 || views[0].width!==p.width || views[0].height!==p.height ||
+              !captureCameraMatches(views[0],p) || canvas.width!==p.width || canvas.height!==p.height)
+            throw new Error("PNG_FRAME");
+          signal.throwIfAborted();
+          const receipt=plans[0]?.confirm(p.index,painted) ??
+            {panel:p.index,frame:painted,required:[],received:[],drawn:[],empty:[]};
+          ctx.drawImage(canvas,0,0);
+          resolve(receipt);
         } catch(error) {reject(error);}
       }
       raf=requestAnimationFrame(check);
@@ -126,17 +158,18 @@ export async function renderScene(scene:Scene,frame:Frame,signal:AbortSignal) {
   const {bottomMapStyle,topMapStyle,backgroundColor}=scene.mapStyle;
   ctx.fillStyle="rgb("+backgroundColor.join(",")+")";
   ctx.fillRect(0,0,frame.width,frame.height);
+  const coverage:Coverage[]=[];
   for (const p of frame.views) {
     signal.throwIfAborted();
     ctx.save();ctx.translate(p.index*p.width,0);
     await drawStyle(ctx,bottomMapStyle,p,frame.scale,signal);
-    await drawLayers(ctx,scene,p,signal);
+    coverage.push(await drawLayers(ctx,scene,p,signal));
     await drawStyle(ctx,topMapStyle,p,frame.scale,signal);
     ctx.restore();
   }
   signal.throwIfAborted();
   if (Date.now()>=scene.territory.expiresAt) throw new Error("PNG_EXPIRED");
-  return ctx.canvas;
+  return {image:ctx.canvas,coverage};
 }
 
 function credits(scene:Scene) {

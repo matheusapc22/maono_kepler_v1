@@ -50,3 +50,10 @@ dialog.maono-png[data-status="ready"] {width:min(970px,calc(100vw - 32px));}
   .maono-png__body{padding:14px}
   .maono-png__source{gap:3px}
 }
+.maono-png__preview footer {padding:14px 0 0;border-top:1px solid #2a3849}
+.maono-png__preview footer p {flex:1 1 220px;color:#bdd0df;font-size:13px}
+.maono-png__preview footer button {white-space:nowrap}
+.maono-png__preview footer button:disabled {opacity:.5;cursor:not-allowed}
+.maono-png__preview footer p[data-error="true"] {color:#ffbcab}
+.maono-png__scene {height:clamp(180px,calc(100dvh - 344px),570px)}
+@media(max-width:600px){.maono-png__scene{height:clamp(180px,60vw,330px)}}
