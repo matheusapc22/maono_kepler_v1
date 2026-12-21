@@ -16,7 +16,7 @@ export function canonical(params) {
   return Array.from(params,([key,value])=>escapePart(key)+"="+escapePart(value)).sort().join("&");
 }
 
-export async function signLabRequest(env, scope, action, method, path, query, body) {
+function signingConfig(env) {
   const kid=env.LAB_AUTH_ACTIVE_KID, aud=env.LAB_AUTH_AUDIENCE;
   const keys=JSON.parse(env.LAB_AUTH_KEYS_JSON);
   if (!validName(kid) || !validName(aud) || !keys || Array.isArray(keys) ||
@@ -24,6 +24,16 @@ export async function signLabRequest(env, scope, action, method, path, query, bo
       Object.entries(keys).some(([k,v])=>!validName(k) || typeof v!=="string" || !/^[0-9a-f]{64}$/.test(v))) {
     throw new Error("Unavailable signing configuration");
   }
+  return {kid,aud,keys};
+}
+
+export function signingConfigured(env) {
+  try { signingConfig(env); return true; }
+  catch { return false; }
+}
+
+export async function signLabRequest(env, scope, action, method, path, query, body) {
+  const {kid,aud,keys}=signingConfig(env);
   const key=await crypto.subtle.importKey("raw",Uint8Array.from(keys[kid].match(/../g),x=>parseInt(x,16)),
     {name:"HMAC",hash:"SHA-256"},false,["sign"]);
   const iat=Math.floor(Date.now()/1000);

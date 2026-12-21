@@ -1,3 +1,4 @@
+import { labRequest, labOrganization } from "../../../_lib/lab-tiles-environment.js";
 import { labReceiptHeaders } from "../../../_lib/lab-tiles-receipt.js";
 import {
   errorResponse,
@@ -726,6 +727,12 @@ export async function onRequest(context) {
     }
 
     const labHeaders = await labReceiptHeaders(env, project);
+    // Keep the project's local layers available to its authorized readers.
+    // The receipt attests only to integrity. Access to the dataset remains separate.
+    if (labHeaders["X-Maono-Lab-Receipt"] && env.MAONO_RUNTIME_ENV === "preview" &&
+        !labOrganization(labRequest(env,request),organizationId(project))) {
+      throw streamError("Leitura indisponível.",403,"LAB_PROJECT_DENIED");
+    }
     if (published.assembled) {
       if (project.config_checksum_algorithm !== "dropbox-content-hash" ||
           (published.providerHash && published.providerHash !== project.config_checksum)) {

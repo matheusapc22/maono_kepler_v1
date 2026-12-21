@@ -1,3 +1,4 @@
+import { labRequest } from "../../../../_lib/lab-tiles-environment.js";
 import { jsonResponse } from "../../../../_lib/http.js";
 import { labPngPermission } from "../../../../_lib/lab-tiles-catalog.js";
 import { readPublishedProjectConfig } from "../../../../_lib/project-config-service.js";
@@ -17,7 +18,7 @@ function readTarget(url) {
 }
 
 export async function onRequest({request,env,params}) {
-  if (env.MAONO_RUNTIME_ENV !== "local" || env.LAB_TILES_ENABLED !== "true") return reject(404);
+  if (!labRequest(env,request)) return reject(404);
   if (request.method !== "GET") return reject(405);
   try {
     const target = readTarget(request.url);

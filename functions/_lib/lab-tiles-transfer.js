@@ -1,3 +1,4 @@
+import { labRequest } from "./lab-tiles-environment.js";
 import { authorizeLabProject } from "./lab-tiles-catalog.js";
 import { labReceiptHeaders } from "./lab-tiles-receipt.js";
 import { resolveMapConfigRepository } from "./map-config-repository-factory.js";
@@ -20,12 +21,12 @@ async function authorize(env, request, endpoint) {
   return scope;
 }
 
-// Internal to the local pilot. Pass the subject's own request and the exact
+// Internal to the pilot. Pass the subject's own request and the exact
 // identities picked in the editor. The destination must already exist.
 // Two different project ids copy a revision. With the same project id,
 // restoration appends a revision without modifying the historical rows.
 export async function transferLabRevision(environment, request, {source, target, operationId}) {
-  if (environment.MAONO_RUNTIME_ENV!=="local" || environment.LAB_TILES_SAVE_ENABLED!=="true") fail(403);
+  if (!labRequest(environment,request)?.write) fail(403);
   assertSameSaveOrigin(request);
   if (!integer(source?.revision) || !/^[A-Za-z0-9:_-]{12,128}$/.test(operationId ?? "")) fail(422,"LAB_PROJECT_INVALID");
   const env = primarySaveEnvironment(environment);

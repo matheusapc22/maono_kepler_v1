@@ -1,3 +1,4 @@
+import { labRequest, labOrganization } from "./lab-tiles-environment.js";
 import { authorizeLabProject } from "./lab-tiles-catalog.js";
 import {createSaveTrace} from "./save-observability.js";
 import {getOrCreateCorrelationId} from "./maono-error.js";
@@ -58,7 +59,7 @@ async function authorizedContext(env,request,slug,{write=false}={}) {
 }
 
 async function requireLabSession(env, request, user, project) {
-  if (env.MAONO_RUNTIME_ENV!=="local" || env.LAB_TILES_SAVE_ENABLED!=="true")
+  if (!labRequest(env,request)?.write)
     throw httpError("Salvamento da base indisponível.",403,"LAB_PROJECT_DENIED");
   const grant=await authorizeLabProject(env,request,project.slug);
   if(grant.status!==200 || grant.scope?.actor!==String(user.id) ||
@@ -128,8 +129,11 @@ export async function handleProjectSaveOperation(context,action) {
     operation=await getProjectSaveOperation(env,{...scope,operationId});
     if (!operation) throw httpError("Operação não encontrada.",404,"SAVE_OPERATION_NOT_FOUND");
     const domain=JSON.parse(operation.domain_json || "{}");
-    if ((domain.labTilesVersion===1 || domain.labTilesRemoved===true) && action!=="status")
-      await requireLabSession(env,request,user,project);
+    if (domain.labTilesVersion===1 || domain.labTilesRemoved===true) {
+      if (action!=="status") await requireLabSession(env,request,user,project);
+      else if (env.MAONO_RUNTIME_ENV !== "local" && !labOrganization(labRequest(env,request),project.organization_id))
+        throw httpError("Consulta indisponível.",403,"LAB_PROJECT_DENIED");
+    }
     if (action==="status") return responseFor(env,operation,project,deployment);
     if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return responseFor(env,operation,project,deployment);
     if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return responseFor(env,operation,project,deployment,202);

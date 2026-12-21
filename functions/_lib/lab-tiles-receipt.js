@@ -1,3 +1,4 @@
+import { usesLabLedger } from "./lab-tiles-environment.js";
 import { readPublishedProjectConfig } from "./project-config-service.js";
 const algorithm="dropbox-content-hash";
 function invalid() {
@@ -10,7 +11,7 @@ function invalid() {
 // It confers no access to tiles. Only an authenticated project.view request
 // reaches this point and the catalog will separately authorize the new session.
 async function inspectReceipt(env, project) {
-  if (env.MAONO_RUNTIME_ENV!=="local" || !project.config_revision) return null;
+  if (!usesLabLedger(env) || !project.config_revision) return null;
   const db=env.DB.withSession?.("first-primary") ?? env.DB;
   const row=await db.prepare(`SELECT r.save_operation_id,s.id,s.domain_json,s.operation_id,s.receipt_json,s.expected_config_revision,
     s.checksum,s.size_bytes,s.state,s.storage_ref,s.checksum_algorithm,
@@ -50,7 +51,7 @@ export async function labReceiptHeaders(env, project) {
 // A local-only writer may have loaded only the points. The absence of the
 // extension in its payload is never sufficient evidence of intentional removal.
 export async function assertLabDestination(env, project, domain) {
-  if (env.MAONO_RUNTIME_ENV!=="local") return;
+  if (!usesLabLedger(env)) return;
   const headers=await inspectReceipt(env, project);
   const mixed=!!headers?.["X-Maono-Lab-Receipt"];
   const removal=domain.labTilesRemoved!==undefined;

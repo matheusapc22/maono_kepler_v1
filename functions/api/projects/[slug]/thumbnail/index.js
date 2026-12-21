@@ -7,7 +7,7 @@ import { getProjectPreviewState,normalizePreviewRevision,normalizePreviewStatus,
 import { readBoundedPreview,validatePreviewPng,previewError,MAX_PREVIEW_BYTES } from "../../../../_lib/project-preview-png.js";
 import { readPreviewJsonBody,previewArtifactFileName,previewStorageNotFound,uploadPreviewPayload } from "../../../../_lib/project-preview-payload.js";
 import { registerPreviewOperation,getPreviewOperation,publicPreviewOperation,acquirePreviewUpload,markPreviewPayloadStored,processPreviewOperation,
-  failPreviewUpload,failWaitingPreview,previewDatabase,verifyReadyPreviewReceipt,authorizeLabPreviewRequest } from "../../../../_lib/project-preview-operations.js";
+  failPreviewUpload,failWaitingPreview,previewDatabase,verifyReadyPreviewReceipt,authorizeLabPreviewRequest,usesLabLedger } from "../../../../_lib/project-preview-operations.js";
 
 function organization(project) { return project.organization_id ?? project.organizationId; }
 async function permission(env,request,user,project,action) {
@@ -76,7 +76,7 @@ async function findOperation(env,user,project,operationId) {
 async function handlePut({env,request},user,project) {
   const operationId=new URL(request.url).searchParams.get('operationId');
   let op=await findOperation(env,user,project,operationId);
-  if (env.MAONO_RUNTIME_ENV==='local') {
+  if (usesLabLedger(env)) {
     const state=await getProjectPreviewState(env,{projectId:project.id,organizationId:organization(project)});
     if (!state) throw previewError('PROJECT_NOT_FOUND',404);
     await authorizeLabPreviewRequest(env,request,user,state,op);
@@ -122,7 +122,7 @@ export async function onRequest(context) {
     if (request.method==='PUT') return await handlePut({...context,env},user,project);
     const body=await readPreviewJsonBody(request);
     const operation=request.method==='PATCH' ? await findOperation(env,user,project,body?.operationId) : null;
-    if (env.MAONO_RUNTIME_ENV==='local') {
+    if (usesLabLedger(env)) {
       const state=await getProjectPreviewState(env,{projectId:project.id,organizationId:organization(project)});
       if (!state) throw previewError('PROJECT_NOT_FOUND',404);
       await authorizeLabPreviewRequest(env,request,user,state,operation);

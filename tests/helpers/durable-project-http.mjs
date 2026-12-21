@@ -12,7 +12,10 @@ export function request(f, path, {method="GET", body, headers={}, userId=1}={}) 
   for (const [key,value] of Object.entries(headers)) if(value===null) requestHeaders.delete(key);
   const init={method,headers:requestHeaders};
   if (body !== undefined) { init.body=body; if (body instanceof ReadableStream) init.duplex="half"; }
-  return new Request(`http://offline.invalid${path}`,init);
+  // Local pilot requests run on the same loopback origin as the editor.
+  const origin = f.env?.MAONO_RUNTIME_ENV === "local" && f.env?.LAB_TILES_ENABLED
+    ? "http://127.0.0.1:8788" : "http://offline.invalid";
+  return new Request(origin+path,init);
 }
 export async function parse(response) { return {status:response.status,data:await response.json(),headers:response.headers}; }
 export async function reserve(f,map=config("initial"),{key="offline-create-0001",name="Offline map",body={},headers={},userId=1}={}) {

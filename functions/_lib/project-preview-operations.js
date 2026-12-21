@@ -1,3 +1,4 @@
+export { usesLabLedger } from './lab-tiles-environment.js';
 import { checkLabPreviewActor, isLabPreview } from './lab-tiles-preview.js';
 export { authorizeLabPreviewRequest } from './lab-tiles-preview.js';
 import { logPreviewServerMetric } from './project-preview-metrics.js';

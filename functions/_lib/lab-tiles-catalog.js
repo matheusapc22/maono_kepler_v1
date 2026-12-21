@@ -1,3 +1,4 @@
+import { labRequest, labEnvironment, labOrganization } from "./lab-tiles-environment.js";
 import { SESSION_COOKIE_NAME, sha256Hex, normalizeRole } from "./auth.js";
 import { getCookie } from "./http.js";
 import { getAuthorizedProject } from "./projects.js";
@@ -53,19 +54,22 @@ async function canonicalSession(env, request) {
 }
 
 export async function authorizeLabProject(environment, request, slug) {
-  if (environment.LAB_TILES_ENABLED !== "true") return {status:404};
+  const mode = labRequest(environment,request);
+  if (!mode) return {status:404};
   const db = environment.DB;
   const env = { ...environment, DB: db.withSession ? db.withSession("first-primary") : db };
   const user = await canonicalSession(env,request);
   if (!user) return {status:401};
+  if (!labOrganization(mode,user.organizationId)) return {status:404};
   return labProjectAccess(env, user, slug);
 }
 
 // Reuse the catalog policy on the durable processor. Workers have an operation
 // actor and an organization, never the browser's cookie or transport credentials.
 export async function labSaveAccess(env, actor, target) {
-  if (env.MAONO_RUNTIME_ENV !== "local" || env.LAB_TILES_SAVE_ENABLED !== "true" ||
-      env.LAB_TILES_ENABLED !== "true" || !target?.active || !actor?.active) return false;
+  const mode = labEnvironment(env);
+  if (!mode?.write || !target?.active || !actor?.active ||
+      !labOrganization(mode,target.organization_id)) return false;
   const user = { ...actor, organizationId: target.organization_id,
     organization_id: target.organization_id, activeOrganizationId: target.organization_id };
   const decision = await labProjectAccess(env, user, target.slug);
@@ -125,9 +129,11 @@ export async function catalogDecision(env, request, slug) {
 // A fresh read-only permission check for this click. No bearer capability
 // is minted here. Capture must repeat the authorization before delivery.
 export async function labPngPermission(env, request, slug, target) {
-  if (env.MAONO_RUNTIME_ENV !== "local" || env.LAB_TILES_ENABLED !== "true") return 404;
+  const mode = labRequest(env,request);
+  if (!labOrganization(mode,target.organizationId)) return 404;
   const user = await canonicalSession(env,request);
   if (!user) return 401;
+  if (!labOrganization(mode,user.organizationId)) return 404;
   const project = await assignedEditorProject(env,user,slug);
   if (!project) return 404;
   if (project.id !== target.projectId || project.organization_id !== target.organizationId) return 409;

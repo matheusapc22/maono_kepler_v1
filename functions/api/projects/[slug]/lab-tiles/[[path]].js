@@ -1,3 +1,4 @@
+import { labRequest } from "../../../../_lib/lab-tiles-environment.js";
 import { jsonResponse } from "../../../../_lib/http.js";
 import { authorizeLabProject, IBGE_PILOT } from "../../../../_lib/lab-tiles-catalog.js";
 import { canonical, signLabRequest } from "../../../../_lib/lab-tiles-sign.js";
@@ -32,17 +33,9 @@ async function bounded(message, limit) {
   return output;
 }
 
-function target(env) {
-  // Only the isolated integration lab is enabled in this build.
-  if (env.MAONO_RUNTIME_ENV!=="local" || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/.test(env.LAB_TILES_ORIGIN))
-    throw new Error("Lab origin unavailable");
-  const url=new URL(env.LAB_TILES_ORIGIN);
-  if (url.origin!==env.LAB_TILES_ORIGIN) throw new Error("Invalid origin");
-  return url.origin;
-}
-
 export async function onRequest({env,request,params}) {
-  if (env.LAB_TILES_ENABLED!=="true") return denied(404);
+  const mode=labRequest(env,request);
+  if (!mode) return denied(404);
   const u=new URL(request.url), slug=params?.slug;
   if (typeof slug!=="string" || !/^[a-zA-Z0-9_-]{1,160}$/.test(slug)) return denied(404);
   const prefix="/api/projects/"+slug+"/lab-tiles/";
@@ -72,7 +65,8 @@ export async function onRequest({env,request,params}) {
     if (decision.status!==200) return denied(decision.status);
     if (!decision.scope || decision.datasets.length!==1 ||
         decision.scope.dataset!==IBGE_PILOT.dataset || decision.scope.revision!==IBGE_PILOT.revision) return denied(404);
-    const origin=target(env);
+    const origin=mode.api;
+    if (!origin) return denied(503);
     const path="/api/v1/"+resource, query=canonical(q);
     const grant=await signLabRequest(env,decision.scope,action,request.method,path,query,bytes);
     const controller=new AbortController();

@@ -1,3 +1,4 @@
+import { usesLabLedger, labRequest } from "./lab-tiles-environment.js";
 // A lab preview has its own admission policy, independent of PNG download.
 // The persisted marker selects the rendering protocol, never grants access.
 import { authorizeLabProject, labSaveAccess } from "./lab-tiles-catalog.js";
@@ -16,7 +17,7 @@ function superseded() { throw previewError("PROJECT_PREVIEW_SUPERSEDED",409); }
 function denied() { throw previewError("LAB_PROJECT_DENIED",403); }
 
 async function labHead(env,project) {
-  if (env.MAONO_RUNTIME_ENV !== "local") return false;
+  if (!usesLabLedger(env)) return false;
   return Boolean((await labReceiptHeaders(env,project))["X-Maono-Lab-Receipt"]);
 }
 
@@ -40,7 +41,7 @@ export async function authorizeLabPreviewRequest(env,request,user,project,op=nul
     if (preflight || marked(op)) superseded();
     return null;
   }
-  if (env.LAB_TILES_SAVE_ENABLED!=="true") denied();
+  if (!labRequest(env,request)?.write) denied();
   const {status,scope}=await authorizeLabProject(env,request,project.slug);
   if (status!==200 || !scope || scope.org!==String(project.organization_id) ||
       scope.actor!==String(user.id) || scope.project!==String(project.id)) denied();

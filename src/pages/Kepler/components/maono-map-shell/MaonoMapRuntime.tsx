@@ -1,4 +1,4 @@
-import { LAB_SAVE_ENABLED } from "./project-save-client";
+import { LAB_PAGE_ALLOWED, LAB_SAVE_ENABLED } from "./project-save-client";
 import {
   type ReactNode,
   type MouseEvent,
@@ -332,7 +332,7 @@ export default function MaonoMapRuntime({
   }, [closePanel, commands, context?.capabilities.importData, dataRequested, loadInteractionBlocked]);
 
   const catalog = context ? catalogScope(
-    import.meta.env.VITE_LAB_TILES_ENABLED === "true",
+    LAB_PAGE_ALLOWED && import.meta.env.VITE_LAB_TILES_ENABLED === "true",
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
   const savedConfig = LAB_SAVE_ENABLED && loaded?.savedConfig && loaded.slug === projectSlug &&
