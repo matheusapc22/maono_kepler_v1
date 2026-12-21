@@ -17,7 +17,23 @@ export default defineConfig({
     chunkSizeWarningLimit: 2500,
     commonjsOptions: { transformMixedEsModules: true },
   },
-  plugins: [react(), tailwindcss(), pdfPreviewAssets()],
+  plugins: [
+    react(), tailwindcss(), pdfPreviewAssets(),
+    {
+      // Kepler checks every loader even on CSV. loaders.gl 4.5 renamed its WASM reader.
+      name: "maono-kepler-parquet-export",
+      enforce: "pre",
+      transform(code, id) {
+        const file = id.split("?")[0].replaceAll("\\", "/");
+        if (!file.endsWith("/@loaders.gl/parquet/dist/index.js") ||
+            code.includes("ParquetWasmLoader") || !code.includes("ParquetArrowLoader")) return null;
+        return {
+          code: code + '\nexport { ParquetArrowLoader as ParquetWasmLoader } from "./parquet-arrow-loader.js";\n',
+          map: null,
+        };
+      },
+    },
+  ],
   optimizeDeps: {
     exclude: ["kepler.gl", "react-audio-voice-recorder"],
   },
