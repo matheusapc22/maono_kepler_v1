@@ -158,8 +158,9 @@ function boundedNumber(
   field: string,
   minimum: number,
   maximum: number,
+  strict = false,
 ) {
-  const parsed = Number(value);
+  const parsed = strict && typeof value !== "number" ? NaN : Number(value);
 
   if (!Number.isFinite(parsed) || parsed < minimum || parsed > maximum) {
     fail(
@@ -171,13 +172,14 @@ function boundedNumber(
   return parsed;
 }
 
-function rgbColor(value: MapRgbColor, field = "Cor"): MapRgbColor {
+function rgbColor(value: MapRgbColor, field = "Cor", strict = false): MapRgbColor {
   if (!Array.isArray(value) || value.length !== 3) {
     fail("COMMAND_INVALID", `${field} deve possuir três canais RGB.`);
   }
 
-  return value.map((channel) =>
-    Math.round(boundedNumber(channel, field, 0, 255)),
+  // Read each position explicitly. Array.map on a sparse input skips missing channels.
+  return [value[0], value[1], value[2]].map((channel) =>
+    Math.round(boundedNumber(channel, field, 0, 255, strict)),
   ) as MapRgbColor;
 }
 
@@ -1187,7 +1189,7 @@ export function createKeplerEngineCommands(
           fail("UNSUPPORTED", "Este tipo de camada não expõe opacidade no painel Maõno.");
         }
         return updateVisConfig(layerId, {
-          opacity: boundedNumber(opacity, "Opacidade", 0, 1),
+          opacity: boundedNumber(opacity, "Opacidade", 0, 1, readValue(layer, "type") === "vectorTile"),
         });
       });
     },
@@ -1198,7 +1200,7 @@ export function createKeplerEngineCommands(
         if (!styleFor(layer).fixedColor) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita cor fixa.");
         }
-        const next = rgbColor(color);
+        const next = rgbColor(color, "Cor", readValue(layer, "type") === "vectorTile");
         const config = layerConfigRecord(layer);
         if (rgbEqual(readValue(config, "color"), next)) return NO_CHANGE;
         dispatchKepler(layerConfigChange(layer, { color: next }));
@@ -1311,8 +1313,12 @@ export function createKeplerEngineCommands(
         if (!styleFor(layer).stroke) {
           fail("UNSUPPORTED", "Este tipo de camada não possui contorno configurável.");
         }
+        const type = readValue(layer, "type");
+        if (type === "vectorTile" && typeof enabled !== "boolean") {
+          fail("COMMAND_INVALID", "Informe se o contorno está ativo.");
+        }
         const property =
-          String(readValue(layer, "type") ?? "") === "point"
+          type === "point"
             ? "outline"
             : "stroked";
         return updateVisConfig(layerId, {[property]: Boolean(enabled)});
@@ -1325,7 +1331,7 @@ export function createKeplerEngineCommands(
         if (!styleFor(layer).stroke) {
           fail("UNSUPPORTED", "Este tipo de camada não aceita cor de contorno.");
         }
-        const next = rgbColor(color, "Cor do contorno");
+        const next = rgbColor(color, "Cor do contorno", readValue(layer, "type") === "vectorTile");
         const current = readValue(layerVisConfigRecord(layer), "strokeColor");
         if (rgbEqual(current, next)) return NO_CHANGE;
         dispatchKepler(layerVisConfigChange(layer, {strokeColor: next}));
@@ -1422,7 +1428,7 @@ export function createKeplerEngineCommands(
           fail("UNSUPPORTED", "Este tipo de camada não aceita opacidade de contorno.");
         }
         return updateVisConfig(layerId, {
-          strokeOpacity: boundedNumber(opacity, "Opacidade do contorno", 0, 1),
+          strokeOpacity: boundedNumber(opacity, "Opacidade do contorno", 0, 1, type === "vectorTile"),
         });
       });
     },
@@ -1438,7 +1444,7 @@ export function createKeplerEngineCommands(
         // separate "stroked" switch is the reliable way to hide a line.
         return updateVisConfig(layerId, {
           [sectors ? "strokeWidth" : "thickness"]: boundedNumber(
-            width, "Espessura do contorno", sectors ? 0.1 : 0, sectors ? 10 : 100,
+            width, "Espessura do contorno", sectors ? 0.1 : 0, sectors ? 10 : 100, sectors,
           ),
         });
       });

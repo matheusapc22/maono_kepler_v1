@@ -37,6 +37,7 @@ import RangeControl from "./SliderNumberControl";
 import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
+import { SectorColor, ThinStroke } from "./SectorAppearance";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
   quantile: "Quantile (distribuição)",
@@ -372,7 +373,7 @@ export default function LayerStyleEditor({
 
         {compatibility.opacity ? (
           <RangeControl
-            label="Opacidade"
+            label={sectors ? "Opacidade do preenchimento" : "Opacidade"}
             value={opacityToPercent(style.opacity)}
             minimum={0}
             maximum={100}
@@ -397,7 +398,13 @@ export default function LayerStyleEditor({
 
             {style.fillEnabled ? (
               <>
-                {!style.colorField && compatibility.fixedColor ? (
+                {!style.colorField && compatibility.fixedColor ? sectors ? (
+                  <SectorColor
+                    channel="fill"
+                    color={style.color}
+                    onChange={(value) => onChange({ kind: "fillColor", value })}
+                  />
+                ) : (
                   <label className="maono-style-color-input">
                     <span>Cor fixa</span>
                     <input
@@ -429,7 +436,7 @@ export default function LayerStyleEditor({
         ) : null}
       </section>
 
-      <details className="maono-detail-section" open={sectors && style.colorField ? true : undefined}>
+      <details className="maono-detail-section" open={sectors || undefined}>
         <summary>
           <span>
             <strong>Aparência</strong>
@@ -483,7 +490,13 @@ export default function LayerStyleEditor({
 
               {style.strokeEnabled ? (
                 <>
-                  {!style.strokeColorField ? (
+                  {!style.strokeColorField ? sectors ? (
+                    <SectorColor
+                      channel="stroke"
+                      color={style.strokeColor}
+                      onChange={(value) => onChange({ kind: "strokeColor", value })}
+                    />
+                  ) : (
                     <label className="maono-style-color-input">
                       <span>Cor fixa do contorno</span>
                       <input
@@ -531,6 +544,12 @@ export default function LayerStyleEditor({
                     onCommit={(value) => onChange({ kind: "strokeWidth", value })}
                   />
 
+                  {sectors ? (
+                    <ThinStroke
+                      width={style.strokeWidth}
+                      onChange={(value) => onChange({kind: "strokeWidth", value})}
+                    />
+                  ) : null}
                   {layer.type === "geojson" || sectors ? (
                     <RangeControl
                       label="Opacidade do contorno"

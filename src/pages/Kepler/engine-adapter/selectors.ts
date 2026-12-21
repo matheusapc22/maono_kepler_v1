@@ -214,9 +214,10 @@ function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
   const config = toPlainRecord(readValue(layer, "config"));
   const visConfig = toPlainRecord(config.visConfig);
   const layerType = String(readValue(layer, "type") ?? "");
+  const sectors = layerType === "vectorTile" && config.dataId === IBGE_ID;
 
   return {
-    fillEnabled: visConfig.filled !== false,
+    fillEnabled: sectors || visConfig.filled !== false,
     opacity: finiteNumber(visConfig.opacity, 0.8, 0, 1),
     color: normalizedColor(config.color),
     colorField: normalizedFieldName(
@@ -225,9 +226,9 @@ function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
     colorScale: normalizedColorScale(config.colorScale ?? visConfig.colorScale),
     colorPalette: normalizedPalette(visConfig.colorRange),
     colorPaletteId: normalizedPaletteId(visConfig.colorRange),
-    strokeEnabled:
-      visConfig.stroked === true || visConfig.outline === true,
-    strokeColor: normalizedColor(visConfig.strokeColor, DEFAULT_STROKE_COLOR),
+    strokeEnabled: visConfig.stroked === true || (!sectors && visConfig.outline === true),
+    strokeColor: normalizedColor(visConfig.strokeColor,
+      sectors ? normalizedColor(config.color) : DEFAULT_STROKE_COLOR),
     strokeColorField: normalizedFieldName(
       config.strokeColorField ?? readValue(layer, "strokeColorField"),
     ),
@@ -235,11 +236,10 @@ function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
     strokeColorPalette: normalizedPalette(visConfig.strokeColorRange),
     strokeColorPaletteId: normalizedPaletteId(visConfig.strokeColorRange),
     strokeOpacity: finiteNumber(visConfig.strokeOpacity, 1, 0, 1),
-    strokeWidth: finiteNumber(
-      visConfig.thickness ?? visConfig.strokeWidth,
-      1,
-      0,
-    ),
+    // MVT uses strokeWidth in pixels and falls back to 1 when it is zero.
+    strokeWidth: sectors
+      ? finiteNumber(visConfig.strokeWidth || 1, 1, 0)
+      : finiteNumber(visConfig.thickness ?? visConfig.strokeWidth, 1, 0),
     pointRadius:
       visConfig.radius == null ? null : finiteNumber(visConfig.radius, 10, 0),
     radiusField: normalizedFieldName(

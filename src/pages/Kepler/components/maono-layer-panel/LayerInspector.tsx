@@ -16,6 +16,7 @@ import LayerStyleEditor, {
 } from "./LayerStyleEditor";
 import PointSpatialGroupingSection from "./PointSpatialGroupingSection";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { SectorAppearanceSummary } from "./SectorAppearance";
 
 type Props = {
   layer: MaonoLayerSnapshot | null;
@@ -122,8 +123,11 @@ export default function LayerInspector({
       ) : (
         <>
           <p className="maono-layer-inspector__notice">
-            Modo de visualização: a aparência permanece somente leitura.
+            A aparência está em modo de visualização.
           </p>
+          {sectors && activeLayer.style.compatibility.supported ? (
+            <SectorAppearanceSummary style={activeLayer.style} />
+          ) : null}
           {grouping ? <details className="maono-progressive-section">
             <summary>
               <span>
