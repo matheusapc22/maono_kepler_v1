@@ -14,12 +14,17 @@ const dialog = read(`${base}factories/add-data-dialog.tsx`);
 const sources = read(`${base}factories/load-data-modal.ts`);
 const styles = read(`${base}components/maono-map-shell/maono-map-data-sidebar.css`);
 
-test('data catalog is genuinely empty, typed and has no fabricated retrieval', () => {
-  assert.match(ui, /AVAILABLE_MAONO_DATASETS: readonly MaonoDataset\[\] = \[\]/);
-  assert.match(ui, /Bases e dados oficiais disponibilizados pela Maõno\./);
-  assert.match(ui, /Nenhuma fonte disponível no momento\./);
-  assert.match(ui, /\.includes\(query\.trim\(\)/);
-  assert.doesNotMatch(ui, /\bfetch\(|\/api\/|Limites Territoriais|Infraestrutura|Base Imobiliária|Armazenamento/);
+test('catalog uses the authorized project and never substitutes fictitious sources', () => {
+  const panel = read(base + 'components/maono-map-shell/MaonoCatalog.tsx');
+  const catalog = read(base + 'components/maono-map-shell/maono-catalog.ts');
+  assert.match(ui, /<MaonoCatalog scope=\{catalog\} query=\{query\}/);
+  assert.match(panel, /Bases e dados oficiais disponibilizados pela Maõno\./);
+  assert.match(panel, /Nenhuma fonte disponível no momento\./);
+  assert.match(panel, /matchesQuery\(view.entry, query\)/);
+  assert.match(panel, /key=\{scope.generation\}/);
+  assert.match(runtime, /VITE_LAB_TILES_ENABLED === "true"/);
+  assert.match(catalog, /lab-tiles\/catalog/);
+  assert.doesNotMatch(ui + panel + catalog, /AVAILABLE_MAONO_DATASETS|Limites Territoriais|Infraestrutura|Base Imobiliária|Armazenamento|SampleMapGallery/);
 });
 test('source tabs have exact order, initial selection, keyboard and ARIA contracts', () => {
   assert.deepEqual([...ui.matchAll(/id: "(maono|files|tileset|url)", label: "([^"]+)"/g)].map(match => match[2]), ['Dados Maõno', 'Arquivos', 'Tileset', 'URL']);

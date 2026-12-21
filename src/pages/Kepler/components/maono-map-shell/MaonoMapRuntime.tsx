@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useParams } from "react-router";
+import { catalogScope } from "./maono-catalog";
 import { useDispatch, useSelector } from "react-redux";
 import { toggleModal, wrapTo } from "@kepler.gl/actions";
 
@@ -59,9 +60,9 @@ export default function MaonoMapRuntime({
   const [dataTarget, setDataTarget] = useState<HTMLDivElement | null>(null);
   const dataSessionOpen = useRef(false);
   const dataSessionKey = useRef<string | null>(null);
-  const {
-    logout,
-  } = useSession();
+  const session = useSession();
+  const { logout } = session;
+  const { projectSlug } = useParams();
   const {
     context,
     customLayerPanelEnabled,
@@ -316,12 +317,16 @@ export default function MaonoMapRuntime({
     return <>{children}</>;
   }
 
+  const catalog = catalogScope(
+    import.meta.env.VITE_LAB_TILES_ENABLED === "true",
+    session, context, projectSlug, loggingOut,
+  );
   const effectivePanelOpen =
     panelAvailable && panelOpen &&
     (!loadInteractionBlocked || (activePanel === "data" && validDataSession));
 
   return (
-    <AddDataDockContext.Provider value={{ close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
+    <AddDataDockContext.Provider value={{ catalog, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
     <MaonoMapShell
       mode={context.mode}
       importOpen={activePanel === "data" && effectivePanelOpen && validDataSession}
