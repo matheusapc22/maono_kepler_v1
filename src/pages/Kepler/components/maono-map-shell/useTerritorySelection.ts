@@ -5,6 +5,7 @@ import type { CatalogEntry } from "./maono-catalog";
 import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, type Territory } from "./territory-selection";
 import { bindReadings } from "./bind-readings";
 import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
+import { copySectorArea, type SectorArea } from "./sector-area";
 
 type View =
   | { status: "idle" }
@@ -18,6 +19,7 @@ type Layer = {
   metadata: Territory["metadata"];
   binding: ReturnType<typeof attachTerritory>;
   rules: SectorRule[];
+  area: SectorArea;
 };
 
 export function useTerritorySelection(scope: Scope | null) {
@@ -111,7 +113,7 @@ export function useTerritorySelection(scope: Scope | null) {
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (!existing && current()) setView({ status: "pending", stage });
-      }, renewal, activeRules(existing?.rules ?? []));
+      }, renewal, activeRules(existing?.rules ?? []), existing?.area);
       if (!current()) return;
       const viewport = (empty: boolean) => { if (current()) setBlank(empty); };
       deadline = window.setTimeout(() => tileError(new SelectionError("stale")),
@@ -122,8 +124,10 @@ export function useTerritorySelection(scope: Scope | null) {
         if (!current() || !attached) return;
         window.clearTimeout(timer);
         completed.current = true;
-        latest.current = attached;
-        setLayer(attached);
+        // A disabled rule can be edited while this exact query draws.
+        const confirmed = latest.current ?? attached;
+        latest.current = confirmed;
+        setLayer(confirmed);
         setView({ status: "ready", value, mount: attached.binding.mount, generation: key, readings });
       }
       if (existing) {
@@ -132,39 +136,67 @@ export function useTerritorySelection(scope: Scope | null) {
         setView({ status: "pending", stage: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
           () => { if (mount.current === owner) reset(); }, controller.signal, viewport);
-        attached = { binding, entry, metadata: value.metadata, rules: [] };
+        attached = { binding, entry, metadata: value.metadata, rules: [], area: { mode: "territory" } };
       }
     } catch (error) {
       fail(error);
     }
   }
-  function update(rules: SectorRule[]) {
-    if (!layer || !scope?.canFilter || generation.current !== scope.generation) return;
-    const next = { ...layer, rules };
-    if (view.status === "ready" && ruleKey(layer.entry, layer.rules) === ruleKey(layer.entry, rules)) {
+  // A debounced viewport callback must merge with the latest attributes and
+  // cannot resurrect a removed layer, even in the same project generation.
+  function currentLayer() {
+    const target = latest.current;
+    return target && layer?.binding === target.binding && scope?.canFilter &&
+      generation.current === scope.generation && !document.hidden ? target : null;
+  }
+  function update(target: Layer, rules: SectorRule[], area = target.area) {
+    const next = { ...target, rules, area };
+    if (area === target.area && ruleKey(target.entry, target.rules) === ruleKey(target.entry, rules)) {
       latest.current = next;
       setLayer(next);
       return;
     }
-    void request(layer.entry, next);
+    void request(target.entry, next);
+  }
+  function edit(index: number, change: Parameters<typeof editRules>[3]) {
+    const target = currentLayer();
+    if (target?.rules.some(rule => rule.index === index)) {
+      update(target, editRules(target.metadata, target.rules, index, change));
+    }
   }
   const controls = layer && scope?.canFilter ? {
     rules: layer.rules,
+    area: layer.area,
+    setArea(area: SectorArea): boolean {
+      const target = currentLayer();
+      if (!target) return false;
+      let copy: SectorArea;
+      try { copy = copySectorArea(area); } catch { return false; }
+      if (JSON.stringify(copy) !== JSON.stringify(target.area)) update(target, target.rules, copy);
+      return true;
+    },
     create(field: string) {
-      if (!sectorField(field) || layer.rules.some(rule => rule.fieldName === field)) return null;
-      const rule = sectorRule(layer.metadata, field);
-      update([...layer.rules, rule]);
+      const target = currentLayer();
+      if (!target || !sectorField(field) || target.rules.some(rule => rule.fieldName === field)) return null;
+      const rule = sectorRule(target.metadata, field);
+      update(target, [...target.rules, rule]);
       return rule.index;
     },
-    change: (index: number, value: unknown) => update(editRules(layer.metadata, layer.rules, index, { value })),
-    toggle: (index: number, enabled: boolean) => update(editRules(layer.metadata, layer.rules, index, { enabled })),
-    remove: (index: number) => update(editRules(layer.metadata, layer.rules, index, "remove")),
-    clear: () => update([]),
+    change: (index: number, value: unknown) => edit(index, { value }),
+    toggle: (index: number, enabled: boolean) => edit(index, { enabled }),
+    remove: (index: number) => edit(index, "remove"),
+    clear() {
+      const target = currentLayer();
+      if (target) update(target, [], target.area.mode === "territory" ? target.area : { mode: "territory" });
+    },
   } : null;
   const readings = view.status === "ready" && view.generation === scope?.generation &&
     scope.canFilter ? view.readings : null;
   return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer,
     add: (entry: CatalogEntry) => request(entry, null),
-    retry: () => { if (layer) void request(layer.entry, layer); }, reset, cancel };
+    retry: () => {
+      const target = latest.current;
+      if (target && layer?.binding === target.binding) void request(target.entry, target);
+    }, reset, cancel };
 }
 export type TerritorySelection = ReturnType<typeof useTerritorySelection>;

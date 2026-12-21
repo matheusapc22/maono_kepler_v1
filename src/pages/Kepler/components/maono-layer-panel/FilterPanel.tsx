@@ -11,6 +11,7 @@ import type {
 } from "../../integration/keplerBridge.ts";
 import FilterDetailView from "./FilterDetailView.tsx";
 import FilterRow from "./FilterRow.tsx";
+import SectorAreaEditor from "./SectorAreaEditor";
 import SectorTable from "./SectorTable.tsx";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import { filterableDatasetFields } from "./filters/filter-utils.ts";
@@ -158,7 +159,7 @@ export default function FilterPanel({
     <section className="maono-filter-panel">
       {!editable ? <span hidden>consulta em somente leitura</span> : null}
       <header className="maono-layer-panel__toolbar maono-filter-panel__toolbar">
-        {editable && territory?.controls?.rules.length ? (
+        {editable && territory?.controls && (territory.controls.rules.length || territory.controls.area.mode !== "territory") ? (
           <button type="button" className="maono-reset-sectors" onClick={territory.controls.clear}
             title="Remover todos os filtros do IBGE">Limpar filtros do IBGE</button>
         ) : null}
@@ -206,6 +207,10 @@ export default function FilterPanel({
           </> : <span>Atualizando setores…</span>}
       </div>}
       <div className="maono-filter-list-region">
+        {editable && territory?.mounted && territory.controls && (
+          <SectorAreaEditor area={territory.controls.area} viewport={viewport ?? null}
+            onChange={territory.controls.setArea} />
+        )}
         {territory?.mounted && territory.controls && (
           <SectorTable readings={territory.readings} interrupted={state?.status === "interrupted"} />
         )}

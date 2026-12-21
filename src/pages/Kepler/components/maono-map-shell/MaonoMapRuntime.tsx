@@ -9,6 +9,8 @@ import {
 import { takeCatalogReturn, type CatalogMapLoad } from "./catalog-return";
 import { useLocation, useNavigate, useNavigationType, useParams } from "react-router";
 import { selectionScope } from "./territory-selection";
+import { useSectorViewport } from "./useSectorViewport";
+import { SectorAreaOutline } from "../maono-layer-panel/SectorAreaEditor";
 import { useTerritorySelection } from "./useTerritorySelection";
 import { catalogScope } from "./maono-catalog";
 import { useDispatch, useSelector } from "react-redux";
@@ -327,6 +329,7 @@ export default function MaonoMapRuntime({
   ) : { status: "blocked" as const };
   const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading && engineState.save.status !== "saving"
     ? selectionScope(catalog, context, loaded, location.pathname) : null);
+  useSectorViewport(engineState.viewport, selection.controls);
   const shown = useRef<string | null>(null);
   useEffect(() => {
     const view = selection.view;
@@ -438,6 +441,9 @@ export default function MaonoMapRuntime({
           {children}
         </BasemapTrialContext.Provider>
       </BasemapPendingContext.Provider>
+      {selection.controls?.area.mode === "drawn" && (
+        <SectorAreaOutline area={selection.controls.area} viewport={engineState.viewport} />
+      )}
       {customMapOverlayEnabled ? (
         <>
           <MapOverlayControls />

@@ -1,0 +1,84 @@
+.maono-sector-area {
+  display: grid;
+  gap: 8px;
+  margin: 9px 11px;
+  padding: 10px;
+  color: #dce7ee;
+  background: #0d1923;
+  border: 1px solid #284354;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.maono-sector-area > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.maono-sector-area > header span,
+.maono-sector-area > span { color: #8ae4d6; font-size: 11px; }
+.maono-sector-area > p { color: #b6c9d8; margin: 0; }
+.maono-sector-area > p[role="alert"] { color: #ffd89e; }
+.maono-sector-area > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.maono-sector-area button {
+  min-height: 34px;
+  padding: 6px;
+  border: 1px solid #38515f;
+  border-radius: 7px;
+  color: #d7e5ec;
+  background: #162636;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.maono-sector-area button:hover:enabled,
+.maono-sector-area button[aria-pressed="true"] { background: #20433f; border-color: #72cebf; color: #a4f0e2; }
+.maono-sector-area button.is-primary { background: #ebc47c; color: #1b150d; border-color: #f2ce8f; }
+.maono-sector-area button:focus-visible { outline: 2px solid #ffe3a1; outline-offset: 1px; }
+.maono-sector-area button:disabled { cursor: default; }
+.maono-sector-area button:disabled:not([aria-pressed="true"]) { opacity: .52; }
+
+.maono-sector-area-overlay {
+  position: absolute;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  color: #ffe09c;
+}
+.maono-sector-area-overlay path {
+  fill: rgb(247 196 105 / 8%);
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 1px #0b121b);
+}
+.maono-sector-area-overlay circle {
+  fill: currentColor;
+  stroke: #142033;
+  stroke-width: 1.5;
+}
+.maono-sector-area-overlay[data-drawing="true"] {
+  z-index: 21;
+  color: #a7fff3;
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.maono-sector-area-overlay[data-drawing="true"] path {
+  stroke-dasharray: 6 4;
+  fill: rgb(74 222 201 / 14%);
+}
+.maono-sector-area-overlay .is-draft:first-child { fill: #fff; }
+@media (max-width: 1020px) {
+  .maono-map-panel-host:has(.maono-sector-area[data-drawing="true"]) .maono-map-panel-host__backdrop {
+    display: none;
+  }
+  .maono-sector-area button { min-height: 40px; }
+}

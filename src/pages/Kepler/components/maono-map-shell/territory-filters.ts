@@ -1,4 +1,5 @@
 import { IBGE_ID } from "./ibge-id.ts";
+import { copySectorArea, type SectorArea } from "./sector-area.ts";
 import type { MapFilterSummary } from "../../engine-adapter/types";
 import type { CatalogEntry } from "./maono-catalog";
 
@@ -9,7 +10,9 @@ type Numeric = keyof typeof units;
 type Municipality = keyof typeof municipalities;
 type Limits = { min: number; max: number };
 type Predicates = { filters?: Partial<Record<Numeric, Limits>>; categories?: { situacao: string[] } };
-export type Analysis = Predicates & { dataset: "setores"; revision: string; mode: "territory"; region?: Municipality };
+export type Analysis = Predicates & SectorArea & {
+  dataset: "setores"; revision: string; region?: Municipality; spatial_rule?: "intersects";
+};
 
 // The native snapshot is owned by the editor. Never mutate its values or send the
 // snapshot, local rules, disabled predicates or UI identifiers to the service.
@@ -31,11 +34,13 @@ function municipality(value: unknown): value is Municipality {
   return typeof value === "string" && Object.hasOwn(municipalities, value);
 }
 export function compileSelection(entry: Pick<CatalogEntry, "dataset" | "revision">,
-  rules: readonly PanelRule[]): CompiledSelection {
+  rules: readonly PanelRule[], area: SectorArea = { mode: "territory" }): CompiledSelection {
+  const region = copySectorArea(area);
   const output: CompiledSelection = {
-    analysis: { dataset: entry.dataset, revision: entry.revision, mode: "territory" },
+    analysis: { dataset: entry.dataset, revision: entry.revision, ...region },
     disabled: {},
   };
+  if (region.mode !== "territory") output.analysis.spatial_rule = "intersects";
   const fields = new Set<string>();
   for (const rule of rules) {
     if (!rule.dataIds.includes(IBGE_ID)) continue;

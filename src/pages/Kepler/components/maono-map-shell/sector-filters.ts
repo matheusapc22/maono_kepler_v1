@@ -3,6 +3,7 @@ import type { Territory } from "./territory-selection";
 import { IBGE_ID } from "./ibge-id.ts";
 import { POPULATION_INDEX, populationFilter } from "./population-filter.ts";
 import { compileSelection } from "./territory-filters.ts";
+import type { SectorArea } from "./sector-area.ts";
 
 const conditions = {
   populacao: { index: POPULATION_INDEX, label: "População", type: "range" },
@@ -62,8 +63,9 @@ export function activeRules(rules: readonly SectorRule[]) {
     return rule.value[0] !== rule.domain[0] || rule.value[1] !== rule.domain[1];
   });
 }
-export function ruleKey(entry: Parameters<typeof compileSelection>[0], rules: readonly SectorRule[]) {
-  return JSON.stringify(compileSelection(entry, activeRules(rules)).analysis);
+export function ruleKey(entry: Parameters<typeof compileSelection>[0], rules: readonly SectorRule[], area?: SectorArea) {
+  const ordered = activeRules(rules).sort((a, b) => a.index - b.index);
+  return JSON.stringify(compileSelection(entry, ordered, area).analysis);
 }
 export function editRules(meta: Meta, rules: readonly SectorRule[], index: number,
   change: {value: unknown} | {enabled: boolean} | "remove") {

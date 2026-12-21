@@ -67,12 +67,17 @@ function NumericRangeEditor({
   const endpoint = (x: number) => decimal ? x : Math.round(x);
   const domain = useStableRange(numberPair(filter.domain, filter.domain));
   const value = useStableRange(numberPair(filter.value, filter.domain) ?? domain);
-  const [draft, setDraft] = useState<[number, number] | null>(value);
+  // The map store may publish a brush move synchronously, before React
+  // processes the preview queued by the pointer event. A preview belongs
+  // only to the applied range on which the user started editing it.
+  const [preview, setPreview] = useState<{ base: typeof value; range: [number, number] } | null>(null);
+  const draft = preview && preview.base === value ? preview.range : value;
+  const setDraft = (range: [number, number]) => setPreview({ base: value, range });
   const appliedRangeRef = useRef(value);
 
   useEffect(() => {
-    setDraft(value);
     appliedRangeRef.current = value;
+    setPreview(current => current && current.base !== value ? null : current);
   }, [value]);
 
   if (!domain || !draft) {

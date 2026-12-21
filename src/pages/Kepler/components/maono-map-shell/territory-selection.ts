@@ -3,6 +3,7 @@ import type { MapPanelContextValue } from "../../map-panel/types";
 import type { CatalogMapLoad } from "./catalog-return";
 
 import { compileSelection, municipalities, situations, units, type Analysis, type PanelRule } from "./territory-filters.ts";
+import type { SectorArea } from "./sector-area.ts";
 
 export type Scope = Extract<CatalogScope, { status: "ready" }> & { canFilter: boolean };
 export function selectionScope(catalog: CatalogScope, context: MapPanelContextValue | null,
@@ -77,7 +78,7 @@ function summary(s: Record<string, unknown>, total: number, a: Analysis): assert
   ensure(exact(s, "state_id revision count populacao domicilios area_km2 densidade missing area_rule"));
   const { count } = s;
   ensure(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= total);
-  if (!a.filters && !a.categories && !a.region) ensure(count === total);
+  if (a.mode === "territory" && !a.filters && !a.categories && !a.region) ensure(count === total);
   ensure(typeof s.area_rule === "string" && exact(s.missing, "populacao") &&
     typeof s.missing.populacao === "number" && Number.isInteger(s.missing.populacao) &&
     s.missing.populacao >= 0 && s.missing.populacao <= count);
@@ -99,17 +100,18 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
 }
 
 export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal: AbortSignal,
-  stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = []): Promise<Territory> {
+  stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = [],
+  area: SectorArea = { mode: "territory" }): Promise<Territory> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
   const { revision, dataset } = entry;
   // Copy once, before awaiting the catalog. A renewal must replay the same rules.
   let analysis: Analysis;
   try {
-    analysis = compileSelection(entry, rules).analysis;
+    analysis = compileSelection(entry, rules, area).analysis;
   } catch {
     throw new SelectionError("invalid");
   }
-  if (analysis.filters || analysis.categories || analysis.region) ensure(scope.canFilter, "denied");
+  if (analysis.mode !== "territory" || analysis.filters || analysis.categories || analysis.region) ensure(scope.canFilter, "denied");
   async function request(path: string, reading?: AbortSignal) {
     const requestSignal = reading ?? signal;
     signal.throwIfAborted();
