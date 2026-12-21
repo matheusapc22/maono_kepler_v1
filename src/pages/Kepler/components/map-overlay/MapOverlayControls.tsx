@@ -1,3 +1,4 @@
+import { IBGE_ID, IBGE_CREDIT } from "../maono-map-shell/ibge-id";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -124,6 +125,7 @@ export default function MapOverlayControls() {
   const [commandMessage, setCommandMessage] = useState<OverlayMessage | null>(null);
   const [drawnFilterFeature, setDrawnFilterFeature] = useState<Feature | null>(null);
   const handledBufferPreviewRef = useRef<string | null>(null);
+  const ibge = state.datasets.find(dataset => dataset.id === IBGE_ID);
   const marker = useMapMarker(state.viewport);
   const geometryDraw = useGeometryFilterDrawing(state.viewport, marker.canvasRect);
   const toolController = useMapToolController({
@@ -395,7 +397,7 @@ export default function MapOverlayControls() {
       <div className="maono-map-attribution" data-maono-no-preview="true">
         <span>© maõno</span>
         <span aria-hidden="true">|</span>
-        <span>Mapa interativo</span>
+        <span>{ibge ? IBGE_CREDIT + " · " + ibge.rowCount?.toLocaleString("pt-BR") + " setores" : "Mapa interativo"}</span>
       </div>
 
       {marker.placing && marker.canvasRect ? (

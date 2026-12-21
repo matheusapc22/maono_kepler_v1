@@ -325,8 +325,15 @@ export default function MaonoMapRuntime({
     import.meta.env.VITE_LAB_TILES_ENABLED === "true",
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
-  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading
+  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading && engineState.save.status !== "saving"
     ? selectionScope(catalog, context, loaded, location.pathname) : null);
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    const view = selection.view;
+    if (view.status !== "ready" || shown.current === view.value.source.state_id) return;
+    shown.current = view.value.source.state_id;
+    if (window.matchMedia("(max-width: 1020px)").matches) closePanel();
+  }, [selection.view, closePanel]);
   const marker = location.state?.maonoCatalogReturn;
   useEffect(() => {
     if (!marker || !context || !loaded || !engineState.ready || engineState.isLoading) return;

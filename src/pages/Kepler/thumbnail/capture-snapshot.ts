@@ -1,3 +1,4 @@
+import { hasIbge, SAVE_BLOCKED } from "../components/maono-map-shell/ibge-id.ts";
 import { KeplerGlSchema } from "@kepler.gl/schemas";
 
 function fallbackDatasets(mapState: any) {
@@ -22,6 +23,7 @@ export function normalizeSavedKeplerConfig(rawSaved: any, mapState: any) {
 }
 
 export function serializeProjectConfig(mapState: any) {
+  if (hasIbge(mapState?.visState?.datasets)) throw new Error(SAVE_BLOCKED);
   return normalizeSavedKeplerConfig(KeplerGlSchema.save(mapState), mapState);
 }
 

@@ -1,3 +1,4 @@
+import { ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
 import { layerStyleCompatibilityForType } from "./layer-style-management.ts";
@@ -465,7 +466,8 @@ export function normalizeKeplerDatasets(
       .map(normalizedField)
       .filter((field): field is MapDatasetField => Boolean(field));
 
-    const rowCount = datasetRowCount(dataset);
+    const territory = ibgeRef(dataset);
+    const rowCount = territory?.count ?? datasetRowCount(dataset);
 
     const rawError = readValue(dataset, "error") ?? readValue(dataset, "loadError");
     const source =
@@ -481,7 +483,7 @@ export function normalizeKeplerDatasets(
       ),
       fields,
       rowCount,
-      filteredRowCount: datasetFilteredRowCount(dataset),
+      filteredRowCount: territory?.count ?? datasetFilteredRowCount(dataset),
       source: source == null ? null : String(source),
       status: datasetStatus(dataset),
       error:

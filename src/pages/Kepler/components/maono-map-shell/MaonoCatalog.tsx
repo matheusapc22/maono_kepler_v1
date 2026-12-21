@@ -16,6 +16,7 @@ const messages = {
 };
 
 const progress = {
+  drawing: "Desenhando os setores no mapa…",
   checking: "Conferindo o acesso e a base…",
   creating: "Preparando os setores…",
   reading: "Conferindo os totais e a fonte do mapa…",
@@ -23,7 +24,7 @@ const progress = {
 };
 const issues = {
   ...messages,
-  failed: "Não foi possível preparar a seleção. Tente novamente.",
+  failed: "Não foi possível carregar os setores. Tente novamente.",
   invalid: "Os dados recebidos não correspondem à base. Confira a fonte antes de tentar novamente.",
   stale: "A seleção expirou. Prepare uma nova seleção.",
   incompatible: "A revisão da base mudou. Reabra o catálogo para conferir a versão.",
@@ -37,15 +38,15 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
     return (
       <div className="maono-selection">
         <div role="status">
-          <h5>Seleção pronta</h5>
+          <h5>Camada adicionada</h5>
           <dl>
             <dt>Setores</dt><dd>{summary.count.toLocaleString("pt-BR")}</dd>
             <dt>População</dt><dd>{summary.populacao.toLocaleString("pt-BR")}</dd>
             <dt>Domicílios</dt><dd>{summary.domicilios.toLocaleString("pt-BR")}</dd>
           </dl>
-          <p>A camada ainda não foi desenhada no mapa.</p>
+          <p>Esta camada é temporária. Remova-a antes de salvar o projeto.</p>
         </div>
-        <button type="button" className="maono-selection__secondary" onClick={reset}>Descartar seleção</button>
+        <button type="button" className="maono-selection__secondary" onClick={reset}>Remover camada</button>
       </div>
     );
   }

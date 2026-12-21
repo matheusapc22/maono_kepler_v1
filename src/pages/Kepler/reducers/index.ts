@@ -18,6 +18,8 @@ import keplerGlReducer, {
 } from "@kepler.gl/reducers";
 import KeplerGlSchema from "@kepler.gl/schemas";
 import { KeplerTable } from "@kepler.gl/table";
+import { hasIbge } from "../components/maono-map-shell/ibge-id";
+import { MaonoVectorTileLayer } from "../components/maono-map-shell/MaonoVectorTileLayer";
 import { LayerClasses } from "@kepler.gl/layers";
 import { getApplicationConfig } from "@kepler.gl/utils";
 import { LOCALE_CODES } from "@kepler.gl/localization";
@@ -167,13 +169,21 @@ const demoReducer = combineReducers({
     visState: {
       layerClasses: {
         ...LayerClasses,
+        vectorTile: MaonoVectorTileLayer,
         point: MaonoAdaptivePointLayer,
         geojson: MaonoAdaptiveGeoJsonLayer,
       },
       loaders: [], // Add additional loaders.gl loaders here
       loadOptions: {}, // Add additional loaders.gl loader options here
     },
-  }).plugin(reconcileFilterEnabledState) as import("redux").Reducer<Record<string, KeplerGlState>, AnyAction>,
+  }).plugin((state: KeplerGlState) => {
+    const next = reconcileFilterEnabledState(state);
+    if (hasIbge(next.visState?.datasets) &&
+        ["exportMap", "exportData", "saveMap", "overwriteMap", "shareMap"].includes(String(next.uiState.currentModal))) {
+      return { ...next, uiState: { ...next.uiState, currentModal: null } };
+    }
+    return next;
+  }) as import("redux").Reducer<Record<string, KeplerGlState>, AnyAction>,
   app: appReducer,
   aiAssistant: aiAssistantReducer,
 });

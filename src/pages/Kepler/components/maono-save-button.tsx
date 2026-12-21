@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { hasIbge, SAVE_BLOCKED } from "./maono-map-shell/ibge-id";
 import { AddDataDockContext } from "./maono-map-shell/AddDataDockContext";
 import { catalogSaveBlock, prepareCatalogReturn } from "./maono-map-shell/catalog-return";
 import { useSelector, useStore } from "react-redux";
@@ -55,6 +56,7 @@ const MaonoSaveButton: React.FC = () => {
   const { commands, state: engineState } = useKeplerEngineAdapter();
   const reduxStore = useStore<any>();
   const mapState = useSelector((state: any) => state?.demo?.keplerGl?.map);
+  const isTemporary = hasIbge(mapState?.visState?.datasets);
   const organizationId = String(activeOrganization?.id ?? activeOrganizationId(user) ?? context?.organization?.id ?? "");
   const actorId = String(user?.id ?? "");
   const accountKey = authenticated && actorId && organizationId ? saveAccountKey(actorId, organizationId) : "";
@@ -201,6 +203,10 @@ const MaonoSaveButton: React.FC = () => {
     function handle(event: Event) {
       const request = mapSaveRequestFromEvent(event);
       if (!request) return;
+      if (hasIbge(reduxStore.getState()?.demo?.keplerGl?.map?.visState?.datasets)) {
+        emitMapSaveResult(request, "error", SAVE_BLOCKED);
+        return;
+      }
       if (switchingBasemap) { emitMapSaveResult(request, "error", "Aguarde o carregamento do mapa-base."); return; }
       if (operationInFlightRef.current || pendingSaveRequestRef.current || pendingSnapshotRef.current) { emitMapSaveResult(request, "error", "Já existe um salvamento em andamento."); return; }
       if (!transientIdsRef.current.includes(request.dataId)) { emitMapSaveResult(request, "error", "A prévia temporária não está mais disponível."); return; }
@@ -210,7 +216,7 @@ const MaonoSaveButton: React.FC = () => {
     }
     window.addEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
     return () => window.removeEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
-  }, [switchingBasemap]);
+  }, [switchingBasemap, reduxStore]);
 
   function finishPendingMapSave(status: MapSaveResultStatus, failureMessage: string | null = null, snapshotMatchesCurrent = false) {
     const request = pendingSaveRequestRef.current; if (!request) return;
@@ -221,6 +227,7 @@ const MaonoSaveButton: React.FC = () => {
   function captureClickedConfig() {
     const current = reduxStore.getState()?.demo?.keplerGl?.map;
     if (!current) throw new Error("O mapa ainda não está pronto para ser salvo.");
+    if (hasIbge(current.visState?.datasets)) throw new Error(SAVE_BLOCKED);
     const config: any = serializeProjectConfig(current);
     const maono = getMaonoConfigForSave(); if (maono) config.maono = maono;
     return { config, generation: editGeneration.current, mapState: current };
@@ -418,7 +425,7 @@ const MaonoSaveButton: React.FC = () => {
       </button>, catalogTarget);
   if (!allowed) return catalogAction ?? null;
   const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
-  const primaryLabel = saving ? (projectSlug ? defaultLabel : "Salvando…")
+  const primaryLabel = isTemporary ? SAVE_BLOCKED : saving ? (projectSlug ? defaultLabel : "Salvando…")
     : switchingBasemap && !pending ? "Aguarde o mapa-base…"
     : saved ? "Salvo"
     : pending || messageType === "error" ? "Tentar novamente"
@@ -436,7 +443,7 @@ const MaonoSaveButton: React.FC = () => {
         // creation dialog a real return target even if this becomes Retry.
         if (!projectSlug && !pending && !createdSlug) event.currentTarget.focus({ preventScroll: true });
         handlePrimaryAction();
-      }} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
+      }} disabled={isTemporary || saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
         <span data-maono-save-label="true">{primaryLabel}</span>
       </button>}
     </div>

@@ -1,14 +1,17 @@
+import { useStore } from "react-redux";
+import { attachTerritory } from "./attach-territory";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CatalogEntry } from "./maono-catalog";
 import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, type Territory } from "./territory-selection";
 
 type View =
   | { status: "idle" }
-  | { status: "pending"; stage: Stage }
+  | { status: "pending"; stage: Stage | "drawing" }
   | { status: "error"; issue: Issue }
   | { status: "ready"; value: Territory };
 
 export function useTerritorySelection(scope: Scope | null) {
+  const store = useStore();
   const [view, setView] = useState<View>({ status: "idle" });
   const active = useRef<AbortController | null>(null);
   const generation = useRef<string | undefined>(undefined);
@@ -33,8 +36,9 @@ export function useTerritorySelection(scope: Scope | null) {
     return () => {
       document.removeEventListener("visibilitychange", hide);
       generation.current = undefined;
-      active.current?.abort();
+      const old = active.current;
       active.current = null;
+      old?.abort();
       completed.current = false;
       window.clearTimeout(deadline.current);
     };
@@ -45,27 +49,29 @@ export function useTerritorySelection(scope: Scope | null) {
     const controller = new AbortController();
     active.current = controller;
     const current = () => active.current === controller && generation.current === scope.generation;
-    const timer = window.setTimeout(() => {
+    function fail(error: unknown) {
       if (!current()) return;
       reset();
-      setView({ status: "error", issue: "failed" });
-    }, 45000);
+      setView({ status: "error", issue: error instanceof SelectionError ? error.issue : "failed" });
+    }
+    const timer = window.setTimeout(() => fail(new SelectionError("failed")), 45000);
+    controller.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (current()) setView({ status: "pending", stage });
       });
       if (!current()) return;
-      completed.current = true;
-      setView({ status: "ready", value });
-      deadline.current = window.setTimeout(() => {
-        completed.current = false;
-        setView({ status: "error", issue: "stale" });
-      }, Math.max(0, value.expiresAt - Date.now()));
+      setView({ status: "pending", stage: "drawing" });
+      deadline.current = window.setTimeout(() => fail(new SelectionError("stale")),
+        Math.max(0, value.expiresAt - Date.now()));
+      attachTerritory(store, value, controller.signal, () => {
+        if (!current()) return;
+        window.clearTimeout(timer);
+        completed.current = true;
+        setView({ status: "ready", value });
+      }, fail, () => { if (current()) reset(); });
     } catch (error) {
-      if (current()) setView({ status: "error", issue: error instanceof SelectionError ? error.issue : "failed" });
-    } finally {
-      window.clearTimeout(timer);
-      if (current()) active.current = null;
+      fail(error);
     }
   }
   return { enabled: !!scope, view, add, reset, cancel };

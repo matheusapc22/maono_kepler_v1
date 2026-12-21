@@ -1,3 +1,4 @@
+import { hasIbge, IBGE_ID } from "../components/maono-map-shell/ibge-id.ts";
 import { WebMercatorViewport } from "@deck.gl/core";
 import {
   addDataToMap,
@@ -902,6 +903,10 @@ export function createKeplerEngineCommands(
     duplicateLayer(layerId) {
       return run("duplicateLayer", "duplicateLayer", () => {
         const source = requireLayer(layerId);
+        if (readValue(readValue(source, "config"), "dataId") === IBGE_ID &&
+            hasIbge(selectKeplerVisState(getState())?.datasets)) {
+          fail("COMMAND_INVALID", "A camada temporária do IBGE já está no mapa.");
+        }
         const beforeOrder = orderedLayerIds(getState());
         const before = new Set(beforeOrder);
 
