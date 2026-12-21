@@ -1,0 +1,138 @@
+.maono-filter-panel .maono-sector-table-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  margin: 0 0 8px;
+  padding: 8px 11px;
+  background: var(--maono-map-panel-raised);
+  color: var(--maono-map-gold-soft);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  border: 1px solid var(--maono-map-border);
+  border-radius: 8px;
+}
+.maono-sector-table-toggle svg:last-child { width: 15px; height: 15px; margin-left: auto; }
+.maono-filter-panel .maono-sector-table-toggle:is(:hover, [aria-expanded="true"]) {
+  border-color: rgb(242 199 102 / 45%);
+  background: rgb(197 160 89 / 9%);
+}
+.maono-sector-table {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-bottom: 12px;
+  overflow: hidden;
+  border: 1px solid #344256;
+  border-radius: 12px;
+  background: var(--maono-map-panel);
+  color: var(--maono-map-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  pointer-events: auto;
+}
+.maono-map-panel-host > .maono-sector-table {
+  position: absolute;
+  z-index: 2;
+  inset: auto 76px 36px calc(var(--maono-map-panel-width) + 16px);
+  margin: 0;
+  box-shadow: var(--maono-map-shadow);
+}
+.maono-map-panel-host[data-panel-open="false"] > .maono-sector-table { display: none; }
+.maono-sector-table > header,
+.maono-sector-table > footer,
+.maono-sector-table nav,
+.maono-sector-table__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.maono-sector-table > header,
+.maono-sector-table > footer {
+  padding: 7px 10px 7px 14px;
+}
+.maono-sector-table > header h3 {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+}
+.maono-sector-table > header > span { color: #83dace; font-size: 11px; }
+.maono-sector-table > header button { margin-left: auto; }
+.maono-sector-table button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 7px;
+  color: var(--maono-map-gold-soft);
+  border: 1px solid #354259;
+  border-radius: 8px;
+  background: var(--maono-map-panel-raised);
+  cursor: pointer;
+}
+.maono-sector-table button svg { width: 16px; height: 16px; }
+.maono-sector-table button:hover:not(:disabled) { border-color: var(--maono-map-gold); }
+.maono-sector-table button:disabled,
+.maono-sector-table-toggle:disabled { opacity: .46; cursor: default; }
+.maono-sector-table-toggle:focus-visible,
+.maono-sector-table :focus-visible,
+.maono-sector-table:focus-visible { outline: 2px solid var(--maono-map-gold-bright); outline-offset: -2px; }
+.maono-sector-table p { margin: 0; padding: 18px 14px; color: var(--maono-map-text-soft); }
+.maono-sector-table__error { padding: 8px 14px 14px; }
+.maono-sector-table__error p { padding: 0; }
+.maono-sector-table__scroll {
+  overflow: auto;
+  max-height: min(32dvh, 340px);
+  overscroll-behavior-x: contain;
+  scrollbar-color: #52667c #121e2d;
+  border-block: 1px solid var(--maono-map-border);
+}
+.maono-sector-table table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--maono-map-text-soft);
+  font: inherit;
+}
+.maono-sector-table :is(th, td) {
+  padding: 8px 7px;
+  text-align: left;
+  white-space: nowrap;
+  background: var(--row-bg, var(--maono-map-panel));
+}
+.maono-sector-table tr > :nth-child(n+5) { text-align: right; }
+.maono-sector-table tbody tr:nth-child(even) { --row-bg: #101a28; }
+.maono-sector-table tbody tr:hover { --row-bg: #173039; }
+.maono-sector-table th { position: sticky; font-weight: 600; }
+.maono-sector-table th:first-child {
+  left: 0;
+  border-right: 1px solid #27374a;
+  color: #99ded8;
+}
+.maono-sector-table thead th {
+  top: 0;
+  z-index: 1;
+  color: #e3eaf2;
+  font-size: 11.5px;
+  background: #1c2b3f;
+}
+.maono-sector-table thead th:first-child { z-index: 2; }
+.maono-sector-table > footer { justify-content: space-between; color: var(--maono-map-text-soft); }
+.maono-sector-table nav { gap: 8px; margin-left: auto; }
+.maono-sector-table__next { transform: rotate(180deg); }
+@media (max-width: 1020px) {
+  .maono-sector-table__scroll { max-height: clamp(135px, 23dvh, 220px); }
+  .maono-sector-table button { min-width: 40px; min-height: 40px; }
+  .maono-sector-table > header,
+  .maono-sector-table > footer { gap: 4px 6px; padding: 6px 8px; }
+  .maono-sector-table > header h3 { font-size: 13px; }
+  .maono-sector-table nav { gap: 6px; }
+  .maono-sector-table :is(th, td) { padding-inline: 7px; }
+}

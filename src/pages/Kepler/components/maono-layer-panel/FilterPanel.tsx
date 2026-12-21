@@ -11,6 +11,7 @@ import type {
 } from "../../integration/keplerBridge.ts";
 import FilterDetailView from "./FilterDetailView.tsx";
 import FilterRow from "./FilterRow.tsx";
+import SectorTable from "./SectorTable.tsx";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import { filterableDatasetFields } from "./filters/filter-utils.ts";
 import { buildFilterGroups } from "./filters/filter-groups.ts";
@@ -180,6 +181,16 @@ export default function FilterPanel({
         )}
       </header>
 
+      {territory?.enabled && state?.status === "error" && (
+        <div className="maono-sector-summary" role="alert">
+          <strong>IBGE · Setores indisponíveis</strong>
+          <button type="button" onClick={territory.reset}>Fechar aviso</button>
+          <small>{state.issue === "expired" ? "Sua sessão terminou. Entre novamente para acessar a base."
+            : state.issue === "denied" ? "Confira seu acesso à base em Dados Maõno."
+            : state.issue === "incompatible" ? "A versão da base mudou. Confira a revisão em Dados Maõno."
+            : "Não foi possível consultar os setores. Reabra Dados Maõno para tentar novamente."}</small>
+        </div>
+      )}
       {territory?.mounted && <div className="maono-sector-summary" role="status" aria-live="polite">
           <strong>IBGE · Censo 2022</strong>
           {totals ? <>
@@ -195,6 +206,9 @@ export default function FilterPanel({
           </> : <span>Atualizando setores…</span>}
       </div>}
       <div className="maono-filter-list-region">
+        {territory?.mounted && territory.controls && (
+          <SectorTable readings={territory.readings} interrupted={state?.status === "interrupted"} />
+        )}
         {addOpen ? (
           <div id={`${groupIdPrefix}-add-filter`} className="maono-filter-add-flow">
             <label className="maono-style-field">

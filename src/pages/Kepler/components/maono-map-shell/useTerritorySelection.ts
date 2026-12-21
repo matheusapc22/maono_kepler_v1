@@ -3,6 +3,7 @@ import { attachTerritory } from "./attach-territory";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CatalogEntry } from "./maono-catalog";
 import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, type Territory } from "./territory-selection";
+import { bindReadings } from "./bind-readings";
 import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
 
 type View =
@@ -10,7 +11,7 @@ type View =
   | { status: "pending"; stage: Stage | "drawing" }
   | { status: "error"; issue: Issue }
   | { status: "updating" | "interrupted" }
-  | { status: "ready"; value: Territory; mount: string };
+  | { status: "ready"; value: Territory; mount: string; generation: string; readings: ReturnType<typeof bindReadings> | null };
 
 type Layer = {
   entry: CatalogEntry;
@@ -115,13 +116,15 @@ export function useTerritorySelection(scope: Scope | null) {
       const viewport = (empty: boolean) => { if (current()) setBlank(empty); };
       deadline = window.setTimeout(() => tileError(new SelectionError("stale")),
         Math.max(0, value.expiresAt - Date.now()));
+      const key = scope.generation;
+      const readings = scope.canFilter ? bindReadings(scope.slug, value, controller.signal, tileError) : null;
       function drawn() {
         if (!current() || !attached) return;
         window.clearTimeout(timer);
         completed.current = true;
         latest.current = attached;
         setLayer(attached);
-        setView({ status: "ready", value, mount: attached.binding.mount });
+        setView({ status: "ready", value, mount: attached.binding.mount, generation: key, readings });
       }
       if (existing) {
         existing.binding.replace(value, controller.signal, drawn, tileError, viewport);
@@ -158,7 +161,9 @@ export function useTerritorySelection(scope: Scope | null) {
     remove: (index: number) => update(editRules(layer.metadata, layer.rules, index, "remove")),
     clear: () => update([]),
   } : null;
-  return { enabled: !!scope, view, controls, blank, mounted: !!layer,
+  const readings = view.status === "ready" && view.generation === scope?.generation &&
+    scope.canFilter ? view.readings : null;
+  return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer,
     add: (entry: CatalogEntry) => request(entry, null),
     retry: () => { if (layer) void request(layer.entry, layer); }, reset, cancel };
 }

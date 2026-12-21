@@ -13,6 +13,7 @@ import { MaonoSelect } from "../../../../../components/selection/MaonoSelect";
 import { municipalities } from "../../maono-map-shell/territory-filters.ts";
 import NumericInput from "../NumericInput";
 import FilterHistogram from "./FilterHistogram.tsx";
+import { useSectorHistogram, type SectorPlot } from "./useSectorHistogram.ts";
 import {
   filterDomainValueLabel,
   filterValueLabel,
@@ -47,13 +48,18 @@ function LocalRangeEditor(props: Pick<Props, "filter" | "onChange">) {
   return <NumericRangeEditor {...props} histogram={histogram} />;
 }
 
+function SectorRangeEditor(props: Pick<Props, "filter" | "onChange">) {
+  const histogram = useSectorHistogram(props.filter);
+  return <NumericRangeEditor {...props} histogram={histogram} />;
+}
+
 function NumericRangeEditor({
   filter,
   onChange,
   histogram,
 }: {
   filter: MaonoFilterSnapshot;
-  histogram?: ReturnType<typeof useSmartFilterHistogram>;
+  histogram: ReturnType<typeof useSmartFilterHistogram> | SectorPlot;
   onChange: (value: [number, number]) => void;
 }) {
   const remote = filter.index < 0;
@@ -92,8 +98,9 @@ function NumericRangeEditor({
 
   function updateBrush(next: [number, number]) {
     setDraft(next);
-    // This updates the working filter on every move, without saving the map.
-    commit(next);
+    // Local filters stay live. The remote query waits for the last pointer
+    // position, cancellation, lost capture or an explicit keyboard step.
+    if (!remote) commit(next);
   }
 
   return (
@@ -140,7 +147,7 @@ function NumericRangeEditor({
         <button type="button" disabled={sameFilterValue(value, currentDraft)}
           onClick={() => commit([endpoint(currentDraft[0]), endpoint(currentDraft[1])])}>Aplicar faixa</button>
         <button type="button" disabled={sameFilterValue(value, currentDomain) && sameFilterValue(currentDraft, currentDomain)}
-          onClick={() => updateBrush(currentDomain)}>Limpar filtro</button>
+          onClick={() => { setDraft(currentDomain); commit(currentDomain); }}>Limpar filtro</button>
         <small>{filter.enabled ? "Os dois limites estão incluídos." : "Filtro desativado. Reative para aplicar a faixa."}</small>
       </div> : <button
         type="button"
@@ -450,7 +457,7 @@ export default function FilterValueEditor({
 
   if (filter.type === "range") {
     return filter.index < 0
-      ? <NumericRangeEditor key={filter.id} filter={filter} onChange={onChange} />
+      ? <SectorRangeEditor key={filter.id} filter={filter} onChange={onChange} />
       : <LocalRangeEditor key={filter.id} filter={filter} onChange={onChange} />;
   }
   if (filter.type === "timeRange") {

@@ -107,3 +107,47 @@
 .maono-population-actions button:disabled {opacity: .58; cursor: default;}
 .maono-population-actions small {color: #c1d0df; font-size: 11px; flex-basis: 100%;}
 .maono-population-actions button:focus-visible {outline: 2px solid white; outline-offset: 2px;}
+
+.maono-filter-histogram[data-field] {padding-inline: 7px;}
+.maono-filter-histogram[data-field] .maono-filter-histogram__meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 6px;
+  min-height: 36px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.maono-filter-histogram[data-field] .maono-filter-histogram__meta strong {
+  color: #85e2d6;
+  font-variant-numeric: tabular-nums;
+}
+.maono-filter-histogram[data-field] .maono-filter-histogram__meta small,
+.maono-filter-histogram[data-field] .maono-filter-histogram__axis {
+  grid-column: 1 / -1;
+  color: #a9bbcf;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.maono-filter-histogram[data-field] .maono-filter-histogram__meta button {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 5px 0;
+  color: #f1cf88;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+}
+.maono-filter-histogram[data-field] .maono-filter-histogram__meta button:focus-visible {outline: 2px solid #f1cf88;}
+.maono-filter-histogram[data-field] .maono-filter-histogram__bars {inset-inline: 0;}
+.maono-filter-histogram[data-field] .maono-filter-histogram__bars > span {
+  position: absolute;
+  bottom: 0;
+  box-sizing: border-box;
+  border-right: 1px solid #101924;
+  transition: background 140ms ease;
+}
+.maono-filter-histogram[data-field] .maono-filter-histogram__bars > span:not(.is-selected) {background: #45556a;}
+.maono-filter-histogram[data-field] .maono-filter-histogram__handle {width: 18px; height: 18px; bottom: -9px;}
+.maono-filter-histogram[data-field] .maono-filter-histogram__axis {padding-top: 8px;}

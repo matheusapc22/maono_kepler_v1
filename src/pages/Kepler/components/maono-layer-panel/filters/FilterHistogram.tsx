@@ -4,6 +4,7 @@ import {
   histogramValueToRatio,
 } from "../../../engine-adapter/histogram-strategies.ts";
 import type { MapHistogramAxisScale, MapSmartHistogram } from "../../../engine-adapter/histogram-types.ts";
+import type { SectorPlot } from "./useSectorHistogram.ts";
 
 import {
   clampHistogramRange,
@@ -14,7 +15,7 @@ import {
 } from "./histogram-range.ts";
 
 type Props = {
-  histogram: MapSmartHistogram;
+  histogram: MapSmartHistogram | SectorPlot;
   selectedRange: Range | null;
   editable: boolean;
   step: number;
@@ -50,7 +51,7 @@ function strategyLabel(histogram: MapSmartHistogram) {
   }
 }
 
-function valueLabel(value: number, temporal: boolean) {
+function valueLabel(value: number, temporal: boolean, digits = 2) {
   if (temporal) {
     return new Intl.DateTimeFormat("pt-BR", {
       dateStyle: "short",
@@ -59,8 +60,21 @@ function valueLabel(value: number, temporal: boolean) {
   }
 
   return new Intl.NumberFormat("pt-BR", {
-    maximumFractionDigits: 2,
+    maximumFractionDigits: digits,
   }).format(value);
+}
+
+function sectorCount(count: number) {
+  return count.toLocaleString("pt-BR") + (count === 1 ? " setor" : " setores");
+}
+
+// The server groups the values remaining after *other* filters. Project those
+// bins onto the full field domain, so the brush can also widen the selection.
+function sectorBar(start: number, end: number, domain: Range) {
+  const ratio = (value: number) => 100 * histogramValueToRatio(value, domain, "linear");
+  const left = ratio(start);
+  if (start === end) return { left: `clamp(0px, calc(${left}% - 2px), 100% - 4px)`, width: "4px" };
+  return { left: `${left}%`, width: `${Math.max(0, ratio(end) - left)}%` };
 }
 
 export default function FilterHistogram({
@@ -78,6 +92,8 @@ export default function FilterHistogram({
   const domain = histogram.displayDomain ?? histogram.originalDomain;
   const maximum = Math.max(1, ...histogram.bins.map((bin) => bin.count));
   const temporal = histogram.axisScale === "time";
+  const sector = histogram.source === "sectors" ? histogram : null;
+  const format = (value: number) => valueLabel(value, temporal, sector ? 7 : 2);
 
   useEffect(() => {
     if (!dragRef.current) currentRangeRef.current = selectedRange;
@@ -150,10 +166,17 @@ export default function FilterHistogram({
     setDragging(mode);
   }
 
-  function publishRange(next: Range) {
+  function publishRange(range: Range) {
+    // Translating the entire band returns fractional endpoints even for
+    // integer fields. Preview exactly the numbers that will be submitted.
+    const next: Range = sector?.integer ? [Math.round(range[0]), Math.round(range[1])] : range;
     const previous = currentRangeRef.current;
     currentRangeRef.current = next;
-    if (!previous || next[0] !== previous[0] || next[1] !== previous[1]) onRangeChange(next);
+    if (!previous || next[0] !== previous[0] || next[1] !== previous[1]) {
+      onRangeChange(next);
+      return next;
+    }
+    return null;
   }
 
   function updateDrag(event: ReactPointerEvent<HTMLDivElement>) {
@@ -184,7 +207,9 @@ export default function FilterHistogram({
     if (plotRef.current?.hasPointerCapture(event.pointerId)) {
       plotRef.current.releasePointerCapture(event.pointerId);
     }
-    onRangeCommit(next);
+    if (!sector || next[0] !== drag.startRange[0] || next[1] !== drag.startRange[1]) {
+      onRangeCommit(next);
+    }
   }
 
   function keyboardHandle(mode: HistogramDragMode, event: ReactKeyboardEvent<HTMLElement>) {
@@ -193,13 +218,25 @@ export default function FilterHistogram({
     if (!next) return;
     event.preventDefault();
     event.stopPropagation();
-    publishRange(next);
-    onRangeCommit(next);
+    const changed = publishRange(next);
+    if (!sector || changed) onRangeCommit(changed ?? next);
   }
 
   return (
-    <div className="maono-filter-histogram" aria-label="Histograma inteligente do filtro">
-      <header className="maono-filter-histogram__meta">
+    <div className="maono-filter-histogram" data-field={sector?.field} data-state={sector?.state}
+      aria-label={sector ? `Distribuição de ${sector.label} com os demais filtros` : "Histograma inteligente do filtro"}>
+      {histogram.source === "sectors" ? (
+        <header className="maono-filter-histogram__meta" aria-live="polite">
+          <span>Setores com os demais filtros</span>
+          {histogram.state === "ready" ? <strong>{sectorCount(histogram.observedCount)}</strong> : null}
+          <small>{histogram.state === "error" ? "Não foi possível carregar a distribuição."
+            : histogram.state === "loading" ? "Carregando distribuição…"
+            : histogram.state === "waiting" ? "Aguardando a seleção…"
+            : `Sem aplicar a faixa de ${histogram.label} · ${histogram.bins.length} ${histogram.bins.length === 1 ? "intervalo" : "intervalos"}`}</small>
+          {histogram.state === "error" &&
+            <button type="button" onClick={histogram.retry}>Tentar histograma novamente</button>}
+        </header>
+      ) : <header className="maono-filter-histogram__meta">
         <span>
           {strategyLabel(histogram)} · {histogram.bins.length} faixas
           {histogram.axisScale === "log-shifted" ? " · escala log" : ""}
@@ -209,7 +246,7 @@ export default function FilterHistogram({
             ? `Amostra · ${histogram.sampleSize.toLocaleString("pt-BR")}`
             : `${histogram.observedCount.toLocaleString("pt-BR")} valores`}
         </span>
-      </header>
+      </header>}
 
       <div
         ref={plotRef}
@@ -223,12 +260,14 @@ export default function FilterHistogram({
         <div
           className="maono-filter-histogram__bars"
           role="img"
-          aria-label={`Distribuição em ${histogram.bins.length} intervalos`}
+          aria-label={sector && sector.state !== "ready" ? "Distribuição indisponível"
+            : `Distribuição em ${histogram.bins.length} intervalos`}
         >
           {histogram.bins.length ? (
             histogram.bins.map((bin, index) => {
-              const selected =
-                bin.end >= safeRange[0] && bin.start <= safeRange[1];
+              const last = index === histogram.bins.length - 1;
+              const selected = (sector && !last ? bin.end > safeRange[0] : bin.end >= safeRange[0]) &&
+                bin.start <= safeRange[1];
               const height =
                 bin.count <= 0
                   ? 0
@@ -238,12 +277,17 @@ export default function FilterHistogram({
                 <span
                   key={`${bin.start}-${bin.end}-${index}`}
                   className={selected ? "is-selected" : ""}
-                  style={{ height: `${height}%` }}
-                  title={`${valueLabel(bin.start, temporal)} – ${valueLabel(bin.end, temporal)} · ${bin.count.toLocaleString("pt-BR")} registros`}
+                  data-min={sector ? bin.start : undefined}
+                  data-max={sector ? bin.end : undefined}
+                  data-count={sector ? bin.count : undefined}
+                  style={{ height: `${height}%`, ...(sector ? sectorBar(bin.start, bin.end, activeDomain) : {}) }}
+                  title={sector
+                    ? `[${format(bin.start)}, ${format(bin.end)}${last ? "]" : ")"} · ${sectorCount(bin.count)}`
+                    : `${format(bin.start)} – ${format(bin.end)} · ${bin.count.toLocaleString("pt-BR")} registros`}
                 />
               );
             })
-          ) : (
+          ) : sector && sector.state !== "ready" ? null : (
             <em>Nenhum valor após os demais filtros.</em>
           )}
         </div>
@@ -260,7 +304,7 @@ export default function FilterHistogram({
           aria-valuemin={activeDomain[0]}
           aria-valuemax={activeDomain[1]}
           aria-valuenow={safeRange[0]}
-          aria-valuetext={`${valueLabel(safeRange[0], temporal)} a ${valueLabel(safeRange[1], temporal)}`}
+          aria-valuetext={`${format(safeRange[0])} a ${format(safeRange[1])}`}
           onKeyDown={(event) => keyboardHandle("window", event)}
         />
 
@@ -293,8 +337,8 @@ export default function FilterHistogram({
       </div>
 
       <footer className="maono-filter-histogram__axis">
-        <span>{valueLabel(activeDomain[0], temporal)}</span>
-        <span>{valueLabel(activeDomain[1], temporal)}</span>
+        <span>{format(activeDomain[0])}</span>
+        <span>{format(activeDomain[1])}</span>
       </footer>
 
       {histogram.source === "kepler-native" && histogram.fallbackReason ? (
