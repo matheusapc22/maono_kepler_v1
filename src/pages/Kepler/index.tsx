@@ -80,7 +80,6 @@ import {
   registerMaonoMapRuntime,
   resetMaonoMapVisualReadinessRuntime,
 } from "./map-url-loader/map-visual-readiness.ts";
-import { useHideMapAttribution } from "../../hooks/useHideMapAttrition";
 import {
   MapPanelAccessGate,
   MapPanelProvider,
@@ -264,6 +263,12 @@ const GlobalStyle = styled.div`
   font-weight: 400;
   font-size: 0.875em;
   line-height: 1.71429;
+
+  /* Maõno renders the map credits separately. React must retain ownership
+     of Kepler's duplicate attribution when the primary map changes. */
+  .maplibre-attribution-container {
+    display: none;
+  }
 
   *,
   *:before,
@@ -623,8 +628,6 @@ const App = (props: RootState) => {
   useEffect(() => {
     dispatch(toggleModal(null));
   }, [dispatch]);
-
-  useHideMapAttribution();
 
   return (
     <>
