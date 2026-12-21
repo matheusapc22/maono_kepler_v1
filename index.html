@@ -261,6 +261,21 @@
           opacity: 0.56;
         }
       }
+
+      /* The map provider and the editor render their own credits. Keep
+         both legible, including when the primary view changes sides. */
+      @media (min-width: 821px) {
+        body:has(.maono-kepler-root .mapbox-attribution-container) .maono-map-attribution {
+          bottom: 24px;
+        }
+      }
+
+      @media (min-width: 1140px) {
+        body:has(.maono-kepler-root .mapbox-attribution-container) .maono-map-attribution {
+          bottom: 10px;
+          right: 360px;
+        }
+      }
     </style>
   </head>
   <body>
