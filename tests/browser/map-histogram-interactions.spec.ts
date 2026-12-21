@@ -117,10 +117,24 @@ async function beginBandDrag(page: Page, editor: Locator) {
   return { plot, plotBox, selection, start };
 }
 async function expectNumericSync(editor: Locator) {
-  const applied = await range(editor);
-  await expect(editor.getByRole("spinbutton", { name: "Mínimo", exact: true })).toHaveValue(String(applied[0]));
-  await expect(editor.getByRole("spinbutton", { name: "Máximo", exact: true })).toHaveValue(String(applied[1]));
-  return applied;
+  // A touchMove may commit between Playwright round trips. Compare the range
+  // and both visible inputs in one synchronous browser read, before touchEnd.
+  const min = editor.getByRole("spinbutton", { name: "Mínimo", exact: true });
+  const max = editor.getByRole("spinbutton", { name: "Máximo", exact: true });
+  const [lower, upper] = await Promise.all([min.elementHandle(), max.elementHandle()]);
+  try {
+    const state = await editor.evaluate((root, { lower, upper }) => {
+      if (!(lower instanceof HTMLInputElement && upper instanceof HTMLInputElement &&
+            root.contains(lower) && root.contains(upper))) throw new Error("Campos de faixa indisponíveis");
+      const applied: [number, number] = JSON.parse(root.querySelector(".applied")!.textContent!);
+      return { applied, min: lower.value, max: upper.value };
+    }, { lower, upper });
+    expect(state.min).toBe(String(state.applied[0]));
+    expect(state.max).toBe(String(state.applied[1]));
+    return state.applied;
+  } finally {
+    await Promise.all([lower.dispose(), upper.dispose()]);
+  }
 }
 
 test("native mouse moves the LOG band with fixed visual width and publishes values before pointerup", async ({ page }) => {
