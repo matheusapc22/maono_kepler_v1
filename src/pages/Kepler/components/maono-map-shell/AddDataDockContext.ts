@@ -1,3 +1,4 @@
+import type { TerritorySelection } from "./useTerritorySelection";
 import type { CatalogMapLoad } from "./catalog-return";
 import { createContext } from "react";
 import type { CatalogScope } from "./maono-catalog";
@@ -8,6 +9,7 @@ export const AddDataDockContext = createContext<{
   target: HTMLDivElement | null;
   enabled: boolean;
   catalog: CatalogScope;
+  selection: TerritorySelection;
   setSaveTarget: (node: HTMLDivElement | null) => void;
   saveTarget: HTMLDivElement | null;
   onMapLoaded: (identity: CatalogMapLoad) => void;

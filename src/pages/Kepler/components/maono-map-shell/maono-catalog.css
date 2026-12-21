@@ -75,3 +75,13 @@
 }
 .maono-catalog__save button:hover { filter: brightness(1.08); }
 .maono-catalog__save button:disabled { opacity: .65; cursor: wait; }
+.maono-catalog__entry p + details { margin-top: 16px; }
+
+.maono-selection { margin-top: 16px; border-top: 1px solid var(--maono-map-border); padding-top: 14px; }
+.maono-selection h5 { font-size: 14px; font-weight: 650; color: var(--maono-map-gold-soft); margin: 0 0 12px; }
+.maono-selection dl { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; margin-bottom: 12px; }
+.maono-selection dt, .maono-selection dd { margin: 0; font-size: 13px; }
+.maono-selection dd { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+.maono-map-data-sidebar__catalog .maono-selection p { margin: 0 0 12px; }
+.maono-selection button { min-height: 44px; padding: 10px; font-size: 13px; border-radius: 7px; cursor: pointer; }
+.maono-selection__secondary { background: transparent; color: var(--maono-map-gold-soft); border: 1px solid currentColor; width: 100%; }

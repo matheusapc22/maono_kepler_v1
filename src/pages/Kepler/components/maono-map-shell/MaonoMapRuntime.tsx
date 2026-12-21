@@ -8,6 +8,8 @@ import {
 } from "react";
 import { takeCatalogReturn, type CatalogMapLoad } from "./catalog-return";
 import { useLocation, useNavigate, useNavigationType, useParams } from "react-router";
+import { selectionScope } from "./territory-selection";
+import { useTerritorySelection } from "./useTerritorySelection";
 import { catalogScope } from "./maono-catalog";
 import { useDispatch, useSelector } from "react-redux";
 import { toggleModal, wrapTo } from "@kepler.gl/actions";
@@ -323,6 +325,8 @@ export default function MaonoMapRuntime({
     import.meta.env.VITE_LAB_TILES_ENABLED === "true",
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
+  const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading
+    ? selectionScope(catalog, context, loaded, location.pathname) : null);
   const marker = location.state?.maonoCatalogReturn;
   useEffect(() => {
     if (!marker || !context || !loaded || !engineState.ready || engineState.isLoading) return;
@@ -343,7 +347,7 @@ export default function MaonoMapRuntime({
     (!loadInteractionBlocked || (activePanel === "data" && validDataSession));
 
   return (
-    <AddDataDockContext.Provider value={{ catalog, setSaveTarget, saveTarget, focusCatalog, onMapLoaded: setLoaded, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
+    <AddDataDockContext.Provider value={{ catalog, selection, setSaveTarget, saveTarget, focusCatalog, onMapLoaded: setLoaded, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
     <MaonoMapShell
       mode={context.mode}
       importOpen={activePanel === "data" && effectivePanelOpen && validDataSession}

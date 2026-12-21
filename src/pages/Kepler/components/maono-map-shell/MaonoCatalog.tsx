@@ -1,6 +1,7 @@
 import { AddDataDockContext } from "./AddDataDockContext";
 import { useContext, useEffect, useState } from "react";
 import { matchesQuery, readCatalog, type CatalogEntry, type CatalogResult, type CatalogScope } from "./maono-catalog";
+import type { TerritorySelection } from "./useTerritorySelection";
 import "./maono-catalog.css";
 
 const messages = {
@@ -14,7 +15,57 @@ const messages = {
   busy: "Muitas consultas. Aguarde um momento antes de tentar novamente.",
 };
 
-function Entry({ entry }: { entry: CatalogEntry }) {
+const progress = {
+  checking: "Conferindo o acesso e a base…",
+  creating: "Preparando os setores…",
+  reading: "Conferindo os totais e a fonte do mapa…",
+  renewing: "Renovando a seleção…",
+};
+const issues = {
+  ...messages,
+  failed: "Não foi possível preparar a seleção. Tente novamente.",
+  invalid: "Os dados recebidos não correspondem à base. Confira a fonte antes de tentar novamente.",
+  stale: "A seleção expirou. Prepare uma nova seleção.",
+  incompatible: "A revisão da base mudou. Reabra o catálogo para conferir a versão.",
+};
+
+function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection: TerritorySelection }) {
+  const { view, add, reset, cancel } = selection;
+  if (!selection.enabled) return null;
+  if (view.status === "ready") {
+    const { summary } = view.value;
+    return (
+      <div className="maono-selection">
+        <div role="status">
+          <h5>Seleção pronta</h5>
+          <dl>
+            <dt>Setores</dt><dd>{summary.count.toLocaleString("pt-BR")}</dd>
+            <dt>População</dt><dd>{summary.populacao.toLocaleString("pt-BR")}</dd>
+            <dt>Domicílios</dt><dd>{summary.domicilios.toLocaleString("pt-BR")}</dd>
+          </dl>
+          <p>A camada ainda não foi desenhada no mapa.</p>
+        </div>
+        <button type="button" className="maono-selection__secondary" onClick={reset}>Descartar seleção</button>
+      </div>
+    );
+  }
+  if (view.status === "pending") return (
+    <div className="maono-selection">
+      <p role="status">{progress[view.stage]}</p>
+      <button type="button" className="maono-selection__secondary" onClick={cancel}>Cancelar</button>
+    </div>
+  );
+  return (
+    <div className="maono-selection maono-catalog__save">
+      {view.status === "error" && <p role="alert">{issues[view.issue]}</p>}
+      <button type="button" onClick={() => void add(entry)}>
+        {view.status === "error" ? "Tentar novamente" : "Adicionar ao mapa"}
+      </button>
+    </div>
+  );
+}
+
+function Entry({ entry, selection }: { entry: CatalogEntry; selection?: TerritorySelection }) {
   return (
     <article className="maono-catalog__entry" aria-label={entry.label}>
       <div className="maono-catalog__byline">
@@ -25,7 +76,9 @@ function Entry({ entry }: { entry: CatalogEntry }) {
       </div>
       <h4>Setores censitários</h4>
       <p>Aracaju e São Cristóvão (SE)</p>
-      <div className="maono-catalog__count"><strong>{entry.count.toLocaleString("pt-BR")}</strong> setores</div>
+      {selection?.view.status !== "ready" && (
+        <div className="maono-catalog__count"><strong>{entry.count.toLocaleString("pt-BR")}</strong> setores</div>
+      )}
       <details>
         <summary>Detalhes da base</summary>
         <dl>
@@ -34,12 +87,16 @@ function Entry({ entry }: { entry: CatalogEntry }) {
           <dt>Revisão</dt><dd><code>{entry.revision}</code></dd>
         </dl>
       </details>
+      {selection && <SelectionAction entry={entry} selection={selection} />}
     </article>
   );
 }
 
 function AuthorizedCatalog({ slug, query }: { slug: string; query: string }) {
   const [view, setView] = useState<CatalogResult | { status: "loading" | "paused" }>({ status: "loading" });
+  const selection = useContext(AddDataDockContext)?.selection;
+  const reset = selection?.reset;
+  const cancelAdd = selection?.cancel;
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let disposed = false;
@@ -60,14 +117,17 @@ function AuthorizedCatalog({ slug, query }: { slug: string; query: string }) {
       controller = next;
       expiry = window.setTimeout(() => {
         next.abort();
-        if (!disposed && controller === next) setView({ status: "failed" });
+        if (!disposed && controller === next) { reset?.(); setView({ status: "failed" }); }
       }, 12000);
       void readCatalog(slug, next.signal).then(
         (value) => {
-          if (!disposed && !next.signal.aborted) setView(value);
+          if (!disposed && !next.signal.aborted) {
+            if (value.status !== "entry") reset?.();
+            setView(value);
+          }
         },
         () => {
-          if (!disposed && !next.signal.aborted) setView({ status: "failed" });
+          if (!disposed && !next.signal.aborted) { reset?.(); setView({ status: "failed" }); }
         },
       ).finally(() => { if (controller === next) window.clearTimeout(expiry); });
     }
@@ -75,13 +135,18 @@ function AuthorizedCatalog({ slug, query }: { slug: string; query: string }) {
     document.addEventListener("visibilitychange", refresh);
     return () => {
       disposed = true;
+      cancelAdd?.();
       document.removeEventListener("visibilitychange", refresh);
       cancel();
     };
-  }, [slug, attempt]);
+  }, [slug, attempt, reset, cancelAdd]);
   if (view.status === "entry") {
-    if (!matchesQuery(view.entry, query)) return <p role="status" className="maono-map-data-sidebar__empty">Nenhuma base corresponde à busca.</p>;
-    return <Entry entry={view.entry} />;
+    const action = selection?.view;
+    if (action?.status === "error" && ["denied", "empty", "expired", "incompatible"].includes(action.issue)) {
+      return <p className="maono-map-data-sidebar__empty" role="status">{issues[action.issue]}</p>;
+    }
+    if (action?.status !== "pending" && !matchesQuery(view.entry, query)) return <p role="status" className="maono-map-data-sidebar__empty">Nenhuma base corresponde à busca.</p>;
+    return <Entry entry={view.entry} selection={selection} />;
   }
   return (
     <div className="maono-catalog__feedback" aria-busy={view.status === "loading"}>
