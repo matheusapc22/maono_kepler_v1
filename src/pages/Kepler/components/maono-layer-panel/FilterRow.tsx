@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 
 import type { MaonoFilterSnapshot } from "../../integration/keplerBridge.ts";
+import { municipalities } from "../maono-map-shell/territory-filters.ts";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import PanelActionMenu, { type PanelActionMenuItem } from "./PanelActionMenu.tsx";
 import {
@@ -26,6 +27,9 @@ export default function FilterRow({
   onRemove,
 }: Props) {
   const fieldName = filter.index < 0 ? filter.label : filter.fieldNames[0] ?? `Filtro ${filter.index + 1}`;
+  const valueLabel = filter.index < 0 && filter.fieldName === "cd_mun" && Array.isArray(filter.value)
+    ? municipalities[filter.value[0] as keyof typeof municipalities] ?? "Todos os municípios"
+    : filterValueLabel(filter);
   const items: PanelActionMenuItem[] = [];
 
   if (editable && filter.compatible) {
@@ -57,7 +61,7 @@ export default function FilterRow({
         onClick={() => onOpen(filter)}
       >
         <strong>{fieldName}</strong>
-        <small>{filterValueLabel(filter)}</small>
+        <small title={valueLabel}>{valueLabel}</small>
         <em>
           {filter.compatible
             ? filterTypeLabel(filter.type)

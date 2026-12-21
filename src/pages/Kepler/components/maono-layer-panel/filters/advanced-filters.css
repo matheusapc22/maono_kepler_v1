@@ -83,6 +83,13 @@
   font-variant-numeric: tabular-nums;
   color: #f1f8fc;
 }
+.maono-sector-summary small {grid-column: 1 / -1; color: #f0d397; font-size: 12px;}
+.maono-filter-panel .maono-reset-sectors {
+  margin-right: auto; border: 0; border-radius: 5px; background: transparent;
+  color: #f1cf88; padding: 7px 3px; cursor: pointer; font-size: 12px;
+}
+.maono-filter-panel .maono-reset-sectors:hover {text-decoration: underline;}
+.maono-filter-panel .maono-reset-sectors:focus-visible {outline: 2px solid #f1cf88;}
 .maono-sector-summary b {color: #85e2d6}
 .maono-sector-summary span {grid-column: 1 / -1; color: #c6d8e8; font-size: 11px;}
 .maono-population-actions {display: flex; flex-wrap: wrap; gap: 8px;}

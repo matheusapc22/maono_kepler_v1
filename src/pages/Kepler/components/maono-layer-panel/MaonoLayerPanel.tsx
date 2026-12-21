@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
-import { POPULATION_INDEX } from "../maono-map-shell/population-filter";
+import { sectorField } from "../maono-map-shell/sector-filters";
 import { toMaonoFilterSnapshot } from "../../integration/keplerBridge";
 
 import type { KeplerCommandResult, MapLayerColumns } from "../../engine-adapter";
@@ -48,6 +48,7 @@ export default function MaonoLayerPanel() {
     datasets,
     error,
     filters,
+    viewport,
     isLoading,
     layers,
     selectedLayerId,
@@ -67,12 +68,14 @@ export default function MaonoLayerPanel() {
   const canViewFilters = capabilities?.viewFilters === true;
   const territory = useContext(AddDataDockContext)?.selection;
   const remoteId = territory?.mounted || territory?.view.status === "pending" ? IBGE_ID : undefined;
-  const population = canViewFilters && capabilities?.editFilters ? territory?.population : null;
-  const displayed = population?.filter ? [...filters, toMaonoFilterSnapshot(population.filter)] : filters;
-  // Only the remote editor may offer a field on a tile dataset with no local rows.
+  const controls = canViewFilters && capabilities?.editFilters ? territory?.controls : null;
+  const displayed = controls ? [...filters, ...controls.rules.map(toMaonoFilterSnapshot)] : filters;
   const filterDatasets = datasets.map(d => d.id !== remoteId ? d : {
-    ...d, fields: population ? d.fields.filter(f => f.name === "populacao")
-      .map(f => ({ ...f, filterType: "range" as const })) : [],
+    ...d, fields: controls ? d.fields.flatMap(field => {
+      const spec = sectorField(field.name);
+      if (!spec || controls.rules.some(rule => rule.index === spec.index)) return [];
+      return [{ ...field, filterType: spec.type }];
+    }) : [],
   });
   const canInspect = capabilities?.inspectLayer === true;
   const canRename = capabilities?.editLayers === true;
@@ -367,9 +370,7 @@ export default function MaonoLayerPanel() {
 
   function addFilter(dataId: string, fieldName: string) {
     if (dataId === remoteId) {
-      if (!population || fieldName !== "populacao") return null;
-      population.create();
-      return POPULATION_INDEX;
+      return controls?.create(fieldName) ?? null;
     }
     const result = controller.addFilter(dataId);
     if (!applyCommand(result, "Filtro adicionado.")) return null;
@@ -589,22 +590,23 @@ export default function MaonoLayerPanel() {
             sidebarAccents={sidebarAccents}
             datasets={filterDatasets}
             remoteId={remoteId}
+            viewport={viewport}
             editable={Boolean(capabilities?.editFilters)}
             onAdd={addFilter}
             onBindField={(index, dataId, fieldName) =>
-              index !== POPULATION_INDEX && dataId !== remoteId && applyCommand(
+              index >= 0 && dataId !== remoteId && applyCommand(
                 controller.bindFilterField(index, dataId, fieldName),
                 "Propriedade do filtro atualizada.",
               )
             }
             onRemove={(index) =>
-              index === POPULATION_INDEX ? population?.remove() : applyCommand(controller.removeFilter(index), "Filtro removido.")
+              index < 0 ? controls?.remove(index) : applyCommand(controller.removeFilter(index), "Filtro removido.")
             }
             onChangeValue={(index, value) =>
-              index === POPULATION_INDEX ? population?.change(value) : applyCommand(controller.setFilterValue(index, value))
+              index < 0 ? controls?.change(index, value) : applyCommand(controller.setFilterValue(index, value))
             }
             onToggleEnabled={(index, enabled) =>
-              index === POPULATION_INDEX ? population?.toggle(enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
+              index < 0 ? controls?.toggle(index, enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
             }
             onFocusResults={() => applyCommand(controller.fitFilteredData())}
             onExportCsv={exportCsv}

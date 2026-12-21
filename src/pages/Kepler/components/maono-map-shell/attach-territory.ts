@@ -32,7 +32,7 @@ function dataset(value: Territory, mount: string) {
 }
 
 export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
-  ready: () => void, failed: (error: unknown) => void, removed: () => void, query: AbortSignal) {
+  ready: () => void, failed: (error: unknown) => void, removed: () => void, query: AbortSignal, viewport: (empty: boolean) => void) {
   const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
   const initial = map();
   signal.throwIfAborted();
@@ -59,7 +59,7 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       ready();
     }
   };
-  connectSource(mount, value, query, onReady, failed);
+  connectSource(mount, value, query, onReady, failed, viewport);
   let onHidden: (() => void) | undefined;
   let serial = 0;
   const owns = () => ibgeRef(map()?.visState.datasets[IBGE_ID])?.mount === mount;
@@ -121,7 +121,7 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       if (layer?.isLayerHovered(vis?.clicked)) store.dispatch(wrapTo("map", onLayerClick(null)));
       publish(null);
     },
-    replace(next: Territory, lifetime: AbortSignal, done: () => void, fail: (error: unknown) => void) {
+    replace(next: Territory, lifetime: AbortSignal, done: () => void, fail: (error: unknown) => void, onViewport: (empty: boolean) => void) {
       const layer = map()?.visState.layers.find(item => item.config.dataId === IBGE_ID);
       if (signal.aborted || !owns() || !layer) throw new SelectionError("invalid");
       let pending = true;
@@ -132,7 +132,7 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
         publish(next.summary.count);
         done();
       }
-      connectSource(mount, next, lifetime, finish, fail);
+      connectSource(mount, next, lifetime, finish, fail, onViewport);
       onHidden = () => queueMicrotask(finish);
       publish(null);
       if (next.summary.count === 0 || !layer.config.isVisible) queueMicrotask(finish);

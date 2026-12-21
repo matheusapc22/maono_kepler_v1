@@ -8,13 +8,13 @@ type Source = {
   generation: string;
   empty: boolean;
   getTileData: (tile: Parameters<typeof loadSectorTile>[1]) => ReturnType<typeof loadSectorTile>;
-  onViewport: () => void;
+  onViewport: (empty: boolean) => void;
 };
 // Only the editor holding the live selection may resolve a URL. Keep the
 // transport outside Redux, the Kepler dataset metadata and saved configs.
 let current: Source | undefined;
 export function connectSource(mount: string, value: Territory, signal: AbortSignal,
-  ready: () => void, fail: (e: unknown) => void) {
+  ready: () => void, fail: (e: unknown) => void, viewport: (empty: boolean) => void) {
   if (current) throw new Error("Seleção em uso");
   const source: Source = {
     mount, generation: crypto.randomUUID(), empty: value.summary.count === 0,
@@ -26,8 +26,12 @@ export function connectSource(mount: string, value: Territory, signal: AbortSign
         throw error;
       }
     },
-    onViewport() {
-      if (!signal.aborted) queueMicrotask(ready);
+    onViewport(empty) {
+      queueMicrotask(() => {
+        if (signal.aborted || current !== source) return;
+        viewport(empty);
+        ready();
+      });
     },
   };
   current = source;
@@ -81,7 +85,8 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
       if (content.every(t => Array.isArray(t.content?.features))) {
         // Only the summary can say the selection is empty. An entire
         // viewport of valid 204 tiles is also a completed draw.
-        source.onViewport();
+        // Outside the coverage extent Deck may select no tiles at all.
+        source.onViewport(content.every(t => !t.content?.features?.length));
       }
     };
     // A URL change alone lets Deck keep drawing the previous tiles.

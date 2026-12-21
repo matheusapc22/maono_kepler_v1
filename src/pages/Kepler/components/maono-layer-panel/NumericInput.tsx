@@ -14,6 +14,7 @@ type Props = {
   minimum: number;
   maximum: number;
   step: number;
+  allowAnyStep?: boolean;
   onPreview: (value: number) => void;
   onCommit: (value: number) => void;
 };
@@ -26,6 +27,7 @@ export default function NumericInput({
   minimum,
   maximum,
   step,
+  allowAnyStep,
   onPreview,
   onCommit,
 }: Props) {
@@ -52,7 +54,7 @@ export default function NumericInput({
       aria-label={label}
       min={minimum}
       max={maximum}
-      step={step}
+      step={allowAnyStep ? "any" : step}
       value={text}
       onChange={(event) => {
         const nextText = event.target.value;

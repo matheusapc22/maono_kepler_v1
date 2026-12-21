@@ -3,7 +3,7 @@ import { attachTerritory } from "./attach-territory";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CatalogEntry } from "./maono-catalog";
 import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, type Territory } from "./territory-selection";
-import { populationDomain, populationFilter, populationRules, type PopulationFilter, type PopulationRange } from "./population-filter";
+import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
 
 type View =
   | { status: "idle" }
@@ -14,13 +14,14 @@ type View =
 
 type Layer = {
   entry: CatalogEntry;
-  domain: PopulationRange;
+  metadata: Territory["metadata"];
   binding: ReturnType<typeof attachTerritory>;
-  filter: PopulationFilter | null;
+  rules: SectorRule[];
 };
 
 export function useTerritorySelection(scope: Scope | null) {
   const store = useStore();
+  const [blank, setBlank] = useState(false);
   const [view, setView] = useState<View>({ status: "idle" });
   const [layer, setLayer] = useState<Layer | null>(null);
   // Removing a layer and superseding one read have separate lifetimes.
@@ -63,6 +64,7 @@ export function useTerritorySelection(scope: Scope | null) {
     if (!scope || generation.current !== scope.generation || document.hidden) return;
     if (existing && (!mount.current || !completed.current)) return;
     if (!existing && mount.current) return;
+    setBlank(false);
     const owner = mount.current ?? new AbortController();
     mount.current = owner;
     const controller = new AbortController();
@@ -108,9 +110,9 @@ export function useTerritorySelection(scope: Scope | null) {
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (!existing && current()) setView({ status: "pending", stage });
-      }, renewal, populationRules(existing?.filter ?? null));
+      }, renewal, activeRules(existing?.rules ?? []));
       if (!current()) return;
-      const domain = populationDomain(value);
+      const viewport = (empty: boolean) => { if (current()) setBlank(empty); };
       deadline = window.setTimeout(() => tileError(new SelectionError("stale")),
         Math.max(0, value.expiresAt - Date.now()));
       function drawn() {
@@ -122,35 +124,41 @@ export function useTerritorySelection(scope: Scope | null) {
         setView({ status: "ready", value, mount: attached.binding.mount });
       }
       if (existing) {
-        existing.binding.replace(value, controller.signal, drawn, tileError);
+        existing.binding.replace(value, controller.signal, drawn, tileError, viewport);
       } else {
         setView({ status: "pending", stage: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
-          () => { if (mount.current === owner) reset(); }, controller.signal);
-        attached = { binding, entry, domain, filter: null };
+          () => { if (mount.current === owner) reset(); }, controller.signal, viewport);
+        attached = { binding, entry, metadata: value.metadata, rules: [] };
       }
     } catch (error) {
       fail(error);
     }
   }
-  function update(filter: PopulationFilter | null) {
+  function update(rules: SectorRule[]) {
     if (!layer || !scope?.canFilter || generation.current !== scope.generation) return;
-    const next = { ...layer, filter };
-    if (view.status === "ready" && !populationRules(layer.filter).length && !populationRules(filter).length) {
+    const next = { ...layer, rules };
+    if (view.status === "ready" && ruleKey(layer.entry, layer.rules) === ruleKey(layer.entry, rules)) {
       latest.current = next;
       setLayer(next);
       return;
     }
     void request(layer.entry, next);
   }
-  const population = layer && scope?.canFilter ? {
-    filter: layer.filter,
-    create: () => { if (!layer.filter) update(populationFilter(layer.domain)); },
-    change: (value: unknown) => update(populationFilter(layer.domain, value, layer.filter?.enabled)),
-    toggle: (enabled: boolean) => update(populationFilter(layer.domain, layer.filter?.value, enabled)),
-    remove: () => update(null),
+  const controls = layer && scope?.canFilter ? {
+    rules: layer.rules,
+    create(field: string) {
+      if (!sectorField(field) || layer.rules.some(rule => rule.fieldName === field)) return null;
+      const rule = sectorRule(layer.metadata, field);
+      update([...layer.rules, rule]);
+      return rule.index;
+    },
+    change: (index: number, value: unknown) => update(editRules(layer.metadata, layer.rules, index, { value })),
+    toggle: (index: number, enabled: boolean) => update(editRules(layer.metadata, layer.rules, index, { enabled })),
+    remove: (index: number) => update(editRules(layer.metadata, layer.rules, index, "remove")),
+    clear: () => update([]),
   } : null;
-  return { enabled: !!scope, view, population, mounted: !!layer,
+  return { enabled: !!scope, view, controls, blank, mounted: !!layer,
     add: (entry: CatalogEntry) => request(entry, null),
     retry: () => { if (layer) void request(layer.entry, layer); }, reset, cancel };
 }

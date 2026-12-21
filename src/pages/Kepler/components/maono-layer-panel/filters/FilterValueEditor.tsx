@@ -9,6 +9,8 @@ import {
 import type { MapFilterDomainValue } from "../../../engine-adapter/types.ts";
 import { useSmartFilterHistogram } from "../../../engine-adapter/useSmartFilterHistogram.ts";
 import type { MaonoFilterSnapshot } from "../../../integration/keplerBridge.ts";
+import { MaonoSelect } from "../../../../../components/selection/MaonoSelect";
+import { municipalities } from "../../maono-map-shell/territory-filters.ts";
 import NumericInput from "../NumericInput";
 import FilterHistogram from "./FilterHistogram.tsx";
 import {
@@ -55,6 +57,8 @@ function NumericRangeEditor({
   onChange: (value: [number, number]) => void;
 }) {
   const remote = filter.index < 0;
+  const decimal = remote && filter.fieldType === "real";
+  const endpoint = (x: number) => decimal ? x : Math.round(x);
   const domain = useStableRange(numberPair(filter.domain, filter.domain));
   const value = useStableRange(numberPair(filter.value, filter.domain) ?? domain);
   const [draft, setDraft] = useState<[number, number] | null>(value);
@@ -111,9 +115,10 @@ function NumericRangeEditor({
             minimum={currentDomain[0]}
             maximum={currentDraft[1]}
             step={inputStep}
+            allowAnyStep={decimal}
             value={currentDraft[0]}
             onPreview={(next) => setDraft([next, currentDraft[1]])}
-            onCommit={(next) => remote ? setDraft([Math.round(next), currentDraft[1]]) : commit([next, currentDraft[1]])}
+            onCommit={(next) => remote ? setDraft([endpoint(next), currentDraft[1]]) : commit([next, currentDraft[1]])}
           />
         </label>
         <label>
@@ -123,16 +128,17 @@ function NumericRangeEditor({
             minimum={currentDraft[0]}
             maximum={currentDomain[1]}
             step={inputStep}
+            allowAnyStep={decimal}
             value={currentDraft[1]}
             onPreview={(next) => setDraft([currentDraft[0], next])}
-            onCommit={(next) => remote ? setDraft([currentDraft[0], Math.round(next)]) : commit([currentDraft[0], next])}
+            onCommit={(next) => remote ? setDraft([currentDraft[0], endpoint(next)]) : commit([currentDraft[0], next])}
           />
         </label>
       </div>
 
       {remote ? <div className="maono-population-actions">
         <button type="button" disabled={sameFilterValue(value, currentDraft)}
-          onClick={() => commit([Math.round(currentDraft[0]), Math.round(currentDraft[1])])}>Aplicar faixa</button>
+          onClick={() => commit([endpoint(currentDraft[0]), endpoint(currentDraft[1])])}>Aplicar faixa</button>
         <button type="button" disabled={sameFilterValue(value, currentDomain) && sameFilterValue(currentDraft, currentDomain)}
           onClick={() => updateBrush(currentDomain)}>Limpar filtro</button>
         <small>{filter.enabled ? "Os dois limites estão incluídos." : "Filtro desativado. Reative para aplicar a faixa."}</small>
@@ -451,6 +457,19 @@ export default function FilterValueEditor({
     return <TimeRangeEditor filter={filter} onChange={onChange} />;
   }
   if (filter.type === "multiSelect") {
+    if (filter.index < 0 && filter.fieldName === "cd_mun") {
+      const selected = selectedFilterValues(filter.value);
+      return <label className="maono-style-field">
+        <span>Município</span>
+        <MaonoSelect aria-label="Município" value={String(selected[0] ?? "")}
+          onChange={event => onChange(event.target.value ? [event.target.value] : [])}>
+          <option value="">Todos os municípios</option>
+          {filter.domain.map(code => <option key={String(code)} value={String(code)}>
+            {municipalities[code as keyof typeof municipalities]}
+          </option>)}
+        </MaonoSelect>
+      </label>;
+    }
     return <CategoryEditor filter={filter} onChange={onChange} />;
   }
   if (filter.type === "select") {
