@@ -1,4 +1,5 @@
 import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { QUINTILE_CATEGORY } from "../components/maono-map-shell/sector-classes.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
 import { isIbgeColorField, layerStyleCompatibilityForType } from "./layer-style-management.ts";
@@ -237,6 +238,8 @@ function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
     color: normalizedColor(config.color),
     colorField,
     ...(sectors && colorField ? {sectorDomain: sectorDomain(datasets, colorField)} : {}),
+    ...(sectors && readValue(visConfig.colorRange, "category") === QUINTILE_CATEGORY
+      ? {sectorMethod: "quintile" as const} : {}),
     ...(sectors && readValue(visConfig.colorRange, "reversed") === true
       ? {colorPaletteReversed: true} : {}),
     colorScale: normalizedColorScale(config.colorScale ?? visConfig.colorScale),

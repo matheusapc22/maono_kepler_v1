@@ -1,4 +1,6 @@
-import { hasIbge, IBGE_ID } from "../components/maono-map-shell/ibge-id.ts";
+import { hasIbge, IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { QUINTILE_CATEGORY, supportsQuintiles } from "../components/maono-map-shell/sector-classes.ts";
+import { BREAKS_REVISION } from "../components/maono-map-shell/sector-breaks.ts";
 import { WebMercatorViewport } from "@deck.gl/core";
 import {
   addDataToMap,
@@ -222,7 +224,11 @@ function paletteSelection(
   if (value.reversed !== undefined && typeof value.reversed !== "boolean") {
     fail("COMMAND_INVALID", "O sentido da paleta é inválido.");
   }
-  return {id, label, kind, colors: colorPalette(value.colors), ...(value.reversed ? {reversed: true} : {})};
+  if (value.sectorMethod !== undefined && value.sectorMethod !== "quintile" && value.sectorMethod !== "equal") {
+    fail("COMMAND_INVALID", "Método de classificação desconhecido.");
+  }
+  return {id, label, kind, colors: colorPalette(value.colors), sectorMethod:value.sectorMethod,
+    ...(value.reversed ? {reversed: true} : {})};
 }
 
 function colorScale(value: unknown, field = "Escala de cor"): MapColorScale {
@@ -836,6 +842,15 @@ export function createKeplerEngineCommands(
     dispatchKepler(layerVisConfigChange(layer, patch));
   }
 
+  function requireQuintileField(dataset: unknown, name: string) {
+    const field = rawField(dataset, name);
+    const domain = readValue(readValue(field, "filterProps"), "domain");
+    if (ibgeRef(dataset)?.analysis.revision !== BREAKS_REVISION ||
+        !Array.isArray(domain) || !supportsQuintiles(name,domain)) {
+      fail("COMMAND_INVALID", "Os quintis não correspondem à publicação deste indicador.");
+    }
+  }
+
   function setPalette(
     layerId: string,
     value: string[] | MapPaletteSelection,
@@ -847,9 +862,24 @@ export function createKeplerEngineCommands(
     const selection = paletteSelection(value);
     const currentRange = readValue(layerVisConfigRecord(layer), property);
     const sectors = channel === "fill" && readValue(layer, "type") === "vectorTile";
+    const wasQuintile = sectors && readValue(currentRange,"category") === QUINTILE_CATEGORY;
+    const quintile = selection.sectorMethod === undefined ? wasQuintile : selection.sectorMethod === "quintile";
+    if (selection.sectorMethod !== undefined && !sectors) {
+      fail("COMMAND_INVALID","A classificação territorial requer uma camada de setores.");
+    }
+    if (quintile) {
+      const config = layerConfigRecord(layer);
+      const name = readValue(readValue(config, "colorField"), "name");
+      if (typeof name !== "string" || readValue(config,"colorScale") !== "quantize" ||
+          selection.colors.length < 5 || selection.kind === "categorical") {
+        fail("COMMAND_INVALID","Selecione um indicador e uma paleta de pelo menos cinco cores.");
+      }
+      requireQuintileField(requireDataset(IBGE_ID), name);
+    }
     const currentId = String(readValue(currentRange, "name") ?? "").replace(/^maono:/, "");
     if (
       currentId === selection.id &&
+      wasQuintile === quintile &&
       (!sectors || (readValue(currentRange, "reversed") === true) === Boolean(selection.reversed)) &&
       colorsEqual(currentPalette(layer, property), selection.colors)
     ) {
@@ -866,7 +896,7 @@ export function createKeplerEngineCommands(
       [property]: {
         name: `maono:${selection.id}`,
         type: keplerPaletteType,
-        category: "Maõno",
+        category: quintile ? QUINTILE_CATEGORY : "Maõno",
         colors: selection.colors,
         ...(sectors && selection.reversed ? {reversed: true} : {}),
       },
@@ -1248,6 +1278,9 @@ export function createKeplerEngineCommands(
         const sectors = readValue(layer, "type") === "vectorTile";
         if (sectors && !isIbgeColorField(datasetFieldSummary(field))) {
           fail("COMMAND_INVALID", "Escolha um indicador numérico dos setores do IBGE.");
+        }
+        if (sectors && readValue(readValue(layerVisConfigRecord(layer),"colorRange"),"category") === QUINTILE_CATEGORY) {
+          requireQuintileField(dataset, normalizedFieldName);
         }
         // The MVT metadata gives min/max, not an ordered set of values. A
         // quantile scale would change the meaning of colors between tiles.

@@ -3,6 +3,8 @@ import type { MapPaletteSelection, MapRgbColor } from "../../engine-adapter/type
 import type { MaonoLayerSnapshot } from "../../integration/keplerBridge";
 import { sectorField } from "../maono-map-shell/sector-filters";
 import { units } from "../maono-map-shell/territory-filters";
+import { classifySectors, sectorIndicator, supportsQuintiles } from "../maono-map-shell/sector-classes.ts";
+import { SectorLegend } from "./SectorLegend";
 import { hexToRgb, sectorPalette } from "./palettes";
 import { opacityToPercent } from "./numeric-control";
 import "./sector-appearance.css";
@@ -92,22 +94,31 @@ export function SectorRamp({style, palette}: {
   palette: MapPaletteSelection;
 }) {
   if (!style.colorField || style.colorScale !== "quantize") return null;
-  if (!style.sectorDomain || palette.colors.length < 2) {
+  const method = style.sectorMethod ?? "equal";
+  if (!style.sectorDomain || !sectorIndicator(style.colorField) || palette.colors.length < 2 ||
+    palette.colors.length > 20 || (method === "quintile" && (palette.colors.length < 5 ||
+    !supportsQuintiles(style.colorField,style.sectorDomain)))) {
     return <small className="maono-style-help">Escala indisponível. Confira o indicador e a paleta.</small>;
   }
   const [min, max] = style.sectorDomain;
+  const spec = classifySectors({field:style.colorField,domain:style.sectorDomain,
+    colors:palette.colors,reversed:Boolean(palette.reversed),method});
   const unit = units[style.colorField as keyof typeof units];
   return (
     <div className="maono-sector-ramp" aria-live="polite">
       <div className="maono-sector-ramp__strip" aria-hidden="true">
-        {palette.colors.map((color, i) => <span key={i} style={{backgroundColor: color}} />)}
+        {spec.bins.map(({color}, i) => <span key={i} style={{backgroundColor: color}} />)}
       </div>
       <div className="maono-sector-ramp__bounds">
         <b title={String(min)}>{limit.format(min)}</b>
         <span>{unit}</span>
         <b title={String(max)}>{limit.format(max)}</b>
       </div>
-      <small>Intervalos iguais · Base completa · {palette.reversed ? "Cores invertidas" : "Ordem original"}</small>
+      <small>{spec.methodLabel} · Base completa · {palette.reversed ? "Cores invertidas" : "Ordem original"}</small>
+      <details className="maono-sector-breaks">
+        <summary>Ver legenda e faixas ({spec.bins.length})</summary>
+        <SectorLegend spec={spec} />
+      </details>
     </div>
   );
 }

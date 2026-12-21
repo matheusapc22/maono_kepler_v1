@@ -47,6 +47,7 @@ import { replaceLoadDataModal } from "./factories/load-data-modal";
 import { replaceMapControl } from "./factories/map-control.ts";
 import { replaceCaptureMapContainer } from "./factories/capture-render-generation";
 import { replaceMapLegendPanel } from "./factories/maono-map-legend-panel.ts";
+import { replaceSectorLegend } from "./factories/maono-map-legend-panel.tsx";
 import { replaceLegendRow } from "./factories/maono-legend-row.ts";
 import { replaceMapPopover } from "./factories/maono-map-popover.ts";
 import { replacePanelHeader } from "./factories/panel-header.ts";
@@ -101,6 +102,7 @@ const KeplerGl = injectKeplerComponents([
   replaceAddDataDialog(),
   replaceMapControl(),
   replaceMapLegendPanel(),
+  replaceSectorLegend(),
   replaceLegendRow(),
   replaceMapPopover(),
   replaceDatasetSection(),

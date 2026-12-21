@@ -2,6 +2,7 @@ import { VectorTileLayer } from "@kepler.gl/layers";
 import { paletteById } from "../maono-layer-panel/palettes";
 import { ibgeRef, IBGE_ID } from "./ibge-id";
 import { loadSectorTile } from "./ibge-tiles";
+import { sectorFillProps } from "./sector-classes";
 import type { Territory } from "./territory-selection";
 
 type Source = {
@@ -79,7 +80,8 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
     if (!source || source.mount !== this.ibgeMount || source.empty || !this.config.isVisible || opts.visible === false) return [];
     // The template is an opaque Deck cache key. All network reads go through
     // getTileData with the validated project path and the current state.
-    const data = { ...opts.data, extent: opts.data.bounds, maxRequests: 4,
+    // Kepler includes the full colorRange in its native getFillColor trigger.
+    const data = { ...opts.data, ...sectorFillProps(this.config), extent: opts.data.bounds, maxRequests: 4,
       tilesetDataUrl: "maono://" + source.generation + "/{z}/{x}/{y}.mvt", tileSource: source };
     const [base, ...rest] = super.renderLayer({ ...opts, data });
     if (!base) return [];

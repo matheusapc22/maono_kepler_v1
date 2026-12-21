@@ -5,6 +5,8 @@ import { build } from "esbuild";
 import { buildMapCapabilities } from "../functions/_lib/map-panel-service.js";
 import { withWorkspaceEditingParity } from "../functions/_lib/project-map-workspace-capabilities.js";
 import { IBGE_ID } from "../src/pages/Kepler/components/maono-map-shell/ibge-id.ts";
+import { QUINTILE_CATEGORY } from "../src/pages/Kepler/components/maono-map-shell/sector-classes.ts";
+import { SECTOR_BREAKS } from "../src/pages/Kepler/components/maono-map-shell/sector-breaks.ts";
 import { paletteById } from "../src/pages/Kepler/components/maono-layer-panel/palettes.ts";
 import { normalizeKeplerLayers } from "../src/pages/Kepler/engine-adapter/selectors.ts";
 
@@ -40,7 +42,7 @@ const summary = /<section[^>]*aria-label="Aparência dos setores"[^>]*>/;
 const mutable = /<(input|select|textarea|button)\b|role="(slider|switch|combobox|spinbutton)"/;
 
 function inspect({ capabilities = consultation, thematic = false, stroked = true, attached = true, strokeWidth = 0.4,
-  reversed = false, indicator = "populacao", domain = [0, 1624] } = {}) {
+  reversed = false, indicator = "populacao", domain = [0, 1624], quintiles = false } = {}) {
   const fields = [{ name: indicator, type: ["area_km2", "densidade"].includes(indicator) ? "real" : "integer", fieldIdx: 0, filterProps: { domain } }];
   const colors = [...paletteById("fire").colors];
   if (reversed) colors.reverse();
@@ -59,7 +61,7 @@ function inspect({ capabilities = consultation, thematic = false, stroked = true
       dataId: IBGE_ID, label: "Setores", color: [34, 173, 164],
       colorField: thematic ? fields[0] : null, colorScale: "quantize",
       visConfig: {
-        colorRange: { name: "maono:fire", colors, reversed },
+        colorRange: { name: "maono:fire", colors, reversed, category:quintiles ? QUINTILE_CATEGORY : "Maõno" },
         opacity: 0.6, stroked, strokeColor: [11, 79, 91], strokeWidth, strokeOpacity: 0.95,
       },
     },
@@ -120,6 +122,38 @@ test("domínio ilegível não vira rótulo inventado e cor fixa não exibe inver
     assert.match(inspect({thematic:true,domain}),/Escala indisponível/);
   }
   assert.doesNotMatch(inspect({capabilities:editor}),/Inverter cores|maono-sector-ramp/);
+});
+
+test("Extra 1.4 • legenda de população inclui zero na primeira faixa, cortes exclusivos e amostra sem dado", () => {
+  for(const capabilities of [editor, consultation]) {
+    const html=inspect({capabilities,thematic:true,quintiles:true});
+    for(const label of ["0 – 291","292 – 467","468 – 578","579 – 708","709 – 1.624","Sem informação","Quintis","Setores na base completa"]) {
+      assert.ok(html.includes(label),label);
+    }
+    assert.match(html,/#9199A8/);
+    if (capabilities===editor) assert.match(html,/aria-pressed="true"[^>]*>Quintis/);
+    else assert.doesNotMatch(html,mutable);
+  }
+});
+
+test("Extra 1.4 • a legenda e o resumo usam as mesmas cinco cores inclusive após inversão", () => {
+  for(const [indicator,{min,max,counts}] of Object.entries(SECTOR_BREAKS)) for(const reversed of [false,true]) {
+    const html=inspect({capabilities:editor,thematic:true,quintiles:true,reversed,indicator,domain:[min,max]});
+    const summary=html.match(/class="maono-sector-ramp__strip"[^]*?<\/div>/)[0].match(/#[A-F0-9]{6}/g);
+    const legend=html.match(/class="maono-sector-legend"[^]*?<\/section>/)[0];
+    assert.equal(summary.length,5);
+    assert.deepEqual(legend.match(/#[A-F0-9]{6}/g),[...summary,"#9199A8"]);
+    assert.deepEqual([...legend.matchAll(/<b>(\d+)<\/b>/g)].map(m=>Number(m[1])),counts);
+    if(indicator==="area_km2") assert.match(legend,/0,02567/);
+  }
+});
+
+test("Extra 1.4 • projetos antigos mantêm vinte tons e a opção de intervalos iguais",()=>{
+  const html=inspect({capabilities:editor,thematic:true});
+  assert.match(html,/aria-pressed="true"[^>]*>Intervalos iguais/);
+  const legend=html.match(/class="maono-sector-legend"[^]*?<\/section>/)[0];
+  assert.equal(legend.match(/#[A-F0-9]{6}/g).length,21);
+  assert.doesNotMatch(legend,/Setores na base completa/);
 });
 
 test("uma referência sem vínculo não recebe o resumo do IBGE nem o editor de aparência", () => {

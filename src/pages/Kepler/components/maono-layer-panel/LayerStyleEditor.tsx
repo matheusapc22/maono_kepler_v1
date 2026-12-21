@@ -41,6 +41,7 @@ import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
 import { SectorColor, SectorRamp, ThinStroke } from "./SectorAppearance";
+import { supportsQuintiles } from "../maono-map-shell/sector-classes.ts";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
   quantile: "Quantile (distribuição)",
@@ -461,7 +462,22 @@ export default function LayerStyleEditor({
               {theme ? (
                 <>
                   {style.colorScale === "quantize" ? (
-                    <SectorRamp style={style} palette={theme} />
+                    <>
+                      <div className="maono-sector-method" role="group" aria-label="Classificação">
+                        {(["equal", "quintile"] as const).map(method => {
+                          const selected = method === (style.sectorMethod ?? "equal");
+                          const valid = method === "equal" || (theme.colors.length >= 5 &&
+                            supportsQuintiles(style.colorField ?? "",style.sectorDomain));
+                          return <button key={method} type="button" aria-pressed={selected}
+                            disabled={!valid}
+                            title={valid ? undefined : "É preciso usar a publicação aprovada e pelo menos cinco cores."}
+                            onClick={() => {
+                              if (!selected) onChange({kind:"fillPalette",value:{...theme,sectorMethod:method}});
+                            }}>{method === "equal" ? "Intervalos iguais" : "Quintis"}</button>;
+                        })}
+                      </div>
+                      <SectorRamp style={style} palette={theme} />
+                    </>
                   ) : (
                     <button type="button" className="maono-sector-action"
                       onClick={() => onChange({kind: "fillScale", value: "quantize"})}>

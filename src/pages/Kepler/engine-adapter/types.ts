@@ -32,6 +32,7 @@ export type MapPaletteSelection = {
   kind: MapPaletteKind;
   colors: string[];
   reversed?: boolean;
+  sectorMethod?: "equal" | "quintile";
 };
 export type MapOverlayBlendingMode = "normal" | "screen" | "darken";
 
@@ -134,6 +135,7 @@ export type MapLayerStyle = {
   colorPaletteId: string | null;
   colorPaletteReversed?: boolean;
   sectorDomain?: readonly [number, number];
+  sectorMethod?: "equal" | "quintile";
   strokeEnabled: boolean;
   strokeColor: MapRgbColor;
   strokeColorField: string | null;

@@ -3,7 +3,9 @@
 import type { ComponentProps } from "react";
 import styled, { ThemeProvider, type DefaultTheme } from "styled-components";
 
-import { MapLegendPanelFactory } from "@kepler.gl/components";
+import { MapLegendPanelFactory, LayerLegendContentFactory } from "@kepler.gl/components";
+import { classesForLayer } from "../components/maono-map-shell/sector-classes";
+import { SectorLegend } from "../components/maono-layer-panel/SectorLegend";
 
 import {
   calculateMaonoLegendInitialPosition,
@@ -46,6 +48,7 @@ const MaonoLegendFrame = styled.div`
     width: 100%;
     min-width: 0;
     max-height: min(420px, calc(100vh - 160px));
+    overflow-y: auto;
     background: rgba(8, 12, 19, 0.96);
     scrollbar-color: rgba(197, 160, 89, 0.72) transparent;
     scrollbar-width: thin;
@@ -124,6 +127,19 @@ function mapControlsWithInitialLegendPosition(mapControls: ComponentProps<Return
 
 MaonoMapLegendPanelFactory.deps = MapLegendPanelFactory.deps;
 
+function SectorLegendContentFactory(...deps: Parameters<typeof LayerLegendContentFactory>) {
+  const Native = LayerLegendContentFactory(...deps);
+  return function LegendContent(props: ComponentProps<typeof Native>) {
+    const spec = props.layer.type === "vectorTile" ? classesForLayer(props.layer.config) : null;
+    return spec ? <SectorLegend spec={spec} /> : <Native {...props} />;
+  };
+}
+SectorLegendContentFactory.deps = LayerLegendContentFactory.deps;
+
+export function replaceSectorLegend() {
+  return [LayerLegendContentFactory, SectorLegendContentFactory];
+}
+
 /**
  * Substitui somente a apresentação e a posição inicial da legenda.
  *
@@ -171,9 +187,11 @@ export function MaonoMapLegendPanelFactory(
       mapLegend?.active && !props.isExport && !hasStoredLegendPosition(storedPosition)
         ? calculateMaonoLegendInitialPosition({ width, height })
         : null;
+    const thematic = initialPosition && props.layers?.some(layer =>
+      layer.type === "vectorTile" && Boolean(classesForLayer(layer.config)));
     const mapControls = mapControlsWithInitialLegendPosition(
       props.mapControls,
-      initialPosition,
+      initialPosition && thematic ? {...initialPosition, x: 20, y: 24} : initialPosition,
     );
 
     return (

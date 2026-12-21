@@ -11,6 +11,7 @@ import { _Tileset2D } from "@deck.gl/geo-layers/typed";
 import { WebMercatorViewport } from "@deck.gl/core/typed";
 import { captureCameraMatches, type CaptureDeckRuntime } from "../../thumbnail/capture-render-generation";
 import { tilePlan, type Coverage } from "./png-proof";
+import { classesForLayer, MISSING_SECTOR, sectorFillProps } from "./sector-classes";
 
 export function surface(width:number,height:number) {
   const canvas=document.createElement("canvas");
@@ -86,7 +87,7 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
     layer.onViewportLoad=tiles=>{
       try {plan.select(tiles);} catch(error) {fail(error);}
     };
-    layerData[i]={...layerData[i], ...options, maxRequests:4,
+    layerData[i]={...layerData[i], ...sectorFillProps(layer.config), ...options, maxRequests:4,
       onTileError:(error:unknown)=>{if (!signal.aborted) fail(error);},
       tilesetDataUrl:"maono://"+crypto.randomUUID()+"/{z}/{x}/{y}.mvt",
       tileSource:{async getTileData(tile:Parameters<typeof loadSectorTile>[1]){
@@ -201,34 +202,51 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
   const items=vis.layerOrder.flatMap(id=>vis.layers.filter(layer=>layer.id===id && layer.config.isVisible &&
     (!scene.mapState.isSplit || vis.splitMaps.some(map=>map.layers[layer.id]))));
   if (!items.length) return;
-  const w=Math.min(284,width-32);
-  const ramp=items.map(({config})=>config.dataId===IBGE_ID && config.colorField
-    ? scene.territory.metadata.fields.find(f=>f.name===config.colorField?.name) : undefined);
-  const nScale=ramp.filter(Boolean).length;
-  ctx.fillStyle="rgba(7,15,25,.93)";ctx.beginPath();ctx.roundRect(16,16,w,45+items.length*26+56*nScale,10);ctx.fill();
+  // Draw the same bins as the native floating legend, never rebuild them
+  // from the visible tiles. Reserve the bottom strip for attribution.
+  const ramps=items.map(({config})=>classesForLayer(config));
+  if (items.some(({config},i)=>config.dataId===IBGE_ID && config.colorField && !ramps[i]))
+    throw new Error("PNG_THEME");
+  const longest=Math.max(0,...ramps.map(spec=>spec?.bins.length ?? 0));
+  const columns=longest>10 && width>=730 && height<605 ? 2 : 1;
+  const w=Math.min(columns===2 ? 444 : 284,Math.max(1,width-32));
+  const rowHeight=19;
+  const extra=ramps.map(spec=>spec ? 56+rowHeight*(Math.ceil(spec.bins.length/columns)+1) : 0);
+  const boxHeight=45+items.length*26+extra.reduce((n,v)=>n+v,0);
+  const fit=Math.min(1,Math.max(0,height-58)/boxHeight,Math.max(0,width-32)/(columns===2 ? 444 : 284));
+  ctx.save();
+  ctx.translate(16,16);ctx.scale(fit,fit);ctx.translate(-16,-16);
+  ctx.fillStyle="rgba(7,15,25,.94)";ctx.beginPath();ctx.roundRect(16,16,w,boxHeight,10);ctx.fill();
   ctx.fillStyle="#fff";ctx.font="600 14px system-ui,sans-serif";ctx.fillText("Legenda",32,42);
   ctx.font="13px system-ui,sans-serif";
   let offset=0;
   items.forEach(({config,type},i)=>{
     const y=65+i*26+offset;
-    const indicator=ramp[i];
-    if(indicator) {
-      const colors:unknown[] = config.visConfig.colorRange?.colors ?? [];
-      if(!colors.length || config.colorScale!=="quantize")throw new Error("PNG_THEME");
+    const spec=ramps[i];
+    if(spec) {
       ctx.fillStyle="#f5f7fa";ctx.fillText(config.label,32,y,w-32);
       ctx.save();
       ctx.font="12px system-ui,sans-serif";
-      ctx.fillStyle="#cedde1";ctx.fillText(indicator.label+" · "+indicator.unit,32,y+17,w-32);
-      colors.forEach((color,j)=>{
-        const x=(i:number)=>32+Math.round((w-32)*i/colors.length);
-        ctx.fillStyle=Array.isArray(color)?"rgb("+color.slice(0,3).join(",")+")":String(color);
-        ctx.fillRect(x(j),y+25,x(j+1)-x(j),11);
+      ctx.fillStyle="#cedde1";ctx.fillText(spec.title+" · "+spec.unit,32,y+18,w-32);
+      ctx.fillStyle="#ddc088";
+      ctx.fillText(spec.methodLabel+(spec.method==="quintile" ? " · Setores na base completa" : " · Base completa"),32,y+36,w-32);
+      const rows=Math.ceil(spec.bins.length/columns);
+      const cell=(w-32)/columns;
+      spec.bins.forEach(({label,color,count},j)=>{
+        const x=32+Math.floor(j/rows)*cell;
+        const baseline=y+58+j%rows*rowHeight;
+        ctx.fillStyle=color;ctx.fillRect(x,baseline-10,16,11);
+        ctx.fillStyle="#f5f7fa";ctx.fillText(label,x+24,baseline,cell-(count===undefined?32:64));
+        if(count!==undefined){
+          ctx.textAlign="right";ctx.fillStyle="#ddc088";ctx.fillText(String(count),x+cell,baseline);
+          ctx.textAlign="left";
+        }
       });
-      const number=new Intl.NumberFormat("pt-BR",{maximumFractionDigits:4});
-      ctx.fillStyle="#f5f7fa";ctx.fillText(number.format(indicator.min),32,y+52,(w-36)/2);
-      ctx.textAlign="right";ctx.fillText(number.format(indicator.max),w,y+52,(w-36)/2);
+      const last=y+61+rows*rowHeight;
+      ctx.fillStyle=MISSING_SECTOR;ctx.fillRect(32,last-10,16,11);
+      ctx.fillStyle="#cedde1";ctx.fillText("Sem informação",56,last,w-56);
       ctx.restore();
-      offset+=56;
+      offset+=extra[i];
       return;
     }
     ctx.fillStyle="rgb("+config.color.slice(0,3).join(",")+")";
@@ -236,4 +254,5 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
     else ctx.fillRect(32,y-5,12,10);
     ctx.fillStyle="#f5f7fa";ctx.fillText(config.label,54,y+4,w-52);
   });
+  ctx.restore();
 }
