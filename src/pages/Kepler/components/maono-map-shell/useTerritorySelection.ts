@@ -6,6 +6,8 @@ import { prepareTerritory, SelectionError, type Issue, type Scope, type Stage, t
 import { bindReadings } from "./bind-readings";
 import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
 import { copySectorArea, type SectorArea } from "./sector-area";
+import { copySelectedIds } from "./territory-filters";
+import { confirmedProject, interruptedProject, pendingProject, type ProjectSelection } from "./project-selection";
 
 type View =
   | { status: "idle" }
@@ -20,10 +22,19 @@ type Layer = {
   binding: ReturnType<typeof attachTerritory>;
   rules: SectorRule[];
   area: SectorArea;
+  selectedIds?: string[];
 };
-
-export function useTerritorySelection(scope: Scope | null) {
+export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.slug) {
   const store = useStore();
+  const [project, setProject] = useState<ProjectSelection>({ status: "absent" });
+  const snapshot = useRef<ProjectSelection>(project);
+  const slug = useRef(projectSlug);
+  const readProject = useCallback(() => snapshot.current, []);
+  // Redux can synchronously request an edit fingerprint before React renders.
+  const publish = useCallback((next: ProjectSelection) => {
+    snapshot.current = next;
+    setProject(next);
+  }, []);
   const [blank, setBlank] = useState(false);
   const [view, setView] = useState<View>({ status: "idle" });
   const [layer, setLayer] = useState<Layer | null>(null);
@@ -32,6 +43,7 @@ export function useTerritorySelection(scope: Scope | null) {
   const active = useRef<AbortController | null>(null);
   const generation = useRef<string | undefined>(undefined);
   const latest = useRef<Layer | null>(null);
+  const confirmedAnalysis = useRef<Territory["analysis"] | null>(null);
   const completed = useRef(false);
   const dispose = useCallback(() => {
     const owner = mount.current;
@@ -40,17 +52,30 @@ export function useTerritorySelection(scope: Scope | null) {
     active.current = null;
     completed.current = false;
     latest.current = null;
+    confirmedAnalysis.current = null;
     owner?.abort();
   }, []);
   const reset = useCallback(() => {
+    publish(interruptedProject(readProject()));
     dispose();
     setLayer(null);
     setView({ status: "idle" });
-  }, [dispose]);
+  }, [dispose, publish, readProject]);
+  const remove = useCallback(() => {
+    if (!mount.current && readProject().status !== "unavailable") return;
+    publish({ status: "removed" });
+    reset();
+  }, [reset, publish, readProject]);
   const cancel = useCallback(() => {
-    if (!completed.current) reset();
+    if (mount.current && !completed.current) reset();
   }, [reset]);
   useLayoutEffect(() => {
+    if (slug.current !== projectSlug) {
+      slug.current = projectSlug;
+      publish({ status: "absent" });
+    } else {
+      publish(interruptedProject(readProject()));
+    }
     generation.current = scope?.generation;
     setLayer(null);
     setView({ status: "idle" });
@@ -61,12 +86,13 @@ export function useTerritorySelection(scope: Scope | null) {
       generation.current = undefined;
       dispose();
     };
-  }, [scope?.generation, reset, dispose]);
+  }, [scope?.generation, projectSlug, reset, dispose, publish, readProject]);
 
   async function request(entry: CatalogEntry, existing: Layer | null, renewal = { used: false }) {
     if (!scope || generation.current !== scope.generation || document.hidden) return;
     if (existing && (!mount.current || !completed.current)) return;
     if (!existing && mount.current) return;
+    publish(pendingProject(readProject()));
     setBlank(false);
     const owner = mount.current ?? new AbortController();
     mount.current = owner;
@@ -87,6 +113,7 @@ export function useTerritorySelection(scope: Scope | null) {
       if (!current()) return;
       const issue = error instanceof SelectionError ? error.issue : "failed";
       if (completed.current && attached && (issue === "failed" || issue === "busy")) {
+        publish(interruptedProject(readProject()));
         controller.abort();
         attached.binding.suspend();
         setView({ status: "interrupted" });
@@ -113,7 +140,7 @@ export function useTerritorySelection(scope: Scope | null) {
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, stage => {
         if (!existing && current()) setView({ status: "pending", stage });
-      }, renewal, activeRules(existing?.rules ?? []), existing?.area);
+      }, renewal, activeRules(existing?.rules ?? []), existing?.area, existing?.selectedIds);
       if (!current()) return;
       const viewport = (empty: boolean) => { if (current()) setBlank(empty); };
       deadline = window.setTimeout(() => tileError(new SelectionError("stale")),
@@ -123,9 +150,16 @@ export function useTerritorySelection(scope: Scope | null) {
       function drawn() {
         if (!current() || !attached) return;
         window.clearTimeout(timer);
-        completed.current = true;
         // A disabled rule can be edited while this exact query draws.
         const confirmed = latest.current ?? attached;
+        try {
+          publish(confirmedProject(confirmed, attached.binding.mount, value.analysis));
+        } catch {
+          fail(new SelectionError("invalid"));
+          return;
+        }
+        completed.current = true;
+        confirmedAnalysis.current = value.analysis;
         latest.current = confirmed;
         setLayer(confirmed);
         setView({ status: "ready", value, mount: attached.binding.mount, generation: key, readings });
@@ -135,7 +169,7 @@ export function useTerritorySelection(scope: Scope | null) {
       } else {
         setView({ status: "pending", stage: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
-          () => { if (mount.current === owner) reset(); }, controller.signal, viewport);
+          explicit => { if (mount.current === owner) { if (explicit) remove(); else reset(); } }, controller.signal, viewport);
         attached = { binding, entry, metadata: value.metadata, rules: [], area: { mode: "territory" } };
       }
     } catch (error) {
@@ -149,9 +183,13 @@ export function useTerritorySelection(scope: Scope | null) {
     return target && layer?.binding === target.binding && scope?.canFilter &&
       generation.current === scope.generation && !document.hidden ? target : null;
   }
-  function update(target: Layer, rules: SectorRule[], area = target.area) {
-    const next = { ...target, rules, area };
-    if (area === target.area && ruleKey(target.entry, target.rules) === ruleKey(target.entry, rules)) {
+  function update(target: Layer, rules: SectorRule[], area = target.area, selectedIds = target.selectedIds) {
+    const next = { ...target, rules, area, selectedIds };
+    if (area === target.area && selectedIds === target.selectedIds &&
+        ruleKey(target.entry, target.rules) === ruleKey(target.entry, rules)) {
+      if (readProject().status === "ready" && confirmedAnalysis.current) {
+        publish(confirmedProject(next, target.binding.mount, confirmedAnalysis.current));
+      }
       latest.current = next;
       setLayer(next);
       return;
@@ -167,6 +205,17 @@ export function useTerritorySelection(scope: Scope | null) {
   const controls = layer && scope?.canFilter ? {
     rules: layer.rules,
     area: layer.area,
+    selectedIds: layer.selectedIds?.slice(),
+    setSelectedIds(ids: readonly string[]): boolean {
+      const target = currentLayer();
+      if (!target) return false;
+      let copy: string[];
+      try { copy = copySelectedIds(ids); } catch { return false; }
+      if (JSON.stringify(copy) !== JSON.stringify(target.selectedIds ?? [])) {
+        update(target, target.rules, target.area, copy);
+      }
+      return true;
+    },
     setArea(area: SectorArea): boolean {
       const target = currentLayer();
       if (!target) return false;
@@ -187,12 +236,13 @@ export function useTerritorySelection(scope: Scope | null) {
     remove: (index: number) => edit(index, "remove"),
     clear() {
       const target = currentLayer();
-      if (target) update(target, [], target.area.mode === "territory" ? target.area : { mode: "territory" });
+      if (target) update(target, [], target.area.mode === "territory" ? target.area : { mode: "territory" },
+        target.selectedIds?.length ? [] : target.selectedIds);
     },
   } : null;
   const readings = view.status === "ready" && view.generation === scope?.generation &&
     scope.canFilter ? view.readings : null;
-  return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer,
+  return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer, project, readProject, remove,
     add: (entry: CatalogEntry) => request(entry, null),
     retry: () => {
       const target = latest.current;

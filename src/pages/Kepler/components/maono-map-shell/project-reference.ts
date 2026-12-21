@@ -2,15 +2,15 @@ import { IBGE_ID } from "./ibge-id.ts";
 import { IBGE_REVISION } from "./maono-catalog.ts";
 import { copySectorArea, isSectorArea, type SectorArea } from "./sector-area.ts";
 import { hasSectorValue, sectorField, sectorRule, type SectorRule } from "./sector-filters.ts";
-import { compileSelection, units, type CompiledSelection } from "./territory-filters.ts";
+import { compileSelection, copySelectedIds, units, type CompiledSelection } from "./territory-filters.ts";
 import type { Territory } from "./territory-selection";
 
-type Meta = Territory["metadata"];
+type Meta = Pick<Territory["metadata"], "dataset" | "revision" | "fields" | "regions" | "categories">;
 type Field = SectorRule["fieldName"];
 type Row = { field: Field; enabled: boolean };
 type JsonObject = Record<string, unknown>;
 type Problem = "version" | "revision" | "binding" | "unsupported" | "invalid";
-export type ReferenceInput = { metadata: Meta; rules: readonly SectorRule[]; area: SectorArea };
+export type ReferenceInput = { metadata: Meta; rules: readonly SectorRule[]; area: SectorArea; selectedIds?: readonly string[] };
 type Definition = Pick<CompiledSelection, "analysis"> & {
   nativeDatasetId: typeof IBGE_ID;
   disabled?: CompiledSelection["disabled"];
@@ -22,7 +22,7 @@ type Stored = {
   labTilesPanel?: { version: 1; nativeDatasetId: typeof IBGE_ID; fields: Row[];
     inactiveRegion?: CompiledSelection["inactiveRegion"] };
 };
-type Available = { status: "ready"; rules: SectorRule[]; area: SectorArea };
+type Available = { status: "ready"; rules: SectorRule[]; area: SectorArea; selectedIds?: string[] };
 type Read = Available | { status: "absent" } | { status: "unavailable"; reason: Problem };
 const fields: Field[] = [...Object.keys(units) as (keyof typeof units)[], "situacao", "cd_mun"];
 
@@ -51,7 +51,7 @@ function checkSize(analysis: unknown) {
 
 // Only accept confirmed controls, never metadata.maonoLab.analysis. That
 // snapshot describes the first mount and can be stale after a filter edit.
-export function encodeReference({ metadata, rules, area }: ReferenceInput): Stored {
+export function encodeReference({ metadata, rules, area, selectedIds }: ReferenceInput): Stored {
   pilot(metadata);
   check(isSectorArea(area));
   check(Array.isArray(rules) && rules.length <= fields.length);
@@ -71,7 +71,7 @@ export function encodeReference({ metadata, rules, area }: ReferenceInput): Stor
   }
   // The order of object keys is stable even when panel rows move.
   effective.sort((a, b) => fields.indexOf(a.fieldName) - fields.indexOf(b.fieldName));
-  const { analysis, disabled, inactiveRegion } = compileSelection(metadata, effective, area);
+  const { analysis, disabled, inactiveRegion } = compileSelection(metadata, effective, area, selectedIds);
   checkSize(analysis);
   const item: Definition = { nativeDatasetId: IBGE_ID, analysis };
   if (Object.keys(disabled).length) item.disabled = disabled;
@@ -100,7 +100,7 @@ function unpack(maono: JsonObject, metadata: Meta): Available {
   check(a.dataset === metadata.dataset, "binding");
   check(a.revision === metadata.revision, "revision");
   checkSize(a);
-  check(!Object.hasOwn(a, "selected_ids"), "unsupported");
+  const selectedIds = Object.hasOwn(a, "selected_ids") ? copySelectedIds(a.selected_ids) : undefined;
   check(!Object.hasOwn(a, "spatial_rule") || a.spatial_rule === "intersects");
   const mode = Object.hasOwn(a, "mode") ? a.mode : "territory";
   const area = Object.hasOwn(a, "geometry") ? { mode, geometry: a.geometry } : { mode };
@@ -162,7 +162,7 @@ function unpack(maono: JsonObject, metadata: Meta): Available {
       if (rule) rules.push(rule);
     }
   }
-  return { status: "ready", rules, area: copySectorArea(area) };
+  return { status: "ready", rules, area: copySectorArea(area), ...(selectedIds && { selectedIds }) };
 }
 
 // This checks the editor's representation after metadata has been authorized.

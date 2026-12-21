@@ -141,12 +141,13 @@ export function KeplerEngineAdapterProvider({
   );
   const baseState = useSelector(selectEngineState);
   const rawMapState = useSelector(selectKeplerMapState);
+  const [territoryKey, setTerritoryRevision] = useState<string | null>(null);
   const revisionHash = useMemo(() => {
     if (flight.active && revisionHashRef.current) {
       return revisionHashRef.current;
     }
-    return hashKeplerRevision(rawMapState);
-  }, [flight.active, rawMapState]);
+    return hashKeplerRevision(rawMapState, territoryKey);
+  }, [flight.active, rawMapState, territoryKey]);
   revisionHashRef.current = revisionHash;
   hasProjectRef.current = Boolean(context?.project);
 
@@ -634,6 +635,7 @@ export function KeplerEngineAdapterProvider({
       state,
       commands,
       markClean,
+      setTerritoryRevision,
     }),
     [commands, markClean, state],
   );

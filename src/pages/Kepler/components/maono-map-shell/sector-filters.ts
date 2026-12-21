@@ -14,7 +14,7 @@ const conditions = {
   cd_mun: { index: -6, label: "Município", type: "multiSelect" },
 } as const;
 type Name = keyof typeof conditions;
-type Meta = Territory["metadata"];
+type Meta = Pick<Territory["metadata"], "fields" | "regions" | "categories">;
 export type SectorRule = MapFilterSummary & { fieldName: Name; type: "range" | "multiSelect" };
 export function sectorField(name: string) {
   return Object.hasOwn(conditions, name) ? conditions[name as Name] : null;

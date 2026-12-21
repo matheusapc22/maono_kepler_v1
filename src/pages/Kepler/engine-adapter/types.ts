@@ -530,4 +530,5 @@ export type KeplerEngineAdapterValue = {
   state: KeplerEngineState;
   commands: KeplerEngineCommands;
   markClean: () => void;
+  setTerritoryRevision: (key: string | null) => void;
 };

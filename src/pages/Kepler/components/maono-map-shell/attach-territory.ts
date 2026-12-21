@@ -32,7 +32,8 @@ function dataset(value: Territory, mount: string) {
 }
 
 export function attachTerritory(store: Store, value: Territory, signal: AbortSignal,
-  ready: () => void, failed: (error: unknown) => void, removed: () => void, query: AbortSignal, viewport: (empty: boolean) => void) {
+  ready: () => void, failed: (error: unknown) => void, removed: (explicit: boolean) => void,
+  query: AbortSignal, viewport: (empty: boolean) => void) {
   const map = (): KeplerGlState | undefined => store.getState()?.demo?.keplerGl?.map;
   const initial = map();
   signal.throwIfAborted();
@@ -78,7 +79,9 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     const layer = vis.layers.find(l => l.config.dataId === IBGE_ID);
     if (observed && (!owns() || !layer)) {
       stop();
-      removed();
+      // removeLayer leaves our own dataset in place. A missing or replaced
+      // dataset is not enough evidence that the user chose to delete it.
+      removed(owns() && !layer);
       return;
     }
     if (observed && layer && !layer.config.isVisible) onHidden?.();

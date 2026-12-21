@@ -91,6 +91,7 @@ export async function readSectorPage(slug: string, value: Territory, offset: num
   check(page.limit === limit && page.offset === offset && page.total === total &&
     Array.isArray(page.rows) && page.rows.length === Math.min(limit, total - offset));
   const { metadata, analysis } = value;
+  const selected = analysis.selected_ids?.length ? new Set(analysis.selected_ids) : null;
   const ids = new Set<number>();
   const rows: SectorRow[] = [];
   for (const raw of page.rows) {
@@ -99,6 +100,7 @@ export async function readSectorPage(slug: string, value: Territory, offset: num
     check(nonnegative(id) && id < 2 ** 52 && !ids.has(id));
     ids.add(id);
     check(typeof cd_setor === "string" && /^[0-9]{15}$/.test(cd_setor) && cd_setor > (rows.at(-1)?.cd_setor ?? ""));
+    check(!selected || selected.has(cd_setor));
     check(typeof cd_mun === "string" && cd_setor.startsWith(cd_mun) && typeof nm_mun === "string" &&
       metadata.regions.some(r => r.code === cd_mun && r.name === nm_mun) && (!analysis.region || analysis.region === cd_mun));
     check(typeof situacao === "string" && metadata.categories.situacao.includes(situacao) &&
@@ -150,6 +152,7 @@ export async function readSectorHistogram(slug: string, value: Territory, field:
   // Contextual counts ignore only the requested field. A zero-result map
   // can therefore still have a populated histogram.
   const context = total + data.null_count;
+  if (value.analysis.selected_ids?.length) check(context <= value.analysis.selected_ids.length);
   check(context <= maxSectors && (!bins.length || (bins[0].count > 0 && bins.at(-1)!.count > 0)));
   check(range ? covered >= value.summary.count : context === value.summary.count);
   return { total, bins };

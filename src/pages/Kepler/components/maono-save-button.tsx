@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { blocksProjectSave, composeProject, hasStoredTerritory } from "./maono-map-shell/project-composition";
 import { hasIbge, SAVE_BLOCKED } from "./maono-map-shell/ibge-id";
 import { AddDataDockContext } from "./maono-map-shell/AddDataDockContext";
 import { catalogSaveBlock, prepareCatalogReturn } from "./maono-map-shell/catalog-return";
@@ -47,6 +48,8 @@ function getSaveFailureMessage(error: unknown) {
   if (presentation.action === "login") return "Não foi possível salvar. Entre novamente para tentar de novo.";
   return "Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.";
 }
+function storedTerritory() { return hasStoredTerritory(getMaonoConfigForSave()); }
+
 const MaonoSaveButton: React.FC = () => {
   const switchingBasemap = React.useContext(BasemapPendingContext);
   const { projectSlug } = useParams();
@@ -56,7 +59,6 @@ const MaonoSaveButton: React.FC = () => {
   const { commands, state: engineState } = useKeplerEngineAdapter();
   const reduxStore = useStore<any>();
   const mapState = useSelector((state: any) => state?.demo?.keplerGl?.map);
-  const isTemporary = hasIbge(mapState?.visState?.datasets);
   const organizationId = String(activeOrganization?.id ?? activeOrganizationId(user) ?? context?.organization?.id ?? "");
   const actorId = String(user?.id ?? "");
   const accountKey = authenticated && actorId && organizationId ? saveAccountKey(actorId, organizationId) : "";
@@ -108,6 +110,15 @@ const MaonoSaveButton: React.FC = () => {
   const allowed = Boolean(authenticated && actorId && organizationId && context?.capabilities?.saveMap && String(context?.organization?.id ?? "") === organizationId && (!projectSlug || Boolean(projectId)));
 
   const dock = React.useContext(AddDataDockContext);
+  const readProject = dock?.selection?.readProject;
+  const selection = dock?.selection?.project;
+  const territoryKey = selection && "key" in selection ? selection.key : null;
+  const unbound = React.useSyncExternalStore(subscribePointClusterStore, storedTerritory);
+  const isTemporary = unbound || blocksProjectSave(mapState, selection);
+  const blockedNow = useCallback(() => blocksProjectSave(
+    reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(),
+  ), [reduxStore, readProject]);
+  const observeNow = useRef<() => void>(() => {});
   const catalogDraft = dock?.catalog.status === "draft" && !projectSlug && !!context;
   const saveBlock = catalogDraft && context ? catalogSaveBlock(context) : null;
   const catalogIntent = useRef<{ route: string; operationId: string | null } | null>(null);
@@ -151,19 +162,27 @@ const MaonoSaveButton: React.FC = () => {
   // Stop observing before MapUrlLoader's passive unmount cleanup removes
   // datasets and resets clustering. Those actions are not user edits.
   useLayoutEffect(() => {
-    const observer = createSaveEditGeneration(reduxStore.getState()?.demo?.keplerGl?.map);
+    const map = () => reduxStore.getState()?.demo?.keplerGl?.map;
+    const key = () => {
+      const project = readProject?.();
+      return project && "key" in project ? project.key : null;
+    };
+    const observer = createSaveEditGeneration(map(), key());
     const baseGeneration = editGeneration.current;
-    const unsubscribe = reduxStore.subscribe(() => {
-      const next = baseGeneration + observer.observe(reduxStore.getState()?.demo?.keplerGl?.map);
+    observeNow.current = () => {
+      const next = baseGeneration + observer.observe(map(), key());
       if (next !== editGeneration.current) { setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current); }
       editGeneration.current = next;
-    });
+    };
+    const unsubscribe = reduxStore.subscribe(observeNow.current);
     const unsubscribeClustering = subscribePointClusterStore(() => {
       editGeneration.current = baseGeneration + observer.observeExtensionChange();
       setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current);
     });
-    return () => { unsubscribe(); unsubscribeClustering(); };
-  }, [reduxStore]);
+    return () => { unsubscribe(); unsubscribeClustering(); observeNow.current = () => {}; };
+  }, [reduxStore, readProject]);
+  // Suspended and neutral rules can change without any Redux action.
+  useLayoutEffect(() => { observeNow.current(); }, [territoryKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -203,7 +222,7 @@ const MaonoSaveButton: React.FC = () => {
     function handle(event: Event) {
       const request = mapSaveRequestFromEvent(event);
       if (!request) return;
-      if (hasIbge(reduxStore.getState()?.demo?.keplerGl?.map?.visState?.datasets)) {
+      if (blockedNow()) {
         emitMapSaveResult(request, "error", SAVE_BLOCKED);
         return;
       }
@@ -216,7 +235,7 @@ const MaonoSaveButton: React.FC = () => {
     }
     window.addEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
     return () => window.removeEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
-  }, [switchingBasemap, reduxStore]);
+  }, [switchingBasemap, blockedNow]);
 
   function finishPendingMapSave(status: MapSaveResultStatus, failureMessage: string | null = null, snapshotMatchesCurrent = false) {
     const request = pendingSaveRequestRef.current; if (!request) return;
@@ -224,13 +243,17 @@ const MaonoSaveButton: React.FC = () => {
     if (status !== "success" && !pending) commandsRef.current.markLayerTransient(request.dataId, mapSaveSourceAnalysisKind(request.source));
     pendingSaveRequestRef.current = null; emitMapSaveResult(request, status, failureMessage, snapshotMatchesCurrent);
   }
-  function captureClickedConfig() {
+  function captureProjectComposition() {
     const current = reduxStore.getState()?.demo?.keplerGl?.map;
     if (!current) throw new Error("O mapa ainda não está pronto para ser salvo.");
-    if (hasIbge(current.visState?.datasets)) throw new Error(SAVE_BLOCKED);
-    const config: any = serializeProjectConfig(current);
-    const maono = getMaonoConfigForSave(); if (maono) config.maono = maono;
+    observeNow.current();
+    const config = composeProject(current, readProject?.(), getMaonoConfigForSave(), serializeProjectConfig);
     return { config, generation: editGeneration.current, mapState: current };
+  }
+  function captureClickedConfig() {
+    // Keep writes and previews gated until the Maps server validates the binding.
+    if (blockedNow()) throw new Error(SAVE_BLOCKED);
+    return captureProjectComposition();
   }
   function prepareClickedPreview(clicked: ReturnType<typeof captureClickedConfig>, saveOperationId: string, route: string) {
     if (!ASYNC_THUMBNAIL_ENABLED) return;
@@ -294,7 +317,7 @@ const MaonoSaveButton: React.FC = () => {
     return matches;
   }
   async function runSnapshot(snapshot: DurableSaveSnapshot, recovery = true) {
-    if (operationInFlightRef.current || !allowed) return;
+    if (operationInFlightRef.current || !allowed || blockedNow()) return;
     if (snapshot.scope.actorId !== actorId || snapshot.scope.organizationId !== organizationId || (projectSlug && !snapshotMatchesProject(snapshot, actorId, organizationId, projectSlug, projectId))) return;
     const route = routeKey;
     previewMessageOwnerRef.current = null;
@@ -404,6 +427,7 @@ const MaonoSaveButton: React.FC = () => {
     } finally { operationInFlightRef.current = false; controllerRef.current = null; if (contextRef.current === route) { setSaving(false); } }
   }
   function handlePrimaryAction(request: MapSaveRequestDetail | null = null) {
+    if (blockedNow()) { report("error", SAVE_BLOCKED); return; }
     if (pending) { void runSnapshot(pending); return; }
     if (!request && transientIdsRef.current.length > 0) { report("error", "Confirme ou descarte a prévia de análise antes de salvar o mapa."); return; }
     if (projectSlug) { void handleExistingProjectSave(); return; }
@@ -425,7 +449,9 @@ const MaonoSaveButton: React.FC = () => {
       </button>, catalogTarget);
   if (!allowed) return catalogAction ?? null;
   const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
-  const primaryLabel = isTemporary ? SAVE_BLOCKED : saving ? (projectSlug ? defaultLabel : "Salvando…")
+  const blockLabel = hasIbge(mapState?.visState?.datasets) && !unbound ? SAVE_BLOCKED
+    : selection?.status === "pending" ? "Aguarde a consulta do IBGE" : "Referência do IBGE indisponível";
+  const primaryLabel = isTemporary ? blockLabel : saving ? (projectSlug ? defaultLabel : "Salvando…")
     : switchingBasemap && !pending ? "Aguarde o mapa-base…"
     : saved ? "Salvo"
     : pending || messageType === "error" ? "Tentar novamente"

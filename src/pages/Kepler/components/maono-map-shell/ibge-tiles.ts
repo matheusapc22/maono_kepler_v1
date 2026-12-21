@@ -40,10 +40,12 @@ export async function loadSectorTile(value: Territory, tile: Tile, lifetime: Abo
     mvt: { shape: "geojson-table", coordinates: "wgs84", tileIndex: tile.index, layers: ["setores"] },
   });
   signal.throwIfAborted();
+  const selected = value.analysis?.selected_ids?.length ? new Set(value.analysis.selected_ids) : null;
   if (!("features" in table) || !Array.isArray(table.features) || !table.features.length ||
       table.features.length !== Number(count) || table.features.some(f =>
         !["Polygon", "MultiPolygon"].includes(f.geometry?.type) ||
-        typeof f.properties?.cd_setor !== "string" || !/^\d{15}$/.test(f.properties.cd_setor))) {
+        typeof f.properties?.cd_setor !== "string" || !/^\d{15}$/.test(f.properties.cd_setor) ||
+        (selected && !selected.has(f.properties.cd_setor)))) {
     throw new SelectionError("invalid");
   }
   return table;

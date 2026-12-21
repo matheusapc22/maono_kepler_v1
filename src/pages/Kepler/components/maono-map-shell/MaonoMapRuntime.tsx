@@ -3,6 +3,7 @@ import {
   type MouseEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -82,6 +83,7 @@ export default function MaonoMapRuntime({
   const {
     commands,
     markClean,
+    setTerritoryRevision,
     state: engineState,
   } = useKeplerEngineAdapter();
   const basemapController = useMaonoBasemapController();
@@ -328,7 +330,11 @@ export default function MaonoMapRuntime({
     session, context, projectSlug, loggingOut,
   ) : { status: "blocked" as const };
   const selection = useTerritorySelection(customMapShellEnabled && engineState.ready && !engineState.isLoading && engineState.save.status !== "saving"
-    ? selectionScope(catalog, context, loaded, location.pathname) : null);
+    ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug);
+  const territoryKey = "key" in selection.project ? selection.project.key : null;
+  useLayoutEffect(() => {
+    setTerritoryRevision(territoryKey);
+  }, [setTerritoryRevision, territoryKey]);
   useSectorViewport(engineState.viewport, selection.controls);
   const shown = useRef<string | null>(null);
   useEffect(() => {

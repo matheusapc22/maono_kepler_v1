@@ -78,7 +78,8 @@ function summary(s: Record<string, unknown>, total: number, a: Analysis): assert
   ensure(exact(s, "state_id revision count populacao domicilios area_km2 densidade missing area_rule"));
   const { count } = s;
   ensure(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= total);
-  if (a.mode === "territory" && !a.filters && !a.categories && !a.region) ensure(count === total);
+  if (a.selected_ids?.length) ensure(count <= a.selected_ids.length);
+  else if (a.mode === "territory" && !a.filters && !a.categories && !a.region) ensure(count === total);
   ensure(typeof s.area_rule === "string" && exact(s.missing, "populacao") &&
     typeof s.missing.populacao === "number" && Number.isInteger(s.missing.populacao) &&
     s.missing.populacao >= 0 && s.missing.populacao <= count);
@@ -101,17 +102,18 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
 
 export async function prepareTerritory(scope: Scope, entry: CatalogEntry, signal: AbortSignal,
   stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = [],
-  area: SectorArea = { mode: "territory" }): Promise<Territory> {
+  area: SectorArea = { mode: "territory" }, selectedIds?: readonly string[]): Promise<Territory> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
   const { revision, dataset } = entry;
   // Copy once, before awaiting the catalog. A renewal must replay the same rules.
   let analysis: Analysis;
   try {
-    analysis = compileSelection(entry, rules, area).analysis;
+    analysis = compileSelection(entry, rules, area, selectedIds).analysis;
   } catch {
     throw new SelectionError("invalid");
   }
-  if (analysis.mode !== "territory" || analysis.filters || analysis.categories || analysis.region) ensure(scope.canFilter, "denied");
+  if (analysis.mode !== "territory" || analysis.filters || analysis.categories || analysis.region ||
+      analysis.selected_ids !== undefined) ensure(scope.canFilter, "denied");
   async function request(path: string, reading?: AbortSignal) {
     const requestSignal = reading ?? signal;
     signal.throwIfAborted();

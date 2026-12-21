@@ -12,6 +12,7 @@ type Limits = { min: number; max: number };
 type Predicates = { filters?: Partial<Record<Numeric, Limits>>; categories?: { situacao: string[] } };
 export type Analysis = Predicates & SectorArea & {
   dataset: "setores"; revision: string; region?: Municipality; spatial_rule?: "intersects";
+  selected_ids?: string[];
 };
 
 // The native snapshot is owned by the editor. Never mutate its values or send the
@@ -27,6 +28,12 @@ export type CompiledSelection = {
 function requireRule(ok: unknown): asserts ok {
   if (!ok) throw new TypeError("Regra incompatível com a base do IBGE");
 }
+// Only explicit choices belong here. Never infer them from a result page.
+export function copySelectedIds(ids: unknown): string[] {
+  requireRule(Array.isArray(ids) && ids.length <= 2000 && new Set(ids).size === ids.length);
+  for (const id of ids) requireRule(typeof id === "string" && /^[0-9]{15}$/.test(id));
+  return [...ids].sort();
+}
 function numeric(field: string): field is Numeric {
   return Object.hasOwn(units, field);
 }
@@ -34,13 +41,14 @@ function municipality(value: unknown): value is Municipality {
   return typeof value === "string" && Object.hasOwn(municipalities, value);
 }
 export function compileSelection(entry: Pick<CatalogEntry, "dataset" | "revision">,
-  rules: readonly PanelRule[], area: SectorArea = { mode: "territory" }): CompiledSelection {
+  rules: readonly PanelRule[], area: SectorArea = { mode: "territory" }, selectedIds?: readonly string[]): CompiledSelection {
   const region = copySectorArea(area);
   const output: CompiledSelection = {
     analysis: { dataset: entry.dataset, revision: entry.revision, ...region },
     disabled: {},
   };
   if (region.mode !== "territory") output.analysis.spatial_rule = "intersects";
+  if (selectedIds !== undefined) output.analysis.selected_ids = copySelectedIds(selectedIds);
   const fields = new Set<string>();
   for (const rule of rules) {
     if (!rule.dataIds.includes(IBGE_ID)) continue;

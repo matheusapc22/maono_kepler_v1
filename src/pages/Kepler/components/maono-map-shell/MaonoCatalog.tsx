@@ -31,7 +31,7 @@ const issues = {
 };
 
 function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection: TerritorySelection }) {
-  const { view, add, reset, cancel } = selection;
+  const { view, add, remove, cancel } = selection;
   if (!selection.enabled) return null;
   if (view.status === "ready") {
     const { summary } = view.value;
@@ -46,7 +46,7 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
           </dl>
           <p>Esta camada é temporária. Remova-a antes de salvar o projeto.</p>
         </div>
-        <button type="button" className="maono-selection__secondary" onClick={reset}>Remover camada</button>
+        <button type="button" className="maono-selection__secondary" onClick={remove}>Remover camada</button>
       </div>
     );
   }
@@ -56,7 +56,7 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
         <p role="alert">A leitura dos setores foi interrompida.</p>
         <button type="button" onClick={selection.retry}>Tentar novamente</button>
       </>}
-      <button type="button" className="maono-selection__secondary" onClick={reset}>Remover camada</button>
+      <button type="button" className="maono-selection__secondary" onClick={remove}>Remover camada</button>
     </div>
   );
   if (view.status === "pending") return (
@@ -68,9 +68,15 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
   return (
     <div className="maono-selection maono-catalog__save">
       {view.status === "error" && <p role="alert">{issues[view.issue]}</p>}
+      {selection.project.status === "unavailable" && (
+        <p role="status">A camada temporária está indisponível. Adicione a base de novo ou remova a camada para salvar.</p>
+      )}
       <button type="button" onClick={() => void add(entry)}>
         {view.status === "error" ? "Tentar novamente" : "Adicionar ao mapa"}
       </button>
+      {selection.project.status === "unavailable" && (
+        <button type="button" className="maono-selection__secondary" onClick={remove}>Remover camada</button>
+      )}
     </div>
   );
 }

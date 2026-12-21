@@ -210,7 +210,7 @@ for(const [name,change] of [
   ['versão desconhecida',(_,v)=>{v.version=2}],
   ['outro conjunto',d=>{d.analysis.dataset='outra_base'}],
   ['código nativo divergente',d=>{d.nativeDatasetId='ibge-se-02'}],
-  ['lista de códigos não representável',d=>{d.analysis.selected_ids=['280030805000001']}],
+  ['código de setor incompleto',d=>{d.analysis.selected_ids=['28003080500000']}],
   ['limite máximo exclusivo',d=>{d.analysis.filters.populacao.max_exclusive=true}],
   ['faixa incompleta',d=>{delete d.analysis.filters.populacao.min}],
   ['predicado de domínio inteiro explícito',d=>{d.analysis.filters.populacao={min:0,max:1624}}],
