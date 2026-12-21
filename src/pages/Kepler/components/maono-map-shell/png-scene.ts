@@ -7,16 +7,16 @@ import { ibgeRef, IBGE_ID } from "./ibge-id.ts";
 export const sizes = { screen: "Tela", "4:3": "4∶3", "16:9": "16∶9" } as const;
 export type Size = keyof typeof sizes;
 type Options = { width: number; height: number; isSplit?: boolean };
-export function dimensions(map: Options, size: Size) {
+export function dimensions(map: Options, size: Size | "thumbnail") {
   const panels = map.isSplit ? 2 : 1;
   const w = Math.round(map.width) * panels, h = Math.round(map.height);
-  const [width,height] = size === "4:3" ? [1024,768] : size === "16:9" ? [1280,720] : [w,h];
-  if (!Object.hasOwn(sizes,size) || ![w,h,width,height].every(v=>Number.isSafeInteger(v) && v>0) ||
+  const [width,height] = size==="thumbnail" ? [960,540] : size === "4:3" ? [1024,768] : size === "16:9" ? [1280,720] : [w,h];
+  if ((size!=="thumbnail" && !Object.hasOwn(sizes,size)) || ![w,h,width,height].every(v=>Number.isSafeInteger(v) && v>0) ||
       width > 8192 || height > 8192 || width * height > 16777216) throw new Error("PNG_DIMENSIONS");
   return {width,height,panels,scale:Math.min(width/w,height/h)};
 }
 
-export function frameFor(map: KeplerGlState["mapState"], size: Size) {
+export function frameFor(map: KeplerGlState["mapState"], size: Size | "thumbnail") {
   const dim = dimensions(map,size);
   const views = captureViews(map).map(({index,camera})=>{
     const {longitude,latitude,bearing,pitch} = camera;

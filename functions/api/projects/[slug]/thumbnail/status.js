@@ -1,4 +1,4 @@
-import { getPreviewOperation, publicPreviewOperation, previewDatabase } from "../../../../_lib/project-preview-operations.js";
+import { getPreviewOperation, publicPreviewOperation, previewDatabase, authorizeLabPreviewRequest } from "../../../../_lib/project-preview-operations.js";
 import {
   errorResponse,
   jsonResponse,
@@ -90,13 +90,22 @@ export async function onRequest(context) {
     if (operationId) {
       const operation = await getPreviewOperation(env, { organizationId: getProjectOrganizationId(project), projectId: project.id, actorUserId: user.id, operationId });
       if (!operation) return errorResponse("Operação não encontrada.", 404, "PROJECT_PREVIEW_OPERATION_NOT_FOUND");
+      await authorizeLabPreviewRequest(env,request,user,state,operation,{probe:true});
       return jsonResponse({ ok: true, operation: publicPreviewOperation(operation) }, { headers: { "Cache-Control": "no-store" } });
     }
+    const lab=await authorizeLabPreviewRequest(env,request,user,state,null,{probe:true});
     let job = null;
     if (state.preview_operation_id) job = await previewDatabase(env).prepare("SELECT state, revision FROM project_preview_operations WHERE id = ? AND organization_id = ? AND project_id = ?")
       .bind(state.preview_operation_id, getProjectOrganizationId(project), project.id).first();
     const jobState = job && job.revision === state.config_revision ? job.state : state.preview_status === "PENDING" ? "WAITING_CAPTURE" : null;
-    return jsonResponse({ ok: true, ...publicProjectPreview(state), jobState }, { headers: { "Cache-Control": "no-store" } });
+    const preview=publicProjectPreview(state);
+    // The native fallback may refer to the previous configuration. Never advertise it for IBGE.
+    if (lab && (preview.thumbnailStatus!=="READY" || preview.thumbnailRevision!==preview.configRevision)) {
+      preview.artifactId=null;
+      preview.thumbnailRevision=null;
+      preview.thumbnailUpdatedAt=null;
+    }
+    return jsonResponse({ ok: true, ...preview, ...lab, jobState }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const status = Number(error?.status || 500);
     const code = error?.code || "PROJECT_THUMBNAIL_STATUS_ERROR";

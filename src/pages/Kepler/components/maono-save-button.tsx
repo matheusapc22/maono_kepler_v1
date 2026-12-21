@@ -21,6 +21,7 @@ import { mountDesktopPreview } from "../thumbnail/desktop-preview";
 import { getMaonoConfigForSave, subscribePointClusterStore } from "../clustering/point-cluster-store";
 import { enqueueProjectThumbnailJob, prepareProjectThumbnailCapture, type PreparedPreviewCapture } from "../thumbnail/background-thumbnail-job";
 import { BasemapPendingContext } from "../engine-adapter/basemap-trial-context";
+import { useIbgePreview } from "../thumbnail/useIbgePreview";
 import { isPreviewSessionCurrent } from "../thumbnail/preview-recovery";
 import { ownsPreviewMessage, previewSnapshotWithoutPayload, type PreviewMessageOwner } from "../thumbnail/preview-message-owner";
 import ProjectCreatePanel, { type ProjectCreateInput, type ProjectCreationStage } from "./project-create-panel";
@@ -128,6 +129,11 @@ const MaonoSaveButton: React.FC = () => {
     reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(), labAccess.current,
   ), [reduxStore, readProject]);
   const observeNow = useRef<() => void>(() => {});
+  const privatePreview = useIbgePreview(routeKey, ASYNC_THUMBNAIL_ENABLED && labAllowed, () => {
+    const map=reduxStore.getState()?.demo?.keplerGl?.map;
+    return map && dock?.selection && !blockedNow() && !switchingBasemap
+      ? {map,selection:dock.selection,legend:!!engineState.interaction.legendVisible} : null;
+  });
   const catalogDraft = dock?.catalog.status === "draft" && !projectSlug && !!context;
   const saveBlock = catalogDraft && context ? catalogSaveBlock(context) : null;
   const catalogIntent = useRef<{ route: string; operationId: string | null } | null>(null);
@@ -321,6 +327,13 @@ const MaonoSaveButton: React.FC = () => {
     const capture = previewCaptures.current.get(snapshot.manifest.operationId);
     previewCaptures.current.delete(snapshot.manifest.operationId);
     if (remote || !ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
+    if (remote && matches && projectSlug && currentRevision===revision && revision>0) {
+      const generation=snapshot.editGeneration;
+      privatePreview.begin(snapshot,result.data?.operation?.receipt ?? result.data?.receipt ?? snapshot.receipt,revision,
+        ()=>contextRef.current===route && labAccess.current && expectedRevisionRef.current?.revision===revision &&
+          ownsPreviewMessage(previewMessageOwnerRef.current,previewMessageOwner),
+        ()=>editGeneration.current===generation && readProject?.()?.status==="ready" && !blockedNow());
+    }
     if (!remote && ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
       if (capture && matches && revision > 0) capture.handoff.confirmed = true;
       const previewSnapshot = previewSnapshotWithoutPayload(snapshot);
@@ -348,6 +361,7 @@ const MaonoSaveButton: React.FC = () => {
       return;
     }
     const route = routeKey;
+    privatePreview.cancel();
     previewMessageOwnerRef.current = null;
     const controller = new AbortController(); controllerRef.current = controller;
     operationInFlightRef.current = true; setFeedback(null); setSaving(true); setSaved(false); setPreviewState(""); setCreationError(null); setPending(snapshot);
@@ -400,6 +414,7 @@ const MaonoSaveButton: React.FC = () => {
     if (switchingBasemap || operationInFlightRef.current) return;
     const route = routeKey;
     let clickedOperationId: string | null = null;
+    privatePreview.cancel();
     previewMessageOwnerRef.current = null;
     let snapshotPersisted = false;
     operationInFlightRef.current = true; setSaving(true); setSaved(false); setPreviewState(""); setFeedback(null);
@@ -498,7 +513,7 @@ const MaonoSaveButton: React.FC = () => {
         Salvando o mapa… Você pode continuar editando.
       </div>, document.body,
     ) : saving && projectSlug && <MapSaveProgress />}
-    {notice && !saving && <MapSaveNotice notice={notice} />}
+    {!saving && (privatePreview.view || (notice && <MapSaveNotice notice={notice} />))}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
       {messageType === "error" && !saving && canOpenSupport && <button type="button" data-maono-save-action="support" onClick={openSupport} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir central de chamados</button>}
