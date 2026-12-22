@@ -113,9 +113,11 @@ test("a ficha do setor e a tabela são protegidas independentemente no mesmo doc
   assert.equal(copy(sector),false);
   assert.equal(copy(table),false);
   releaseTable();
+  assert.equal(copy(table),true);
   assert.equal(copy(sector),false);
   assert.equal(copy(point),true);
   releaseSector();
+  assert.equal(copy(sector),true);
   assert.equal(copy(point),true);
   assert.deepEqual(notices,["sector","table","sector"]);
   const src=readFileSync(new URL("../src/pages/Kepler/factories/maono-map-popover.tsx",import.meta.url),"utf8");

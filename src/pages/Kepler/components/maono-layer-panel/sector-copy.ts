@@ -16,8 +16,10 @@ export function protectSectorSelection(region:HTMLElement, notify:()=>void) {
     event.stopImmediatePropagation();
     notify();
   }
-  for (const name of events) doc.addEventListener(name,prevent,true);
+  // Node 22's EventTarget needs the options form to remove a capturing listener.
+  const options = { capture: true };
+  for (const name of events) doc.addEventListener(name,prevent,options);
   return () => {
-    for (const name of events) doc.removeEventListener(name,prevent,true);
+    for (const name of events) doc.removeEventListener(name,prevent,options);
   };
 }
