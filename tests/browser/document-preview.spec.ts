@@ -134,9 +134,37 @@ test('troca de organização com prévia aberta remove pixels e cancela conteúd
 
 test('download recusado depois da prévia apaga pixels; falha temporária fica visível no modal',async({page})=>{
  let status=503;
+ let delivered=0;
+ page.on('download',()=>delivered++);
  await setup(page,{download:(route,_id,index)=> index===1 ? route.fulfill({contentType:'image/png',body:fixture('area-map.png')}) : route.fulfill({status,json:{ok:false,error:{code:status===403?'FORBIDDEN':'INFRASTRUCTURE_UNEXPECTED_ERROR',message:'Not exposed',retryable:status!==403}}})});
- await open(page,files[1].name);await expect(modal(page).getByRole('img',{name:files[1].name})).toBeVisible();await page.getByRole('button',{name:'Baixar original'}).click();await expect(modal(page).getByRole('alert')).toContainText('Não foi possível baixar');await expect(modal(page).getByRole('img')).toBeVisible();
- status=403;await expect(page.getByRole('button',{name:'Baixar original'})).toBeEnabled();await page.getByRole('button',{name:'Baixar original'}).click();await expect(modal(page).getByRole('alert')).toContainText('Seu acesso');await expect(modal(page).locator('img,canvas')).toHaveCount(0);await expect(page.getByRole('button',{name:'Baixar original'})).toBeDisabled();
+ await open(page,files[1].name);
+ const image=modal(page).getByRole('img',{name:files[1].name});
+ const download=page.getByRole('button',{name:'Baixar original'});
+ await expect(image).toBeVisible();
+ await download.click();
+ await expect(modal(page).getByRole('alert')).toContainText('Não foi possível baixar');
+ await expect(modal(page)).not.toContainText('Not exposed');
+ await expect(image).toBeVisible();
+ await expect(download).toBeEnabled();
+
+ // A denied download clears the entire document region, including the dialog.
+ // The region must retain the access notice while all protected content is gone.
+ status=403;
+ await download.click();
+ const documents=page.getByRole('region',{name:'Arquivos e Documentos',exact:true});
+ const denied=documents.locator('.mm-docs-error[role="alert"]');
+ await expect(denied).toBeVisible();
+ await expect(denied).toHaveText('Você não possui permissão para realizar esta ação.');
+ await expect(documents).not.toContainText('Not exposed');
+ await expect(page.locator('.mm-preview-dialog, img[src^="blob:"], .mm-preview-body canvas')).toHaveCount(0);
+ await expect(page.locator('.documents-file-name')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:/Abrir prévia/})).toHaveCount(0);
+ await expect(download).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>{
+  const {created,revoked}=(window as any).previewUrlEvents;
+  return created.length>0 && created.every((url:string)=>revoked.includes(url));
+ })).toBe(true);
+ expect(delivered).toBe(0);
 });
 
 test('PDF repetido e zoom/páginas rápidos seguidos de fechar não deixam erros ou pixels',async({page})=>{
