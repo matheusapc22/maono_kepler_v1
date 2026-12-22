@@ -365,15 +365,28 @@ test('entrar em exclusão não mantém controles de uma operação anterior',asy
 
 test('recibo editável não fabrica sucesso e recibo consumido não reaparece',async({page})=>{
   const state=await deletionSetup(page);
-  await page.evaluate(()=>{history.replaceState({...history.state,usr:{organizationDeletionReceipt:'forged-receipt'}},'',location.href);dispatchEvent(new PopStateEvent('popstate'));});
+  const remove=page.getByRole('button',{name:'Excluir permanentemente organização',exact:true});
+  await expect(remove).toBeEnabled();
+  // The current adminEntry owns the open dialog. Forge only the receipt.
+  const entry=await page.evaluate(()=>{
+    const {usr}=history.state;
+    history.replaceState({...history.state,usr:{...usr,organizationDeletionReceipt:'forged-receipt'}},'',location.href);
+    dispatchEvent(new PopStateEvent('popstate',{state:history.state}));
+    return usr.adminEntry;
+  });
+  expect(entry).toBeTruthy();
+  await expect.poll(()=>page.evaluate(()=>history.state?.usr?.organizationDeletionReceipt)).toBeUndefined();
+  expect(await page.evaluate(()=>history.state?.usr?.adminEntry)).toBe(entry);
   await expect(page.getByText('Organização Excluída',{exact:false})).toHaveCount(0);
   expect(state.mutations).toEqual([]);
-  await page.getByRole('button',{name:'Excluir permanentemente organização',exact:true}).click();
+  await remove.click();
   await page.getByRole('textbox',{name:'Digite EXCLUIR PERMANENTEMENTE'}).fill('EXCLUIR PERMANENTEMENTE');
   await page.getByRole('button',{name:'Confirmar exclusão permanente',exact:true}).click();
   await expect(page.getByText('Organização Excluída',{exact:false})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>history.state?.usr?.organizationDeletionReceipt)).toBeUndefined();
   const writes=state.mutations.length;
   await page.reload();
+  await expect(page.getByRole('button',{name:'Voltar à lista',exact:true})).toBeVisible();
   await expect(page.getByText('Organização Excluída',{exact:false})).toHaveCount(0);
   expect(state.mutations).toHaveLength(writes);
 });

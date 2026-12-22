@@ -8,6 +8,8 @@ import {openOrganizationSection} from './organization-workspace-navigation';
 // provider HTTP is simulated; browser transport is restricted to loopback.
 const migration = readFileSync(new URL('../../migrations/0046_roadmap_governance.sql', import.meta.url), 'utf8');
 const schema = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
+// As in roadmap-governance-rollout, the pre-0046 database excludes all later migrations too.
+const schemaParts = schema.split(migration);
 type Backend = ReturnType<typeof persistenceFixture> & {http: Awaited<ReturnType<typeof organizationManagementBrowserServer>>};
 const test = base.extend<{backend: Backend; nativeTransport: void; beforeMigration: boolean; enableG1: boolean}>({
   beforeMigration: [false, {option: true}],
@@ -15,9 +17,9 @@ const test = base.extend<{backend: Backend; nativeTransport: void; beforeMigrati
   baseURL: async ({backend}, runFixture) => runFixture(backend.http.origin),
   backend: async ({beforeMigration, enableG1}, runFixture, testInfo) => {
     const cleanup: Array<() => void> = [];
-    expect(schema.endsWith(migration)).toBe(true);
+    expect(schemaParts, 'bootstrap must contain the exact migration 0046 once').toHaveLength(2);
     const backend = persistenceFixture({after: (fn: () => void) => cleanup.push(fn)}, {
-      schemaSql: beforeMigration ? schema.slice(0, -migration.length) : schema,
+      schemaSql: beforeMigration ? schemaParts[0] : schema,
     });
     backend.env.ORGANIZATION_MANAGEMENT_V1 = 'true';
     if (enableG1) backend.env.ROADMAP_GOVERNANCE_V1 = 'true';
