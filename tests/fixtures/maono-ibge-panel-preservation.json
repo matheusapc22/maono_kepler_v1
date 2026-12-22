@@ -1,0 +1,257 @@
+{
+  "base": "839b8acd948344d5951e8d7c62e25232fdaa12f4",
+  "changes": {
+    "src/pages/Kepler/components/maono-layer-panel/FilterDetailView.tsx": [
+      {
+        "before": "  const title = fieldName || `Filtro ${filter.index + 1}`;\n",
+        "after": "  const remote = filter.index < 0;\n  const title = remote ? filter.label : fieldName || `Filtro ${filter.index + 1}`;\n"
+      },
+      {
+        "before": "  if (datasetId) {\n",
+        "after": "  if (datasetId && !remote) {\n"
+      },
+      {
+        "before": "          {canEdit ? (\n",
+        "after": "          {canEdit && !remote ? (\n"
+      },
+      {
+        "before": "                <dd>{fieldName || \"Não encontrada\"}</dd>\n",
+        "after": "                <dd>{remote ? filter.label : fieldName || \"Não encontrada\"}</dd>\n"
+      },
+      {
+        "before": "        <button\n",
+        "after": "        {!remote && <button\n"
+      },
+      {
+        "before": "        </button>\n",
+        "after": "        </button>}\n"
+      }
+    ],
+    "src/pages/Kepler/components/maono-layer-panel/FilterPanel.tsx": [
+      {
+        "before": "",
+        "after": "import { WebMercatorViewport } from \"@deck.gl/core\";\n"
+      },
+      {
+        "before": "import { useEffect, useId, useMemo, useRef, useState } from \"react\";\n",
+        "after": "import { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { AddDataDockContext } from \"../maono-map-shell/AddDataDockContext\";\nimport { useContext, useEffect, useId, useMemo, useRef, useState } from \"react\";\n"
+      },
+      {
+        "before": "",
+        "after": "import SectorAreaEditor from \"./SectorAreaEditor\";\nimport SectorTable from \"./SectorTable.tsx\";\n"
+      },
+      {
+        "before": "",
+        "after": "  remoteId?: string;\n  viewport?: ReturnType<typeof useKeplerState>[\"viewport\"];\n"
+      },
+      {
+        "before": "",
+        "after": "  onFocusSectors?: () => void;\n"
+      },
+      {
+        "before": "",
+        "after": "  remoteId,\n  viewport,\n"
+      },
+      {
+        "before": "",
+        "after": "  onFocusSectors,\n"
+      },
+      {
+        "before": "",
+        "after": "  const territory = useContext(AddDataDockContext)?.selection;\n  const state = territory?.view;\n  const totals = state?.status === \"ready\" ? state.value.summary : null;\n  const visible = layers.some(layer => layer.isVisible && layer.dataIds.includes(remoteId ?? \"\"));\n  const extent = state?.status === \"ready\" ? state.value.metadata.bounds : null;\n  // No tile callback is guaranteed when the camera leaves the dataset extent.\n  const outside = useMemo(() => {\n    if (!extent || !viewport || !(viewport.height > 0 && viewport.width > 0)) return false;\n    const map = new WebMercatorViewport(viewport);\n    const corners = [0, viewport.width].flatMap(x =>\n      [0, viewport.height].map(y => map.unproject([x, y])));\n    const lng = corners.map(p => p[0]);\n    const lat = corners.map(p => p[1]);\n    const w = Math.min(...lng), e = Math.max(...lng), s = Math.min(...lat), n = Math.max(...lat);\n    return n < extent[1] || s > extent[3] || e < extent[0] || w > extent[2];\n  }, [extent, viewport]);\n"
+      },
+      {
+        "before": "    () => datasets.filter((dataset) => firstFilterableField(dataset) !== null),\n",
+        "after": "    () => datasets.filter(d => firstFilterableField(d) !== null),\n"
+      },
+      {
+        "before": "    if (!filterableDatasets.some((dataset) => dataset.id === addDatasetId)) {\n      const first = filterableDatasets[0];\n      setAddDatasetId(first?.id ?? \"\");\n      setAddFieldName(firstFilterableField(first) ?? \"\");\n",
+        "after": "    const current = filterableDatasets.find(d => d.id === addDatasetId) ?? filterableDatasets[0];\n    if (current?.id !== addDatasetId) setAddDatasetId(current?.id ?? \"\");\n    if (!current || !filterableDatasetFields(current.fields).some(f => f.name === addFieldName)) {\n      setAddFieldName(firstFilterableField(current) ?? \"\");\n"
+      },
+      {
+        "before": "  }, [addDatasetId, filterableDatasets]);\n",
+        "after": "  }, [addDatasetId, addFieldName, filterableDatasets]);\n"
+      },
+      {
+        "before": "",
+        "after": "        {editable && territory?.controls && (territory.controls.rules.length || territory.controls.area.mode !== \"territory\") ? (\n          <button type=\"button\" className=\"maono-reset-sectors\" onClick={territory.controls.clear}\n            title=\"Remover todos os filtros do IBGE\">Limpar filtros do IBGE</button>\n        ) : null}\n"
+      },
+      {
+        "before": "",
+        "after": "            disabled={!filterableDatasets.length}\n"
+      },
+      {
+        "before": "",
+        "after": "      {territory?.enabled && state?.status === \"error\" && (\n        <div className=\"maono-sector-summary\" role=\"alert\">\n          <strong>IBGE · Setores indisponíveis</strong>\n          <button type=\"button\" onClick={territory.reset}>Fechar aviso</button>\n          <small>{state.issue === \"expired\" ? \"Sua sessão terminou. Entre novamente para acessar a base.\"\n            : state.issue === \"denied\" ? \"Confira seu acesso à base em Dados Maõno.\"\n            : state.issue === \"incompatible\" ? \"A versão da base mudou. Confira a revisão em Dados Maõno.\"\n            : \"Não foi possível consultar os setores. Reabra Dados Maõno para tentar novamente.\"}</small>\n        </div>\n      )}\n      {territory?.mounted && <div className=\"maono-sector-summary\" role=\"status\" aria-live=\"polite\">\n          <strong>IBGE · Censo 2022</strong>\n          {totals ? <>\n            <b>{totals.count.toLocaleString(\"pt-BR\")} {totals.count === 1 ? \"setor\" : \"setores\"}</b>\n            <span>{totals.count ? totals.populacao?.toLocaleString(\"pt-BR\") + \" pessoas · \" +\n              totals.domicilios?.toLocaleString(\"pt-BR\") + \" domicílios\" : \"Nenhum setor atende aos filtros\"}</span>\n            {totals.count > 0 && (!visible || outside || territory.blank) && <small>\n              {visible ? \"Nenhum setor nesta área do mapa. Mova o mapa ou reduza o zoom.\" : \"Camada oculta.\"}\n            </small>}\n            {visible && totals.count > 0 && onFocusSectors && (\n              <button type=\"button\" className=\"maono-sector-focus\" onClick={onFocusSectors}>\n                Centralizar setores do IBGE\n              </button>\n            )}\n          </> : state?.status === \"interrupted\" ? <>\n            <span>Falha ao consultar os setores.</span>\n            <button type=\"button\" onClick={territory.retry}>Tentar novamente</button>\n          </> : <span>Atualizando setores…</span>}\n      </div>}\n"
+      },
+      {
+        "before": "",
+        "after": "        {editable && territory?.mounted && territory.controls && (\n          <SectorAreaEditor area={territory.controls.area} viewport={viewport ?? null}\n            onChange={territory.controls.setArea} />\n        )}\n        {territory?.mounted && territory.controls && (\n          <SectorTable readings={territory.readings} interrupted={state?.status === \"interrupted\"} />\n        )}\n"
+      },
+      {
+        "before": "                    {field.name}\n",
+        "after": "                    {addDatasetId === remoteId ? sectorField(field.name)?.label : field.name}\n"
+      },
+      {
+        "before": "                          datasets={datasets}\n",
+        "after": "                          datasets={remoteId ? datasets.filter(d => (d.id === remoteId) === (filter.index < 0)) : datasets}\n"
+      }
+    ],
+    "src/pages/Kepler/components/maono-layer-panel/LayerInspector.tsx": [
+      {
+        "before": "",
+        "after": "import { IBGE_ID } from \"../maono-map-shell/ibge-id\";\nimport { SectorAppearanceSummary } from \"./SectorAppearance\";\n"
+      },
+      {
+        "before": "",
+        "after": "  const sectors = activeLayer.type === \"vectorTile\" && datasetId === IBGE_ID;\n"
+      },
+      {
+        "before": "  const grouping = (\n",
+        "after": "  const grouping = sectors ? null : (\n"
+      },
+      {
+        "before": "            Modo de visualização: a aparência permanece somente leitura.\n",
+        "after": "            A aparência está em modo de visualização.\n"
+      },
+      {
+        "before": "          <details className=\"maono-progressive-section\">\n",
+        "after": "          {sectors && activeLayer.style.compatibility.supported ? (\n            <SectorAppearanceSummary style={activeLayer.style} />\n          ) : null}\n          {grouping ? <details className=\"maono-progressive-section\">\n"
+      },
+      {
+        "before": "          </details>\n",
+        "after": "          </details> : null}\n"
+      },
+      {
+        "before": "            <small>Dataset e campos geográficos</small>\n",
+        "after": "            <small>{sectors ? \"Fonte e geometria dos setores\" : \"Dataset e campos geográficos\"}</small>\n"
+      },
+      {
+        "before": "          {structure.supported ? (\n",
+        "after": "          {sectors ? (\n            <p className=\"maono-layer-inspector__notice\">\n              IBGE · Censo 2022. A fonte e os limites dos setores são definidos pela biblioteca.\n            </p>\n          ) : structure.supported ? (\n"
+      },
+      {
+        "before": "                  {datasets.map((candidate) => (\n",
+        "after": "                  {datasets.filter((candidate) => candidate.id !== IBGE_ID).map((candidate) => (\n"
+      }
+    ],
+    "src/pages/Kepler/components/maono-layer-panel/LayerStyleEditor.tsx": [
+      {
+        "before": "",
+        "after": "  isIbgeColorField,\n"
+      },
+      {
+        "before": "",
+        "after": "  invertSectorPalette,\n  orderedPalette,\n"
+      },
+      {
+        "before": "",
+        "after": "  sectorPalette,\n"
+      },
+      {
+        "before": "",
+        "after": "import { IBGE_ID } from \"../maono-map-shell/ibge-id\";\nimport { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { SectorColor, SectorRamp, ThinStroke } from \"./SectorAppearance\";\nimport { supportsQuintiles } from \"../maono-map-shell/sector-classes.ts\";\n"
+      },
+      {
+        "before": "",
+        "after": "  reversed = false,\n"
+      },
+      {
+        "before": "",
+        "after": "  reversed?: boolean;\n"
+      },
+      {
+        "before": "",
+        "after": "        const choice = orderedPalette(palette, reversed);\n"
+      },
+      {
+        "before": "            onClick={() =>\n              onChange({\n                id: palette.id,\n                label: palette.label,\n                kind: palette.kind,\n                colors: [...palette.colors],\n              })\n            }\n",
+        "after": "            onClick={() => onChange(choice)}\n"
+      },
+      {
+        "before": "                background: `linear-gradient(90deg, ${palette.colors.join(\",\")})`,\n",
+        "after": "                background: `linear-gradient(90deg, ${choice.colors.join(\",\")})`,\n"
+      },
+      {
+        "before": "",
+        "after": "  sectorLabels = false,\n"
+      },
+      {
+        "before": "",
+        "after": "  sectorLabels?: boolean;\n"
+      },
+      {
+        "before": "            {candidate.name}\n",
+        "after": "            {sectorLabels ? sectorField(candidate.name)?.label : candidate.name}\n"
+      },
+      {
+        "before": "",
+        "after": "  const sectors = layer.type === \"vectorTile\" && layer.dataIds[0] === IBGE_ID;\n  const theme = sectors && style.colorField\n    ? sectorPalette(style.colorPalette, style.colorPaletteReversed)\n    : null;\n  const colorFields = sectors ? fields.filter(isIbgeColorField) : fields;\n"
+      },
+      {
+        "before": "        O estilo deste tipo continua disponível no configurador nativo do Kepler.\n",
+        "after": "        {sectors\n          ? \"A edição de cores requer uma consulta ativa dos setores do IBGE.\"\n          : \"O estilo deste tipo continua disponível no configurador nativo do Kepler.\"}\n"
+      },
+      {
+        "before": "            label=\"Opacidade\"\n",
+        "after": "            label={sectors ? \"Opacidade do preenchimento\" : \"Opacidade\"}\n"
+      },
+      {
+        "before": "              <Toggle\n                checked={style.fillEnabled}\n                label=\"Ativar preenchimento\"\n                onChange={(value) => onChange({ kind: \"fillEnabled\", value })}\n              />\n",
+        "after": "              {!sectors ? (\n                <Toggle\n                  checked={style.fillEnabled}\n                  label=\"Ativar preenchimento\"\n                  onChange={(value) => onChange({ kind: \"fillEnabled\", value })}\n                />\n              ) : null}\n"
+      },
+      {
+        "before": "                {!style.colorField && compatibility.fixedColor ? (\n",
+        "after": "                {!style.colorField && compatibility.fixedColor ? sectors ? (\n                  <SectorColor\n                    channel=\"fill\"\n                    color={style.color}\n                    onChange={(value) => onChange({ kind: \"fillColor\", value })}\n                  />\n                ) : (\n"
+      },
+      {
+        "before": "                {compatibility.colorField && fields.length ? (\n",
+        "after": "                {compatibility.colorField && colorFields.length ? (\n"
+      },
+      {
+        "before": "                    fields={fields}\n",
+        "after": "                    fields={colorFields}\n                    sectorLabels={sectors}\n"
+      },
+      {
+        "before": "      <details className=\"maono-detail-section\">\n",
+        "after": "      <details className=\"maono-detail-section\" open={sectors || undefined}>\n"
+      },
+      {
+        "before": "",
+        "after": "              {theme ? (\n                <>\n                  {style.colorScale === \"quantize\" ? (\n                    <>\n                      <div className=\"maono-sector-method\" role=\"group\" aria-label=\"Classificação\">\n                        {([\"equal\", \"quintile\"] as const).map(method => {\n                          const selected = method === (style.sectorMethod ?? \"equal\");\n                          const valid = method === \"equal\" || (theme.colors.length >= 5 &&\n                            supportsQuintiles(style.colorField ?? \"\",style.sectorDomain));\n                          return <button key={method} type=\"button\" aria-pressed={selected}\n                            disabled={!valid}\n                            title={valid ? undefined : \"É preciso usar a publicação aprovada e pelo menos cinco cores.\"}\n                            onClick={() => {\n                              if (!selected) onChange({kind:\"fillPalette\",value:{...theme,sectorMethod:method}});\n                            }}>{method === \"equal\" ? \"Intervalos iguais\" : \"Quintis\"}</button>;\n                        })}\n                      </div>\n                      <SectorRamp style={style} palette={theme} />\n                    </>\n                  ) : (\n                    <button type=\"button\" className=\"maono-sector-action\"\n                      onClick={() => onChange({kind: \"fillScale\", value: \"quantize\"})}>\n                      Usar intervalos iguais da base completa\n                    </button>\n                  )}\n                  <div className=\"maono-style-inline-heading maono-sector-direction\">\n                    <span>{theme.label}</span>\n                    <button type=\"button\" className=\"maono-sector-action\"\n                      aria-pressed={Boolean(theme.reversed)}\n                      disabled={theme.colors.length < 2 || theme.colors.length > 20}\n                      onClick={() => onChange({kind: \"fillPalette\", value: invertSectorPalette(theme)})}>\n                      <span aria-hidden=\"true\">⇄</span> Inverter cores\n                    </button>\n                  </div>\n                  <PalettePicker paletteId={theme.id} colors={theme.colors} scale=\"quantize\"\n                    reversed={theme.reversed}\n                    onChange={value => onChange({kind: \"fillPalette\", value})} />\n                </>\n              ) : (\n"
+      },
+      {
+        "before": "                palette={style.colorPalette}\n                fields={fields}\n                paletteOnly={layer.type === \"heatmap\"}\n",
+        "after": "                palette={style.colorPalette}\n                fields={colorFields}\n                paletteOnly={layer.type === \"heatmap\"}\n"
+      },
+      {
+        "before": "              />\n            </section>\n",
+        "after": "              />\n              )}\n            </section>\n"
+      },
+      {
+        "before": "                  {!style.strokeColorField ? (\n",
+        "after": "                  {!style.strokeColorField ? sectors ? (\n                    <SectorColor\n                      channel=\"stroke\"\n                      color={style.strokeColor}\n                      onChange={(value) => onChange({ kind: \"strokeColor\", value })}\n                    />\n                  ) : (\n"
+      },
+      {
+        "before": "                  {style.strokeColorField ? (\n",
+        "after": "                  {style.strokeColorField && !sectors ? (\n"
+      },
+      {
+        "before": "                    minimum={0}\n                    maximum={100}\n",
+        "after": "                    minimum={sectors ? 0.1 : 0}\n                    maximum={sectors ? 10 : 100}\n"
+      },
+      {
+        "before": "                  {layer.type === \"geojson\" ? (\n",
+        "after": "                  {sectors ? (\n                    <ThinStroke\n                      width={style.strokeWidth}\n                      onChange={(value) => onChange({kind: \"strokeWidth\", value})}\n                    />\n                  ) : null}\n                  {layer.type === \"geojson\" || sectors ? (\n"
+      },
+      {
+        "before": "      <details className=\"maono-detail-section\">\n",
+        "after": "      {!sectors ? <details className=\"maono-detail-section\">\n"
+      },
+      {
+        "before": "      </details>\n",
+        "after": "      </details> : null}\n"
+      }
+    ]
+  }
+}

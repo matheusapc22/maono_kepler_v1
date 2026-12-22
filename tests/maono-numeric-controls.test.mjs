@@ -61,17 +61,21 @@ test("valores precisos fora do incremento continuam iguais no slider e nas setas
 
 test("os oito controles usam o componente compartilhado e os limites do renderer", async () => {
   const source = await readFile(new URL("../src/pages/Kepler/components/maono-layer-panel/LayerStyleEditor.tsx", import.meta.url), "utf8");
-  assert.equal((source.match(/<RangeControl\b/g) ?? []).length, 8);
+  const controls = source.match(/<RangeControl\b[\s\S]*?\/>/g) ?? [];
+  assert.equal(controls.length, 8);
   assert.match(source, /import RangeControl from "\.\/SliderNumberControl"/);
   assert.equal((source.match(/step=\{0\.1\}/g) ?? []).length, 6);
   assert.equal((source.match(/step=\{1\}/g) ?? []).length, 2);
-  assert.match(source, /label="Opacidade"[\s\S]*?value=\{opacityToPercent\(style\.opacity\)\}[\s\S]*?maximum=\{100\}/);
+  const fill = controls.find(control => control.includes("style.opacity"));
+  assert.match(fill, /label=\{sectors \? "Opacidade do preenchimento" : "Opacidade"\}/);
+  assert.match(fill, /value=\{opacityToPercent\(style\.opacity\)\}\s+minimum=\{0\}\s+maximum=\{100\}/);
   assert.match(source, /label="Opacidade do contorno"[\s\S]*?value=\{opacityToPercent\(style\.strokeOpacity\)\}/);
   for (const kind of ["opacity", "strokeOpacity"]) {
     assert.match(source, new RegExp(`kind: "${kind}", value: percentToOpacity\\(value\\)`));
   }
+  const width = controls.find(control => control.includes('label="Espessura"'));
+  assert.match(width, /minimum=\{sectors \? 0\.1 : 0\}\s+maximum=\{sectors \? 10 : 100\}\s+step=\{0\.1\}/);
   for (const [label, minimum, maximum] of [
-    ["Espessura", 0, 100],
     ["Raio mínimo", 0, 500],
     ["Raio máximo", 0, 500],
     ["Raio de agregação", 1, 500],
@@ -87,6 +91,10 @@ test("mínimo e máximo dos filtros reutilizam edição segura sem mudar o contr
   assert.doesNotMatch(source, /updateMinimum\(Number\(event\.target\.value\)\)|updateMaximum\(Number\(event\.target\.value\)\)/);
   assert.match(source, /maximum=\{currentDraft\[1\]\}/);
   assert.match(source, /minimum=\{currentDraft\[0\]\}/);
-  assert.match(source, /onCommit=\{\(next\) => commit\(\[next, currentDraft\[1\]\]\)\}/);
-  assert.match(source, /onCommit=\{\(next\) => commit\(\[currentDraft\[0\], next\]\)\}/);
+  // Local values still commit immediately. An IBGE edit must stay in the
+  // draft until both ends can be applied in a single request.
+  assert.match(source, /const remote = filter\.index < 0;/);
+  assert.match(source, /onCommit=\{\(next\) => remote \? setDraft\(\[endpoint\(next\), currentDraft\[1\]\]\) : commit\(\[next, currentDraft\[1\]\]\)\}/);
+  assert.match(source, /onCommit=\{\(next\) => remote \? setDraft\(\[currentDraft\[0\], endpoint\(next\)\]\) : commit\(\[currentDraft\[0\], next\]\)\}/);
+  assert.match(source, /onClick=\{\(\) => commit\(\[endpoint\(currentDraft\[0\]\), endpoint\(currentDraft\[1\]\)\]\)\}>Aplicar faixa/);
 });

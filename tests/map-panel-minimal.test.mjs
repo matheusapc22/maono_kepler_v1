@@ -57,7 +57,10 @@ test('header and toolbar remove redundant regions structurally without altering 
   assert.doesNotMatch(panel, /modeLabel|maono-layer-panel__mode|showSearch/);
   assert.doesNotMatch(panel, /const count = layers.length|<span>\{count\}/);
   assert.match(panel, /Camadas <span>\{layers.length\}<\/span>/);
-  assert.match(panel, /Filtros <span>\{filters.length\}<\/span>/);
+  assert.match(panel, /const controls = canViewFilters && capabilities\?\.editFilters \? territory\?\.controls : null/);
+  assert.match(panel, /const displayed = controls \? \[\.\.\.filters, \.\.\.controls\.rules\.map\(toMaonoFilterSnapshot\)\] : filters/);
+  assert.match(panel, /Filtros <span>\{displayed\.length\}<\/span>/);
+  assert.match(panel, /<FilterPanel\s+filters=\{displayed\}/);
   assert.match(panel, /placeholder="Buscar camada\.\.\."/);
   assert.match(panel, /controller\.reorderLayers\(order\)/);
   assert.match(panel, /controller\.toggleLayerVisibility\(layer, visible\)/);
@@ -84,7 +87,8 @@ test('shared minimal surface is scoped and preserves save bridge and quota domai
   assert.match(minimal, /width: 28px;\s*height: 52px/);
   assert.match(minimal, /prefers-reduced-motion: reduce/);
   assert.doesNotMatch(minimal, /\.maono-map-runtime__map\s*\{|\.maono-map-data-sidebar\s*\{|\.mm-sidebar/);
-  assert.match(save, /onClick=\{\(\) => invokeAction\("primary"\)\}/);
+  assert.match(save, /data-panel-save-proxy="primary"\s+className="maono-layer-panel__save-button"\s+onClick=\{event => \{\s*returnFocus\.current = event\.currentTarget;\s*invokeAction\("primary"\);\s*\}\}/);
+  assert.match(save, /returnFocus\.current\?\.focus\(\{ preventScroll: true \}\)/);
   assert.match(save, /disabled=\{!state.primary \|\| state.primary.disabled\}/);
   assert.doesNotMatch(save, /progress|quota|maxLayers/);
 });

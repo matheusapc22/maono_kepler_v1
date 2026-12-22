@@ -78,7 +78,8 @@ test("ProjectsSection controla um menu e integra o modal fora do map", () => {
   assert.match(sectionSource, /returnFocusRef=\{returnFocusRef\}/);
   assert.match(sectionSource, /onOpen=\{openProject\}/);
   assert.match(sectionSource, /onView=\{openProject\}/);
-  assert.match(sectionSource, /onProjectUpdated\(updatedProject\)/);
+  assert.match(sectionSource, /const updatedProject = \{ \.\.\.metadata, description: metadata\.description \?\? "" \}/);
+  assert.match(sectionSource, /setEditingProject\(updatedProject\);\s*onProjectUpdated\(updatedProject, true\)/);
 
   const panelIndex = sectionSource.indexOf("<ProjectMetadataPanel");
   const mapIndex = sectionSource.indexOf("visibleProjects.map");
