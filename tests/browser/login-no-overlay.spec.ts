@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// Run against the compiled application, including its actual inline boot code.
+// Exercise the real inline boot code, both with Vite modules and built assets.
 // All API requests use synthetic data and external assets are unavailable.
 const organization = { id: 7, name: "Organização de teste", slug: "teste", active: true };
-const entryScript = /\/assets\/index-[\w-]+\.js(?:\?.*)?$/;
+const entryScript = /\/(?:src\/main\.tsx|assets\/index-[\w-]+\.js)(?:\?.*)?$/;
+const projectsScript = /\/(?:src\/pages\/Projects\.ts|assets\/Projects-[\w-]+\.js)(?:\?.*)?$/;
 const form = "form.maono-login-page__form";
 type FrameLog = { frames: number; loader: boolean; form: boolean };
 type ObservedWindow = typeof window & { sampleLogin: () => FrameLog };
@@ -84,11 +85,14 @@ async function checkFrames(page: Page, noForm = false) {
 
 async function pauseEntry(page: Page, path: string) {
   const script = gate();
+  let held = false;
   await page.route(entryScript, async route => {
+    held = true;
     await script.promise;
     await route.continue();
   });
   await page.goto(path, { waitUntil: "commit" });
+  await expect.poll(() => held).toBe(true);
   await page.locator("#app-boot-fallback").waitFor({ state: "attached" });
   await expect.poll(() => page.evaluate(() => "__MAONO_BOOT_TIMEOUT__" in window)).toBe(true);
   return script;
@@ -213,7 +217,7 @@ test("silent login skips credentials during Projects preload and restores them o
   const state = await setup(page, true);
   const projects = gate();
   let preparing = false;
-  await page.route(/\/assets\/Projects-[\w-]+\.js(?:\?.*)?$/, async route => {
+  await page.route(projectsScript, async route => {
     preparing = true;
     await projects.promise;
     await route.continue();

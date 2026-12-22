@@ -115,7 +115,22 @@ test("upload com falha preserva arquivo e chave; repetição explícita termina 
   expect(await input.evaluate((element: HTMLInputElement) => element.files?.length)).toBe(0);
 });
 
-test("troca de organização ignora resposta tardia da anterior", async ({ page }) => {
+for (const deliverLate of [false, true]) test(deliverLate
+  ? "troca de organização ignora resposta tardia da anterior"
+  : "troca de organização cancela a leitura da anterior", async ({ page }) => {
+  const oldPath = "/api/organizations/1/files";
+  if (deliverLate) {
+    // Simulate a transport that cannot cancel just this one in-flight read.
+    // Keep the session change, cache invalidation and response handling intact.
+    await page.addInitScript(path => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        return fetch(input, url.origin === location.origin && url.pathname === path &&
+          (init?.method ?? "GET") === "GET" ? { ...init, signal: null } : init);
+      };
+    }, oldPath);
+  }
   let releaseOld!: () => void;
   const oldHeld = new Promise<void>((resolve) => { releaseOld = resolve; });
   let oldRequested = false;
@@ -130,11 +145,21 @@ test("troca de organização ignora resposta tardia da anterior", async ({ page 
   });
   await page.goto(fixture);
   await expect.poll(() => oldRequested).toBe(true);
-  await page.getByRole("button", { name: "Trocar organização" }).click();
-  await expect(page.locator(".documents-file-name").filter({ hasText: /^arquivo-atual\.txt$/ })).toBeVisible();
-  const oldResponse = page.waitForResponse((response) => response.url().includes("/organizations/1/files"));
-  releaseOld();
-  await oldResponse;
+  const late = deliverLate ? page.waitForResponse(response => new URL(response.url()).pathname === oldPath) : null;
+  const cancelled = !deliverLate ? page.waitForEvent("requestfailed", request => new URL(request.url()).pathname === oldPath) : null;
+  try {
+    await page.getByRole("button", { name: "Trocar organização" }).click();
+    await expect(page.locator(".documents-file-name").filter({ hasText: /^arquivo-atual\.txt$/ })).toBeVisible();
+  } finally {
+    releaseOld();
+  }
+  if (late) {
+    const response = await late;
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).files[0].name).toBe("arquivo-outra-organizacao.txt");
+  }
+  if (cancelled) expect((await cancelled).failure()?.errorText).toMatch(/abort|cancel/i);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(page.getByText("arquivo-outra-organizacao.txt")).toHaveCount(0);
   await expect(page.locator(".documents-file-name").filter({ hasText: /^arquivo-atual\.txt$/ })).toBeVisible();
 });

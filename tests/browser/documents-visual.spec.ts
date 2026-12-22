@@ -41,7 +41,7 @@ function orderedFixtureFiles(source: FixtureFile[], sort: FixtureSort) {
 }
 type FixtureMutation = "rename" | "create" | "moveFile" | "moveFolder";
 type FixtureOptions = {
-  more?: boolean; empty?: boolean; role?: string; permissions?: string[]; failMove?: boolean;
+  more?: boolean; empty?: boolean; role?: string; permissions?: string[]; failMove?: 403 | 503;
   dataset?: FixtureFile[]; initialFiles?: FixtureFile[];
   failList?: (url: URL) => boolean | number;
   failMutation?: (kind: FixtureMutation, attempt: number) => boolean;
@@ -64,6 +64,10 @@ async function setup(page: Page, options: FixtureOptions = {}) {
     const request = route.request();
     const url = new URL(request.url());
     requests.push({ method: request.method(), url: request.url(), body: request.postData() });
+    if (request.method() === "GET" && url.pathname === "/api/organizations/1/workspace-revision" &&
+        url.searchParams.get("section") === "files") {
+      return route.fulfill({ json: { ok: true, revision: "files-1", accessRevision: "actor-1" } });
+    }
     if (url.pathname === "/api/session") {
       return route.fulfill({ json: { authenticated: true, user: { id: 1, name: "Operador de demonstração", email: "qa@example.test", role: options.role ?? "super_admin", permissions: options.permissions ?? [], activeOrganizationId: 1 }, projects: [], organizations: [organization], activeOrganization: organization } });
     }
@@ -94,7 +98,8 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       if (!file) return route.fulfill({ status: 404, json: { ok: false } });
       if (Object.prototype.hasOwnProperty.call(patch, "folderId")) {
         if (await mutationFails("moveFile")) return route.fulfill({ status: 409, json: conflict("moveFile") });
-        if (options.failMove) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
+        if (options.failMove === 403) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
+        if (options.failMove === 503) return route.fulfill({ status: 503, json: { ok: false, error: { code: "INFRASTRUCTURE_UNEXPECTED_ERROR", category: "INFRASTRUCTURE", retryable: true } } });
         file.folderId = patch.folderId == null ? null : Number(patch.folderId);
       }
       if (Object.prototype.hasOwnProperty.call(patch, "name")) {
@@ -608,13 +613,26 @@ test("mover arquivo abre diálogo, conserva foco, cancela e usa PATCH folderId",
   await expect(page.locator(".mm-docs-table tbody tr").filter({ hasText: "config_kepler.json" }).locator(".documents-file-origin")).toHaveText("Pasta: Raiz / Mês de Setembro / Relatórios");
 });
 
-test("mover negado permanece no diálogo com erro e permite cancelar", async ({ page }) => {
-  await setup(page, { failMove: true }); await openDocuments(page, true);
+for (const status of [403, 503] as const) test(status === 403
+  ? "mover negado por 403 fecha o diálogo e remove os dados sem permissão"
+  : "mover com erro temporário 503 permanece no diálogo com erro e permite cancelar", async ({ page }) => {
+  const requests = await setup(page, { failMove: status }); await openDocuments(page, true);
+  await expect(page.locator(".mm-docs-table tbody tr")).toHaveCount(2);
   await page.getByRole("button", { name: "Ações de config_kepler.json" }).click();
   await page.getByRole("menuitem", { name: "Mover", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Mover documento" });
   await chooseDestination(dialog, ["Mês de Setembro"]);
+  const move = page.waitForResponse(response => response.request().method() === "PATCH" &&
+    new URL(response.url()).pathname === "/api/organizations/1/files/10");
   await dialog.getByRole("button", { name: "Mover", exact: true }).click();
+  expect((await move).status()).toBe(status);
+  expect(requests.filter(request => request.method === "PATCH")).toHaveLength(1);
+  if (status === 403) {
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".documents-file-name, .mm-docs-folder-card")).toHaveCount(0);
+    await expect(page.getByText("config_kepler.json", { exact: true })).toHaveCount(0);
+    return;
+  }
   await expect(dialog.getByRole("alert")).toBeVisible();
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(dialog).toHaveCount(0);
@@ -712,13 +730,23 @@ test("ordenação: cabeçalhos semânticos, destaque único, Nome centralizado e
 
 test("ordenação: oito sentidos globais atravessam lote HTTP de 50 sem ordenar apenas o cache", async ({ page }) => {
   test.setTimeout(90_000);
-  const requests = await setup(page, { dataset: sortingFiles }); await openDocuments(page, true);
+  const requests = await setup(page, { dataset: sortingFiles }); await openDocuments(page);
   await page.getByLabel("Itens por página").selectOption("50");
+  // Start the first sort in Root. Opening All with the default updated_desc
+  // would populate that exact cache key before we exercise the eight HTTP reads.
+  const rootReads = fileQueries(requests).length;
+  await sortButton(page, "name").click();
+  await expect.poll(() => fileQueries(requests).length).toBe(rootReads + 1);
+  const root = fileQueries(requests).at(-1)!;
+  expect(root.searchParams.get("sort")).toBe("name_asc");
+  expect(root.searchParams.get("folderId")).toBe("root");
+  await expect(page.locator(".mm-docs-sort select")).toHaveValue("name_asc");
   const allSorts: FixtureSort[] = ["name_asc", "name_desc", "type_asc", "type_desc", "size_asc", "size_desc", "updated_desc", "updated_asc"];
   for (const sort of allSorts) {
     const [column, direction] = sort.split("_") as [keyof typeof sortLabels, "asc" | "desc"];
     const before = fileQueries(requests).length;
-    await sortButton(page, column).click();
+    if (sort === "name_asc") await showAllDocuments(page);
+    else await sortButton(page, column).click();
     await expect.poll(() => fileQueries(requests).length).toBe(before + 1);
     const initial = fileQueries(requests).at(-1)!;
     expect(initial.searchParams.get("sort")).toBe(sort);
@@ -856,6 +884,9 @@ test.describe("ordenação por toque", () => {
 test("ordenação: filtros, Raiz e Todos resetam página/cursor e preservam grade e tamanho", async ({ page }) => {
   const requests = await setup(page, { dataset: sortingFiles }); await openDocuments(page);
   await expect(resultsStatus(page)).toHaveText("Exibindo 10/60.");
+  const initialRoot = fileQueries(requests).at(-1)!;
+  expect(initialRoot.searchParams.get("folderId")).toBe("root");
+  expect(initialRoot.searchParams.has("cursor")).toBe(false);
   await page.getByRole("button", { name: "Próxima página" }).click();
   await expect(resultsStatus(page)).toHaveText("Exibindo 10/60.");
   await expect(page.locator(".mm-docs-page-number")).toHaveText("2");
@@ -891,13 +922,21 @@ test("ordenação: filtros, Raiz e Todos resetam página/cursor e preservam grad
   await expect(resultsStatus(page)).toHaveText("Exibindo 12/12.");
   expect(fileQueries(requests).at(-1)!.searchParams.has("folderId")).toBe(false);
   await expect(page.locator(".mm-docs-file-card .documents-file-origin")).toHaveCount(12);
+  const readsBeforeClear = fileQueries(requests).length;
   await page.getByRole("button", { name: "Limpar filtros" }).click();
   await expect(resultsStatus(page)).toHaveText("Exibindo 25/60.");
   await expect(page.getByRole("button", { name: "Visualização em grade" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Itens por página")).toHaveValue("25");
-  expect(fileQueries(requests).at(-1)!.searchParams.get("folderId")).toBe("root");
+  // The complete Root range is already cached. Verify the selected scope and
+  // the exact first page, without attributing the previous HTTP URL to it.
+  await expect(page.locator(".mm-docs-folder select")).toHaveValue("root");
+  await expect(page.locator(".mm-docs-sort select")).toHaveValue("updated_desc");
+  await expect(page.locator(".mm-docs-page-number")).toHaveText("1");
   await page.getByRole("button", { name: "Visualização em lista" }).click();
   await expect(page.locator(".mm-docs-table tbody tr")).toHaveCount(25);
+  const rootFiles = orderedFixtureFiles(sortingFiles.filter(file => file.folderId === null), "updated_desc");
+  await expect(page.locator(".documents-file-name")).toHaveText(rootFiles.slice(0, 25).map(file => file.name));
+  expect(fileQueries(requests)).toHaveLength(readsBeforeClear);
 });
 
 test("ordenação: falha de cursor mantém página e permite repetir Próxima página", async ({ page }) => {
@@ -1210,24 +1249,55 @@ for (const kind of ["rename", "create", "moveFile", "moveFolder"] as const) {
 
 // A list request is deliberately in flight before opening the native dialog.
 // This keeps the existing stale-refresh regression without bypassing inertness.
-test("renomear: refresh após PATCH vence leitura anterior sem duplicar ou reverter nome", async ({ page }) => {
+for (const deliverLate of [false, true]) test(deliverLate
+  ? "renomear: refresh após PATCH vence leitura anterior sem duplicar ou reverter nome"
+  : "renomear: PATCH cancela a consulta de arquivos ainda pendente", async ({ page }) => {
   let releaseList!: () => void;
   const gate = new Promise<void>(resolve => { releaseList = resolve; });
   let holdNext = false;
   const requests = await setup(page, { beforeList: async () => { if (holdNext) { holdNext = false; await gate; } } });
   await openDocuments(page, true);
+  const filesPath = "/api/organizations/1/files";
+  if (deliverLate) {
+    // Model only the first sorted read as a transport that cannot be cancelled.
+    await page.evaluate(path => {
+      const original = window.fetch;
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        if (url.origin === location.origin && url.pathname === path &&
+            url.searchParams.get("sort") === "name_asc" && (init?.method ?? "GET") === "GET") {
+          window.fetch = original;
+          return original.call(window, input, { ...init, signal: null });
+        }
+        return original.call(window, input, init);
+      };
+    }, filesPath);
+  }
+  const firstSort = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return request.method() === "GET" && url.pathname === filesPath && url.searchParams.get("sort") === "name_asc";
+  });
   holdNext = true;
   await sortButton(page, "name").click();
+  const oldRead = await firstSort;
+  const cancelled = deliverLate ? null : page.waitForEvent("requestfailed", request => request === oldRead);
   await expect.poll(() => fileQueries(requests).at(-1)!.searchParams.get("sort")).toBe("name_asc");
   const { dialog } = await openFileAction(page, "Renomear");
   await dialog.getByRole("textbox", { name: "Nome do documento", exact: true }).fill("Atualizado");
   await dialog.getByRole("button", { name: "Renomear", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".documents-file-name").filter({ hasText: "Atualizado.json" })).toBeVisible();
-  const staleResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/organizations/1/files" && new URL(response.url()).searchParams.get("sort") === "name_asc");
-  releaseList(); await staleResponse;
+  releaseList();
+  if (cancelled) {
+    expect((await cancelled).failure()?.errorText).toMatch(/abort|cancel/i);
+  } else {
+    const staleResponse = await oldRead.response();
+    expect(staleResponse?.ok()).toBe(true);
+    expect((await staleResponse!.json()).files[0].name).toBe("config_kepler.json");
+  }
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(page.locator(".documents-file-name").filter({ hasText: "Atualizado.json" })).toBeVisible();
+  await expect(page.locator(".documents-file-name").filter({ hasText: "config_kepler.json" })).toHaveCount(0);
   await expect(page.locator(".mm-docs-table-skeleton")).toHaveCount(0);
   expect(requests.filter(request => request.method === "PATCH")).toHaveLength(1);
 });
