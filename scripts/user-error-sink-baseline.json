@@ -47,6 +47,6 @@
     "src/pages/Kepler/thumbnail/preview-metrics.ts::diagnostic-id": 3,
     "src/pages/Kepler/thumbnail/preview-spool.ts::diagnostic-id": 2,
     "src/pages/Projects/components/TicketMetricsPanel.tsx::diagnostic-id": 1,
-    "src/pages/Projects/components/TicketSlaPanel.tsx::diagnostic-id": 3
+    "src/pages/Projects/components/TicketSlaPanel.tsx::diagnostic-id": 1
   }
 }

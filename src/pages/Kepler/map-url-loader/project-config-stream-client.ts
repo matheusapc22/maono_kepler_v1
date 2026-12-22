@@ -362,6 +362,7 @@ async function readCompleteJsonBody(
       },
     );
   }
+  const transfer = { revision, expectedSizeBytes, receivedBytes, correlationId };
   if (receivedBytes > expectedSizeBytes) {
     throw new MapConfigStreamError(
       "O carregamento recebeu mais bytes do que o tamanho publicado do projeto.",
@@ -369,11 +370,8 @@ async function readCompleteJsonBody(
         code: "MAP_CONFIG_STREAM_LENGTH_MISMATCH",
         retryable: false,
         status: response.status,
-        correlationId,
         failureClass: "body",
-        revision,
-        expectedSizeBytes,
-        receivedBytes,
+        ...transfer,
         bodyDurationMs,
       },
     );
@@ -388,7 +386,7 @@ async function readCompleteJsonBody(
     } catch {
       throw new MapConfigStreamError("A configuração não confere com o recibo da revisão salva.", {
         code: "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH", failureClass: "body", retryable: false,
-        revision, expectedSizeBytes, receivedBytes, correlationId,
+        ...transfer,
       });
     }
     throwIfAborted(signal);

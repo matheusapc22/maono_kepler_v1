@@ -114,7 +114,7 @@ function source(t: Record<string, unknown>, meta: Metadata, template: string): a
 
 type ReopenedControls = Extract<ReturnType<typeof decodeReference>, { status: "ready" }>;
 export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null, signal: AbortSignal,
-  stage: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = [],
+  onProgress: (step: Stage) => void, renewal = { used: false }, rules: readonly PanelRule[] = [],
   area: SectorArea = { mode: "territory" }, selectedIds?: readonly string[],
   reopen?: { maono: unknown }): Promise<Territory & { entry: CatalogEntry; restored?: ReopenedControls }> {
   const base = "/api/projects/" + encodeURIComponent(scope.slug) + "/lab-tiles/";
@@ -158,7 +158,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
 
   for (;;) {
     signal.throwIfAborted();
-    stage(renewal.used ? "renewing" : "checking");
+    onProgress(renewal.used ? "renewing" : "checking");
     const catalog = await readCatalog(scope.slug, signal);
     signal.throwIfAborted();
     if (catalog.status !== "entry") throw new SelectionError(catalog.status);
@@ -178,7 +178,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
       restored = saved;
       analysis = compileSelection(meta, activeRules(saved.rules), saved.area, saved.selectedIds).analysis;
     }
-    stage("creating");
+    onProgress("creating");
     const requestedAt = Date.now();
     const state = await request("states");
     ensure(exact(state, "state_id revision expires_at"));
@@ -190,7 +190,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
     if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");
     ensure(expiresAt - Date.now() <= meta.state_ttl_seconds * 1000 + 60000);
-    stage("reading");
+    onProgress("reading");
     // Retry the whole pair only once. A broken read must never mix two generations.
     // Access loss or a revision conflict must win even if the other response stalls.
     const pair = new AbortController();

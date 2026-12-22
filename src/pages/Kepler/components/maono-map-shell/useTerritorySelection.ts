@@ -11,7 +11,7 @@ import { confirmedProject, interruptedProject, pendingProject, reopenDefinition,
 
 type View =
   | { status: "idle" }
-  | { status: "pending"; stage: Stage | "drawing" }
+  | { status: "pending"; progressStep: Stage | "drawing" }
   | { status: "error"; issue: Issue }
   | { status: "updating" | "interrupted" }
   | { status: "ready"; value: Territory; mount: string; generation: string; readings: ReturnType<typeof bindReadings> | null };
@@ -201,8 +201,8 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
       void request(prior?.entry ?? entry, prior, renewal);
     }
     try {
-      const value = await prepareTerritory(scope, entry, controller.signal, stage => {
-        if (!existing && current()) setView({ status: "pending", stage });
+      const value = await prepareTerritory(scope, entry, controller.signal, progressStep => {
+        if (!existing && current()) setView({ status: "pending", progressStep });
       }, renewal, activeRules(existing?.rules ?? []), existing?.area, existing?.selectedIds,
         reopen ? paused.current?.definition ?? reopenDefinition(savedConfig) : undefined);
       if (!current()) return;
@@ -238,7 +238,7 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
       if (existing) {
         existing.binding.replace(value, controller.signal, drawn, tileError, viewport);
       } else {
-        setView({ status: "pending", stage: "drawing" });
+        setView({ status: "pending", progressStep: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
           explicit => { if (mount.current === owner) { if (explicit && completed.current) remove(); else reset(); } },
           controller.signal, viewport, reopen ? paused.current?.presentation ?? savedConfig : undefined);

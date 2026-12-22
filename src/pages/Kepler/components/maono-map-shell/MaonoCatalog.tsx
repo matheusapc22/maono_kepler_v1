@@ -63,7 +63,7 @@ function SelectionAction({ entry, selection }: { entry: CatalogEntry; selection:
   );
   if (view.status === "pending") return (
     <div className="maono-selection">
-      <p role="status">{progress[view.stage]}</p>
+      <p role="status">{progress[view.progressStep]}</p>
       {!selection.reopening && <button type="button" className="maono-selection__secondary" onClick={cancel}>Cancelar</button>}
     </div>
   );
