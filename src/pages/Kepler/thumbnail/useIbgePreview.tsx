@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { IbgePreviewNotice } from "./IbgePreviewNotice";
 import { capturePreviewSessionFence } from "./preview-recovery";
 import { privateBinding, publishPrivate, type PrivateBinding } from "./ibge-preview";
 import { frameFor, snapshot, type Scene } from "../components/maono-map-shell/png-scene";
@@ -9,11 +9,10 @@ import { pngSubject } from "../components/maono-map-shell/png-export";
 import type { TerritorySelection } from "../components/maono-map-shell/useTerritorySelection";
 import type { KeplerGlState } from "@kepler.gl/reducers";
 import type { DurableSaveSnapshot, SaveReceipt } from "../durable-save-store";
-import "./ibge-preview.css";
 
 type Inputs={map:KeplerGlState; selection:TerritorySelection; legend:boolean};
 type Job={binding:PrivateBinding; current:()=>boolean; sameEdit:()=>boolean};
-type Notice={job:Job; state:"loading"|"ready"|"failed"; image?:Blob};
+export type PreviewNotice={job:Job; state:"loading"|"ready"|"failed"; image?:Blob};
 
 async function capturePrivate(inputs:Inputs,signal:AbortSignal) {
   const {map,selection,legend}=inputs;
@@ -36,7 +35,7 @@ async function capturePrivate(inputs:Inputs,signal:AbortSignal) {
 export function useIbgePreview(route:string,enabled:boolean,inputs:()=>Inputs|null) {
   const active=useRef<AbortController|null>(null);
   const latest=useRef(inputs);
-  const [notice,show]=useState<Notice|null>(null);
+  const [notice,show]=useState<PreviewNotice|null>(null);
   useLayoutEffect(()=>{latest.current=inputs;});
   function cancel(){
     active.current?.abort();active.current=null;show(null);
@@ -93,29 +92,6 @@ export function useIbgePreview(route:string,enabled:boolean,inputs:()=>Inputs|nu
     } catch { /* An unverifiable receipt cannot authorize capture. */ }
   }
   const view=enabled && notice && notice.job.current() && notice.job.sameEdit()
-    ? <PrivateNotice notice={notice} close={cancel} retry={()=>run(notice.job)}/> : null;
+    ? <IbgePreviewNotice notice={notice} close={cancel} retry={()=>run(notice.job)}/> : null;
   return {begin,cancel,view};
-}
-
-function PrivateNotice({notice,close,retry}:{notice:Notice;close:()=>void;retry:()=>void}) {
-  const {state,job,image}=notice;
-  const [url,setUrl]=useState("");
-  useLayoutEffect(()=>{
-    if (!image) {setUrl("");return;}
-    const src=URL.createObjectURL(image);
-    setUrl(src);
-    return ()=>URL.revokeObjectURL(src);
-  },[image]);
-  const text=state==="ready"?"Miniatura privada atualizada.":
-    state==="loading"?"Gerando miniatura privada…":"Não foi possível atualizar a miniatura.";
-  return createPortal(<aside className="maono-ibge-preview" data-maono-ibge-thumbnail="" data-state={state}
-    data-revision={job.binding.revision} data-maono-no-preview="true" aria-label="Miniatura do projeto salvo">
-    {url && image && <img src={url} alt="Miniatura privada da revisão salva" width="128" height="72" />}
-    <div>
-      <strong>Projeto salvo · Revisão {job.binding.revision}</strong>
-      <p role="status">{text}</p>
-      {state==="failed" && <button type="button" data-retry-thumbnail="" onClick={retry}>Tentar miniatura novamente</button>}
-    </div>
-    {state!=="loading" && <button type="button" onClick={close} aria-label="Fechar aviso da miniatura">×</button>}
-  </aside>,document.body);
 }

@@ -40,6 +40,13 @@ function load(file) {
 const png = load("png-render.ts")(Object.fromEntries(["@deck.gl/core","@kepler.gl/reducers","@kepler.gl/layers",
   "@kepler.gl/utils","maplibre-gl","./ibge-tiles","@deck.gl/geo-layers/typed","@deck.gl/core/typed",
   "../../thumbnail/capture-render-generation"].map(k=>[k,{}])),{createElement:()=>createCanvas(1,1)});
+// The React 16 test renderer has no useId dispatcher. A fixed ID is enough
+// for the single size picker. Keep its native select and change handler.
+const picker = "../../../../components/selection/MaonoSelect";
+modules[picker] = load(picker+".tsx")({
+  react:{...React,useId:()=>"png-format"},
+  "./maono-select.css":{}, "./maono-filter-controls.css":{},
+});
 const preview = load("PngPreview.tsx");
 const paletteList=palettesForScale("quantize");
 function scene(field="populacao",palette=paletteList.find(x=>x.id==="fire"),reversed=true,quintile=true) {
@@ -193,6 +200,7 @@ for(const action of ["autorizar","negar","fechar","mudar legenda","trocar format
     const canvas=createCanvas(1366,655);
     const ui=renderer.create(make(),{createNodeMock:node=>node.type==="canvas"?canvas:null});
     t.after(()=>ui.unmount());
+    assert.equal(ui.root.findByType("select").props["data-maono-select"],"true");
     await new Promise(resolve=>setImmediate(resolve));
     const button=ui.root.findByProps({"data-png-download":""});
     assert.equal(button.props.disabled,false);

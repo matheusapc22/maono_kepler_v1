@@ -7,7 +7,7 @@ import type { TerritorySelection } from "./useTerritorySelection";
 import { getMaonoConfigForSave } from "../../clustering/point-cluster-store";
 import { checkPngAccess, pngSubject, type Decision, type Invitation, type Subject } from "./png-export";
 import { cameraKey,currentMap,invalidateScene,snapshot,type Scene } from "./png-scene";
-import { useSession } from "../../../../auth/session";
+import { useSession } from "../../../../auth/session.ts";
 import { capturePreviewSessionFence } from "../../thumbnail/preview-recovery";
 import { pngAttempt, pngContext, pngDeadline } from "./png-cancellation";
 import { PngPreview } from "./PngPreview";

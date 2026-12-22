@@ -5,6 +5,8 @@ import { loadSectorTile } from "./ibge-tiles";
 import { sectorFillProps } from "./sector-classes";
 import type { Territory } from "./territory-selection";
 
+const SECTOR_KEY = "cd_setor";
+
 type Source = {
   mount: string;
   generation: string;
@@ -60,7 +62,9 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
       dynamicColor: false,
       colorRange: { name: "maono:" + fire.id, type: "sequential", category: "Maõno", colors: [...fire.colors] },
       strokeWidth: 1, strokeOpacity: 0.95 });
-    this.config.uniqueIdField = "cd_setor";
+    // Kepler 3.2.0 does not declare this extension. Keep it for newer
+    // versions and pass the identity to Deck directly for both versions.
+    Object.assign(this.config, { uniqueIdField: SECTOR_KEY });
     return this;
   }
 
@@ -100,7 +104,7 @@ export class MaonoVectorTileLayer extends VectorTileLayer {
     // A URL change alone lets Deck keep drawing the previous tiles.
     // Rotate only the internal Deck ID, never the Kepler layer ID.
     this.deckId = base.id + "-" + source.generation;
-    const props = { ...base.props, id: this.deckId, onViewportLoad: loaded };
+    const props = { ...base.props, id: this.deckId, uniqueIdProperty: SECTOR_KEY, onViewportLoad: loaded };
     return [base.clone(props), ...rest];
   }
 }

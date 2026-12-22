@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MaonoSelect } from "../../../../components/selection/MaonoSelect";
 import { frameFor, sizes, type Scene, type Size } from "./png-scene";
 import { compose, renderScene, surface } from "./png-render";
 import { IBGE_CREDIT } from "./ibge-id";
@@ -132,9 +133,9 @@ export function PngPreview({initialDeadline,scene,showLegend,current,authorize,s
     <div className="maono-png__settings">
       <strong>{summary.count.toLocaleString("pt-BR")} {summary.count===1?"setor":"setores"}</strong>
       <label>Formato
-        <select data-png-size="" value={size} onChange={e=>{setSize(e.target.value as Size);retry(pngDeadline());}}>
+        <MaonoSelect data-png-size="" value={size} onChange={e=>{setSize(e.target.value as Size);retry(pngDeadline());}}>
           {Object.entries(sizes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select>
+        </MaonoSelect>
       </label>
       <span>{frame.width.toLocaleString("pt-BR")} × {frame.height.toLocaleString("pt-BR")} px</span>
       <label><input data-png-legend="" type="checkbox" checked={legend}
