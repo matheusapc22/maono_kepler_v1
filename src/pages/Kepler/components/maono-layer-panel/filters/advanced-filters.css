@@ -91,6 +91,9 @@
 .maono-filter-panel .maono-reset-sectors:hover {text-decoration: underline;}
 .maono-filter-panel .maono-reset-sectors:focus-visible {outline: 2px solid #f1cf88;}
 .maono-sector-summary b {color: #85e2d6}
+.maono-sector-summary .maono-sector-focus {grid-column: 1 / -1; margin-top: 3px; cursor: pointer;}
+.maono-sector-summary .maono-sector-focus:hover {border-color: #edd08a;}
+.maono-sector-summary .maono-sector-focus:focus-visible {outline: 2px solid #edd08a; outline-offset: 2px;}
 .maono-sector-summary span {grid-column: 1 / -1; color: #c6d8e8; font-size: 11px;}
 .maono-population-actions {display: flex; flex-wrap: wrap; gap: 8px;}
 .maono-population-actions button,.maono-sector-summary button {

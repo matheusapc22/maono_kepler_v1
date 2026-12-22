@@ -1,11 +1,26 @@
+import type { Territory } from "./territory-selection";
+
 // Stable reference from the 2.5 contract. No session, URL or server state ID.
 export const IBGE_ID = "ibge-se-01";
 export const SAVE_BLOCKED = "Remova a camada IBGE para salvar";
 export const IBGE_CREDIT = "IBGE · Censo 2022";
 export const IBGE_LABEL = "Setores censitários · IBGE 2022";
+// The navigation envelope is ephemeral. Never reuse the previous extent
+// while its replacement is loading, or a tile's clipped geometry after panning.
+export function territoryFocus(value: Territory | null): {
+  focusBounds: Territory["metadata"]["bounds"] | null; filtered: boolean;
+} {
+  if (!value) return { focusBounds: null, filtered: false };
+  const { analysis: a, summary: s, metadata: meta } = value;
+  const filtered = a.mode !== "territory" || !!a.region || !!a.selected_ids?.length ||
+    !!a.categories?.situacao.length || Object.keys(a.filters ?? {}).length > 0;
+  const area = s.count === 0 ? null : s.bounds === undefined && !filtered ? meta.bounds : s.bounds;
+  return { focusBounds: area ? [...area] : null, filtered };
+}
 export function ibgeRef(dataset: unknown) {
   const ref = (dataset as { metadata?: { maonoLab?: {
     nativeDatasetId: string; count: number | null; mount: string;
+    focusBounds?: [number, number, number, number] | null; filtered?: boolean;
     analysis: { dataset: string; revision: string; mode: string };
   } } } | undefined)?.metadata?.maonoLab;
   return ref?.nativeDatasetId === IBGE_ID && ref.analysis?.dataset === "setores" ? ref : null;

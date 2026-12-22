@@ -14,6 +14,7 @@ import {
 } from "../map-panel/map-save-events.ts";
 import { emitMapPanelTelemetry } from "../map-panel/map-panel-telemetry.ts";
 import { useMapPanel } from "../map-panel/map-panel-context.ts";
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { createAnalysisLayerCommands } from "./analysis-layer-commands.ts";
 import { createKeplerEngineCommands } from "./commands.ts";
@@ -81,6 +82,14 @@ function viewportPatch(viewport: MapViewportSummary) {
     bearing: viewport.bearing,
     pitch: viewport.pitch,
   };
+}
+
+function layerPanelInset() {
+  if (typeof document === "undefined") return 0;
+  const map = document.querySelector(".maono-map-runtime__map")?.getBoundingClientRect();
+  const panel = document.querySelector(".maono-layer-panel")?.getBoundingClientRect();
+  if (!map || !panel || panel.height < map.height * .6 || panel.left > map.left + 80) return 0;
+  return Math.max(0, panel.right - map.left);
 }
 
 function commandFailure(reason: string): KeplerCommandResult {
@@ -166,10 +175,14 @@ export function KeplerEngineAdapterProvider({
     context?.mode ?? "none",
   ].join(":");
 
-  const effectiveFilterActive = useMemo(
-    () => hasEffectiveFilter(baseState.filters),
-    [baseState.filters],
-  );
+  // A remote selection changes without adding local Kepler rows or filters.
+  const sector = ibgeRef(rawMapState?.visState?.datasets?.[IBGE_ID]);
+  const sectorKey = JSON.stringify([sector?.mount, sector?.count, sector?.focusBounds,
+    sector?.filtered, sector && rawMapState?.visState?.splitMaps, sector && baseState.layers
+      .filter(layer => layer.dataIds.includes(IBGE_ID)).map(layer => layer.isVisible)]);
+  const sectorBounds = useMemo(() =>
+    calculateNavigationBounds(store.getState(), { territoryOnly: true }), [store, sectorKey]);
+  const effectiveFilterActive = hasEffectiveFilter(baseState.filters) || Boolean(sectorBounds && sector?.filtered);
   const focusBounds = useMemo(
     () =>
       calculateNavigationBounds(store.getState(), {
@@ -180,6 +193,7 @@ export function KeplerEngineAdapterProvider({
       baseState.filters,
       baseState.layers,
       effectiveFilterActive,
+      sectorKey,
       store,
     ],
   );
@@ -272,7 +286,7 @@ export function KeplerEngineAdapterProvider({
     return flightControllerRef.current?.finish() ?? false;
   }, []);
 
-  const startFlight = useCallback((): KeplerCommandResult => {
+  const startFlight = useCallback((sectorsOnly = false): KeplerCommandResult => {
     if (!capabilities.focusMapData) {
       return {
         ok: false,
@@ -284,8 +298,11 @@ export function KeplerEngineAdapterProvider({
     }
 
     const start = stateRef.current?.viewport ?? baseState.viewport;
-    const target = focusTargetRef.current;
-    if (!start || !target || !focusBoundsRef.current) {
+    const selection = calculateNavigationBounds(store.getState(), {territoryOnly: true});
+    const bounds = sectorsOnly ? selection : focusBoundsRef.current;
+    const target = selection ? fitNavigationTarget(start, bounds, {leftInsetPx: layerPanelInset()})
+      : sectorsOnly ? null : focusTargetRef.current;
+    if (!start || !target || !bounds) {
       return commandFailure(
         "A extensão geográfica do mapa ainda não está disponível.",
       );
@@ -298,7 +315,7 @@ export function KeplerEngineAdapterProvider({
     setLastFlightCancelReason(null);
     emitFlightTelemetry("map_focus_flight_started", {
       focusMode: focusFilteredRef.current ? "filtered" : "visible",
-      sampled: focusBoundsRef.current.sampled,
+      sampled: bounds.sampled,
       reducedMotion: Boolean(reduceMotion),
     });
     ensureFlightController().start(start, target, duration);
@@ -312,7 +329,12 @@ export function KeplerEngineAdapterProvider({
     capabilities.focusMapData,
     emitFlightTelemetry,
     ensureFlightController,
+    store,
   ]);
+
+  useEffect(() => {
+    cancelFlight("context-change");
+  }, [cancelFlight, sectorKey, capabilities.focusMapData]);
 
   const markClean = useCallback(() => {
     baselineHashRef.current = revisionHashRef.current;
@@ -552,8 +574,8 @@ export function KeplerEngineAdapterProvider({
   const commands = useMemo(
     () => ({
       ...baseCommands,
-      fitVisibleData: startFlight,
-      fitFilteredData: startFlight,
+      fitVisibleData: () => startFlight(),
+      fitFilteredData: (scope?: "sectors") => startFlight(scope === "sectors"),
       addGeoJsonLayer: (input: Parameters<typeof baseCommands.addGeoJsonLayer>[0]) =>
         input.transient
           ? analysisCommands.addGeoJsonLayer(input)
@@ -591,6 +613,8 @@ export function KeplerEngineAdapterProvider({
 
     return {
       ...baseState,
+      bounds: sectorBounds ? focusBounds : baseState.bounds,
+      filteredBounds: sectorBounds ? focusBounds : baseState.filteredBounds,
       mode: context?.mode ?? "viewer",
       capabilities,
       datasets,
@@ -609,6 +633,8 @@ export function KeplerEngineAdapterProvider({
     };
   }, [
     baseState,
+    sectorBounds,
+    focusBounds,
     baselineVersion,
     capabilities,
     context?.mode,

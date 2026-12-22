@@ -7,7 +7,7 @@ import { removeDataset, reorderLayer, updateDatasetProps, onLayerHover, onLayerC
 import { ALL_FIELD_TYPES, DatasetType, REMOTE_TILE, RemoteTileFormat } from "@kepler.gl/constants";
 import type { KeplerGlState } from "@kepler.gl/reducers";
 import type { Store } from "redux";
-import { IBGE_CREDIT, IBGE_ID, IBGE_LABEL, ibgeRef } from "./ibge-id";
+import { IBGE_CREDIT, IBGE_ID, IBGE_LABEL, ibgeRef, territoryFocus } from "./ibge-id";
 import { connectSource } from "./MaonoVectorTileLayer";
 import { SelectionError, type Territory } from "./territory-selection";
 
@@ -29,7 +29,7 @@ function dataset(value: Territory, mount: string) {
     metadata: {
       type: REMOTE_TILE, remoteTileFormat: RemoteTileFormat.MVT, tilesetDataUrl: "",
       minZoom: meta.minzoom, maxZoom: meta.maxzoom, bounds: meta.bounds, attributions: [IBGE_CREDIT],
-      maonoLab: { nativeDatasetId: IBGE_ID, analysis, count: summary.count, mount },
+      maonoLab: { nativeDatasetId: IBGE_ID, analysis, count: summary.count, mount, ...territoryFocus(value) },
     },
     supportedFilterTypes: [], disableDataOperation: true,
   };
@@ -175,10 +175,10 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     autoCreateLayers: !restore, autoCreateTooltips: !restore, centerMap: false,
   })));
 
-  function publish(count: number | null) {
+  function publish(result: Territory | null) {
     if (signal.aborted || !owns()) return;
     store.dispatch(wrapTo("map", updateDatasetProps(IBGE_ID, {
-      metadata: { maonoLab: { count, generation: ++serial } },
+      metadata: { maonoLab: { count: result?.summary.count ?? null, generation: ++serial, ...territoryFocus(result) } },
     })));
   }
   return {
@@ -200,7 +200,7 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
         if (!pending || lifetime.aborted || signal.aborted || !owns()) return;
         pending = false;
         onHidden = undefined;
-        publish(next.summary.count);
+        publish(next);
         done();
       }
       connectSource(mount, next, lifetime, finish, fail, onViewport);

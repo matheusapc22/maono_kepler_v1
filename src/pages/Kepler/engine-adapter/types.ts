@@ -503,7 +503,7 @@ export type KeplerEngineCommands = {
     fieldsByDataset: Record<string, string[]>,
   ): KeplerCommandResult;
   fitVisibleData(): KeplerCommandResult;
-  fitFilteredData(): KeplerCommandResult;
+  fitFilteredData(scope?: "sectors"): KeplerCommandResult;
   updateViewport(viewport: MapViewportUpdate): KeplerCommandResult;
   fitBounds(bounds: MapBounds): KeplerCommandResult;
   setLegendVisible(visible: boolean): KeplerCommandResult;

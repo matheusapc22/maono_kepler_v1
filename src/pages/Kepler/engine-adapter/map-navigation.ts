@@ -1,4 +1,6 @@
 import { WebMercatorViewport } from "@deck.gl/core";
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { IBGE_REVISION } from "../components/maono-map-shell/maono-catalog.ts";
 
 import {
   collectionToArray,
@@ -30,7 +32,7 @@ export type NavigationTargetOptions = Partial<
     typeof MAP_FLIGHT_DEFAULTS,
     "paddingPx" | "zoomContext"
   >
->;
+> & { leftInsetPx?: number };
 
 type MutableBounds = {
   minimumLatitude: number;
@@ -412,11 +414,37 @@ function minimalLongitudeBounds(longitudes: readonly number[]) {
   };
 }
 
+// Use only the authorized selection. A tile cache describes a piece of the
+// current viewport and metadata.bounds describes the entire publication.
+function visibleTerritoryBounds(visState: unknown, layers: any[]): MapBounds | null {
+  const split = collectionToArray<any>(readValue(visState, "splitMaps"));
+  const visible = layers.some(layer => {
+    const config = readValue(layer, "config");
+    const id = readValue(layer, "id");
+    return readValue(layer, "type") === "vectorTile" &&
+      readValue(config, "dataId") === IBGE_ID && readValue(config, "isVisible") !== false &&
+      (!split.length || split.some(view => readValue(readValue(view, "layers"), id) === true));
+  });
+  if (!visible) return null;
+  const dataset = readValue(readValue(visState, "datasets"), IBGE_ID);
+  const ref = ibgeRef(dataset);
+  if (readValue(dataset, "id") !== IBGE_ID || !ref?.mount ||
+      ref.analysis.revision !== IBGE_REVISION || ref.count === null ||
+      !Number.isSafeInteger(ref.count) || ref.count <= 0) return null;
+  const box = ref.focusBounds;
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return null;
+  const [west, south, east, north] = box;
+  if (!(west >= -180 && west < east && east <= 180 &&
+        south >= -WEB_MERCATOR_MAX_LATITUDE && south < north && north <= WEB_MERCATOR_MAX_LATITUDE)) return null;
+  return { minLongitude: west, minLatitude: south, maxLongitude: east, maxLatitude: north, sampled: false };
+}
+
 export function calculateNavigationBounds(
   rootState: unknown,
   options: {
     filteredOnly?: boolean;
     maximumCoordinates?: number;
+    territoryOnly?: boolean;
   } = {},
 ): MapBounds | null {
   const filteredOnly = options.filteredOnly === true;
@@ -428,7 +456,11 @@ export function calculateNavigationBounds(
     ),
   );
   const visState = selectKeplerVisState(rootState);
-  const layers = collectionToArray<any>(readValue(visState, "layers"))
+  const rawLayers = collectionToArray<any>(readValue(visState, "layers"));
+  const territory = visibleTerritoryBounds(visState, rawLayers);
+  // A polygon can be smaller than the minimum span applied to isolated points.
+  if (options.territoryOnly) return territory;
+  const layers = rawLayers
     .filter((layer) => {
       const config = toPlainRecord(readValue(layer, "config"));
       const type = String(readValue(layer, "type") ?? "").toLowerCase();
@@ -437,7 +469,7 @@ export function calculateNavigationBounds(
         ["point", "cluster", "heatmap", "geojson"].includes(type)
       );
     });
-  if (!layers.length) return null;
+  if (!layers.length) return territory;
 
   const datasets = new Map(
     datasetEntries(readValue(visState, "datasets")).map(([key, dataset]) => [
@@ -518,7 +550,14 @@ export function calculateNavigationBounds(
     if (accumulator.points >= maximumCoordinates) break;
   }
 
-  if (!accumulator.points) return null;
+  if (!accumulator.points) return territory;
+  // The exact corners are independent of the sampling budget for local rows.
+  // Keep both in the circular longitude calculation, including at the dateline.
+  if (territory) {
+    accumulator.longitudes.push(territory.minLongitude, territory.maxLongitude);
+    accumulator.minimumLatitude = Math.min(accumulator.minimumLatitude, territory.minLatitude);
+    accumulator.maximumLatitude = Math.max(accumulator.maximumLatitude, territory.maxLatitude);
+  }
   const longitudeBounds = minimalLongitudeBounds(accumulator.longitudes);
   if (!longitudeBounds) return null;
 
@@ -556,11 +595,14 @@ export function fitNavigationTarget(
     return null;
   }
 
-  const paddingPx = options.paddingPx ?? MAP_FLIGHT_DEFAULTS.paddingPx;
+  const inset = Math.max(0, Math.min(viewportState.width / 2, options.leftInsetPx ?? 0));
+  const width = viewportState.width - inset;
+  const paddingPx = Math.min(options.paddingPx ?? MAP_FLIGHT_DEFAULTS.paddingPx,
+    Math.floor(Math.min(width, viewportState.height) * 0.35));
   const zoomContext =
     options.zoomContext ?? MAP_FLIGHT_DEFAULTS.zoomContext;
   const viewport = new WebMercatorViewport({
-    width: viewportState.width,
+    width,
     height: viewportState.height,
   });
   const fitted = viewport.fitBounds(
@@ -570,15 +612,17 @@ export function fitNavigationTarget(
     ],
     { padding: paddingPx },
   );
+  // Compensate for the dock after applying the same context zoom as the flight.
+  const zoom = Math.max(0, Number(fitted.zoom) - zoomContext);
   const [longitude, latitude] = fitted.unproject([
-    viewportState.width / 2,
+    width / 2 - inset / 2 * 2 ** (fitted.zoom - zoom),
     viewportState.height / 2,
   ]);
 
   return {
     longitude: normalizeLongitude(longitude),
     latitude: clampLatitude(latitude),
-    zoom: Math.max(0, Number(fitted.zoom) - zoomContext),
+    zoom,
     bearing: viewportState.bearing,
     pitch: viewportState.pitch,
     width: viewportState.width,

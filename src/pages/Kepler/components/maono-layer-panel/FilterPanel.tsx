@@ -36,6 +36,7 @@ type Props = {
   onChangeValue: (index: number, value: unknown) => void;
   onToggleEnabled: (index: number, enabled: boolean) => void;
   onFocusResults: () => void;
+  onFocusSectors?: () => void;
   onExportCsv: (datasetId: string, label: string) => void;
 };
 
@@ -58,6 +59,7 @@ export default function FilterPanel({
   onChangeValue,
   onToggleEnabled,
   onFocusResults,
+  onFocusSectors,
   onExportCsv,
 }: Props) {
   const { layers } = useKeplerState();
@@ -201,6 +203,11 @@ export default function FilterPanel({
             {totals.count > 0 && (!visible || outside || territory.blank) && <small>
               {visible ? "Nenhum setor nesta área do mapa. Mova o mapa ou reduza o zoom." : "Camada oculta."}
             </small>}
+            {visible && totals.count > 0 && onFocusSectors && (
+              <button type="button" className="maono-sector-focus" onClick={onFocusSectors}>
+                Centralizar setores do IBGE
+              </button>
+            )}
           </> : state?.status === "interrupted" ? <>
             <span>Falha ao consultar os setores.</span>
             <button type="button" onClick={territory.retry}>Tentar novamente</button>

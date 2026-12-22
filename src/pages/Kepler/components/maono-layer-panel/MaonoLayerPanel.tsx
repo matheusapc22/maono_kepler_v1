@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
-import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { IBGE_ID, territoryFocus } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
 import { toMaonoFilterSnapshot } from "../../integration/keplerBridge";
 
@@ -627,6 +627,9 @@ export default function MaonoLayerPanel() {
               index < 0 ? controls?.toggle(index, enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
             }
             onFocusResults={() => applyCommand(controller.fitFilteredData())}
+            onFocusSectors={capabilities?.focusMapData && territory?.view.status === "ready" &&
+              territoryFocus(territory.view.value).focusBounds
+              ? () => applyCommand(controller.fitFilteredData("sectors")) : undefined}
             onExportCsv={exportCsv}
           />
         </div>

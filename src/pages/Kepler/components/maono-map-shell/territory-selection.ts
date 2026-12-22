@@ -31,7 +31,7 @@ type Metadata = {
   spatial_rule: "intersects"; state_ttl_seconds: number; notice: string;
   source: { organization: "IBGE"; year: 2022; catalog: string };
 };
-type Summary = { count: number; populacao: number | null; domicilios: number | null; area_km2: number | null;
+type Summary = { count: number; bounds?: Bounds | null; populacao: number | null; domicilios: number | null; area_km2: number | null;
   densidade: number | null; missing: {populacao: number}; area_rule: string; revision: string; state_id: string };
 type TileJSON = { tilejson: "3.0.0"; name: "setores"; scheme: "xyz"; attribution: string; bounds: Bounds;
   minzoom: 0; maxzoom: 18; tiles: [string]; state_id: string; revision: string };
@@ -77,10 +77,19 @@ function metadata(m: Record<string, unknown>): asserts m is Metadata {
   const values = exact(categories, "situacao") && categories.situacao;
   ensure(Array.isArray(values) && values.length === 3 && situations.every(v => values.includes(v)));
 }
-function summary(s: Record<string, unknown>, total: number, a: Analysis): asserts s is Summary {
-  ensure(exact(s, "state_id revision count populacao domicilios area_km2 densidade missing area_rule"));
+function summary(s: Record<string, unknown>, total: number, a: Analysis, domain: Bounds): asserts s is Summary {
+  const fields = "state_id revision count populacao domicilios area_km2 densidade missing area_rule";
+  const hasBounds = Object.hasOwn(s, "bounds");
+  ensure(exact(s, hasBounds ? fields + " bounds" : fields));
   const { count } = s;
   ensure(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= total);
+  if (hasBounds) {
+    const box = s.bounds;
+    const epsilon = 1e-6;
+    ensure(count === 0 ? box === null : bounds(box) &&
+      box[0] >= domain[0] - epsilon && box[1] >= domain[1] - epsilon &&
+      box[2] <= domain[2] + epsilon && box[3] <= domain[3] + epsilon);
+  }
   if (a.selected_ids?.length) ensure(count <= a.selected_ids.length);
   else if (a.mode === "territory" && !a.filters && !a.categories && !a.region) ensure(count === total);
   ensure(typeof s.area_rule === "string" && exact(s.missing, "populacao") &&
@@ -213,7 +222,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
     const [{ data: totals }, { data: tiles }] = results;
     ensure(totals && tiles);
     ensure(totals.state_id === id && tiles.state_id === id);
-    summary(totals, catalog.entry.count, analysis);
+    summary(totals, catalog.entry.count, analysis, meta.bounds);
     source(tiles, meta, base + "tiles/setores/{z}/{x}/{y}.mvt?revision=" + revision + "&state_id=" + id);
     if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");
