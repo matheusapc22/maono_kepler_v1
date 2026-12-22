@@ -237,7 +237,7 @@ async function setup(page: Page, options: FixtureOptions = {}) {
   if (options.signedOut) {
     await page.route("**/Piramides_Maono.png", route => route.fulfill({
       contentType: "image/png",
-      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"),
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"),
     }));
   }
   await page.goto(options.startUrl ?? "/projects");
@@ -410,6 +410,7 @@ test("search matches code, subject and description beyond page one and clear pre
 
 test("every filter participates in the server query, including undated range semantics and all sorts", async ({ page }) => {
   const { requests } = await setup(page); await openCentral(page); await expectCount(page, 10, 63);
+  expect(listRequests(requests).map(r => r.params.get("sort"))).toEqual(["updated_desc"]);
   await filters(page).getByRole("combobox", { name: "Situação", exact: true }).selectOption("in_progress");
   await expectCount(page, 10, 13);
   await filters(page).getByRole("combobox", { name: "Prioridade", exact: true }).selectOption("high");
@@ -427,10 +428,15 @@ test("every filter participates in the server query, including undated range sem
   await expectCount(page, 10, 16);
   await clear(page); await expectCount(page, 10, 63);
   for (const sort of ["updated_asc", "due_asc", "priority_desc", "updated_desc"]) {
+    const count = listRequests(requests).length;
     await filters(page).getByRole("combobox", { name: "Ordenar por", exact: true }).selectOption(sort);
     await expect.poll(() => rowCodes(page)).toEqual(sorted(tickets, sort).slice(0, 10).map(ticket => ticket.code));
-    expect(listRequests(requests).at(-1)?.params.get("sort")).toBe(sort);
+    // Returning to the initial order reuses the matching page from this session.
+    expect(listRequests(requests).slice(count).map(r => r.params.get("sort"))).toEqual(sort === "updated_desc" ? [] : [sort]);
   }
+  const beforeRefresh = listRequests(requests).length;
+  await refresh(page);
+  await expect.poll(() => listRequests(requests).slice(beforeRefresh).map(r => r.params.get("sort"))).toEqual(["updated_desc"]);
   await filters(page).getByLabel("De", { exact: true }).fill("2026-11-01");
   await filters(page).getByLabel("Até", { exact: true }).fill("2026-11-30");
   await expectCount(page, 7, 7); // Real includeUndated=1 contract keeps undated tickets.
@@ -463,18 +469,26 @@ test("summary cards use exact facets: Abertos excludes Novo and each card applie
 
 test("10, 25 and 50 issue real page/limit requests with previous, next and terminal boundaries", async ({ page }) => {
   const { requests } = await setup(page); await openCentral(page); await expectCount(page, 10, 63);
+  const pages = () => listRequests(requests).map(r => [r.params.get("limit"), r.params.get("page")]);
+  expect(pages()).toEqual([["10", "1"]]);
   for (const size of [25, 50, 10]) {
+    const before = pages().length;
     await pagination(page).getByRole("combobox", { name: "Itens por página" }).selectOption(String(size));
     await expectCount(page, size, 63);
     await expect(pagination(page).getByRole("button", { name: "Página anterior" })).toBeDisabled();
-    expect(listRequests(requests).at(-1)?.params.get("limit")).toBe(String(size));
-    expect(listRequests(requests).at(-1)?.params.get("page")).toBe("1");
+    expect(await rowCodes(page)).toEqual(sorted(tickets).slice(0, size).map(ticket => ticket.code));
+    expect(pages().slice(before)).toEqual(size === 10 ? [] : [[String(size), "1"]]);
+    const initial = pages().length;
     await pagination(page).getByRole("button", { name: "Próxima página" }).click();
     await expectCount(page, Math.min(size, 63 - size), 63);
-    expect(listRequests(requests).at(-1)?.params.get("page")).toBe("2");
+    await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("2");
+    expect(pages().slice(initial)).toEqual([[String(size), "2"]]);
     expect(await rowCodes(page)).toEqual(sorted(tickets).slice(size, size * 2).map(ticket => ticket.code));
     await pagination(page).getByRole("button", { name: "Página anterior" }).click();
     await expectCount(page, size, 63);
+    await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("1");
+    expect(await rowCodes(page)).toEqual(sorted(tickets).slice(0, size).map(ticket => ticket.code));
+    expect(pages()).toHaveLength(initial + 1);
   }
   for (let number = 2; number <= 7; number++) {
     await pagination(page).getByRole("button", { name: "Próxima página" }).click();
@@ -534,12 +548,52 @@ test("ordinary offset pagination clamps after records disappear without a snapsh
   const { requests, state } = await setup(page, { dataset: tickets.slice(0, 21) });
   await openCentral(page); await expectCount(page, 10, 21);
   await pagination(page).getByRole("button", { name: "Próxima página" }).click(); await expectCount(page, 10, 21);
+  await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("2");
   state.splice(9);
   await pagination(page).getByRole("button", { name: "Próxima página" }).click(); await expectCount(page, 9, 9);
   await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("1");
   await expect(pagination(page).getByRole("button", { name: "Página anterior" })).toBeDisabled();
   await expect(pagination(page).getByRole("button", { name: "Próxima página" })).toBeDisabled();
-  expect(listRequests(requests).slice(-2).map(request => request.params.get("page"))).toEqual(["3", "1"]);
+  expect(await rowCodes(page)).toEqual(sorted(state).map(ticket => ticket.code));
+  expect(listRequests(requests).map(request => request.params.get("page"))).toEqual(["1", "2", "3", "1"]);
+});
+
+test("[E26] shrinking offset results invalidate other offsets and recover the last valid page", async ({ page }) => {
+  const { requests, state } = await setup(page, { dataset: tickets.slice(0, 31) });
+  await openCentral(page); await expectCount(page, 10, 31);
+  const next = pagination(page).getByRole("button", { name: "Próxima página" });
+  const current = pagination(page).locator('[aria-current="page"]');
+  for (const number of ["2", "3"]) {
+    await next.click();
+    await expect(current).toHaveText(number);
+  }
+  state.splice(17);
+  await next.click(); await expectCount(page, 7, 17);
+  await expect(current).toHaveText("2"); await expect(next).toBeDisabled();
+  expect(await rowCodes(page)).toEqual(sorted(state).slice(10).map(ticket => ticket.code));
+  await pagination(page).getByRole("button", { name: "Página anterior" }).click();
+  await expectCount(page, 10, 17); await expect(current).toHaveText("1");
+  expect(await rowCodes(page)).toEqual(sorted(state).slice(0, 10).map(ticket => ticket.code));
+  expect(listRequests(requests).map(r => r.params.get("page"))).toEqual(["1", "2", "3", "4", "2", "1"]);
+});
+
+test("[E26] a denied last-page recovery clears stale records and facets", async ({ page }) => {
+  let deny = false;
+  const { requests, state } = await setup(page, {
+    dataset: tickets.slice(0, 11),
+    failList: r => deny && r.params.get("page") === "1" ? 403 : false,
+  });
+  await openCentral(page); await expectCount(page, 10, 11);
+  deny = true; state.splice(4);
+  await pagination(page).getByRole("button", { name: "Próxima página" }).click();
+  await expect(shell(page).getByRole("alert")).toBeVisible();
+  await expect(rows(page)).toHaveCount(0);
+  await expect(shell(page).locator(".ticket-metric-copy strong")).toHaveText(["—", "—", "—", "—", "—"]);
+  expect(listRequests(requests).map(r => r.params.get("page"))).toEqual(["1", "2", "1"]);
+  deny = false;
+  await shell(page).getByRole("button", { name: "Tentar novamente", exact: true }).click();
+  await expectCount(page, 4, 4);
+  expect(await rowCodes(page)).toEqual(sorted(state).map(ticket => ticket.code));
 });
 
 test("loading disables list controls; a failed response retries locally without losing the Central shell", async ({ page }) => {
@@ -577,17 +631,53 @@ test("an authorization failure clears cached rows and facets before a successful
 });
 
 test("an expired snapshot retry starts a fresh first page rather than replaying the stale token", async ({ page }) => {
-  let expired = true;
-  const { requests, snapshots } = await setup(page, { snapshot: true, failList: request => expired && request.params.has("snapshot") ? 409 : false });
+  let expireNextPage = true;
+  const { requests, snapshots, state } = await setup(page, {
+    snapshot: true,
+    failList: request => {
+      if (!expireNextPage || !request.params.has("snapshot")) return false;
+      expireNextPage = false;
+      return 409;
+    },
+  });
   await openCentral(page); await expectCount(page, 10, 63);
+  const expired = [...snapshots.keys()].at(-1);
+  expect(expired).toBeTruthy();
+  state.pop();
+  const rejection = page.waitForResponse(r => r.status() === 409 && new URL(r.url()).searchParams.get("snapshot") === expired);
+  await pagination(page).getByRole("button", { name: "Próxima página" }).click();
+  await rejection;
+  await expectCount(page, 10, 62);
+  expect(await rowCodes(page)).toEqual(sorted(state).slice(0, 10).map(ticket => ticket.code));
+  await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("1");
+  const queries = () => listRequests(requests).map(r => [r.params.get("page"), r.params.get("snapshot")]);
+  expect(queries()).toEqual([["1", null], ["2", expired], ["1", null]]);
+  await expect(shell(page).getByRole("alert")).toHaveCount(0);
+  const fresh = [...snapshots.keys()].at(-1);
+  expect(fresh).toBeTruthy(); expect(fresh).not.toBe(expired);
+  await pagination(page).getByRole("button", { name: "Próxima página" }).click();
+  await expect(pagination(page).locator('[aria-current="page"]')).toHaveText("2");
+  expect(queries().at(-1)).toEqual(["2", fresh]);
+});
+
+test("[E26] a failed automatic restart exposes a manual retry without the expired snapshot", async ({ page }) => {
+  let unavailable = false;
+  const { requests, snapshots } = await setup(page, {
+    snapshot: true,
+    failList: request => request.params.has("snapshot") ? 409 : unavailable ? 503 : false,
+  });
+  await openCentral(page); await expectCount(page, 10, 63);
+  const expired = [...snapshots.keys()].at(-1);
+  expect(expired).toBeTruthy();
+  unavailable = true;
   await pagination(page).getByRole("button", { name: "Próxima página" }).click();
   await expect(shell(page).getByRole("alert")).toBeVisible();
-  expect(listRequests(requests).at(-1)?.params.get("snapshot")).toBe([...snapshots.keys()].at(-1));
-  expired = false; await shell(page).getByRole("button", { name: "Tentar novamente", exact: true }).click();
+  const queries = () => listRequests(requests).map(r => [r.params.get("page"), r.params.get("snapshot")]);
+  expect(queries()).toEqual([["1", null], ["2", expired], ["1", null]]);
+  unavailable = false; await shell(page).getByRole("button", { name: "Tentar novamente", exact: true }).click();
   await expectCount(page, 10, 63);
-  expect(listRequests(requests).at(-1)?.params.get("page")).toBe("1");
-  expect(listRequests(requests).at(-1)?.params.has("snapshot")).toBe(false);
   await expect(shell(page).getByRole("alert")).toHaveCount(0);
+  expect(queries()).toEqual([["1", null], ["2", expired], ["1", null], ["1", null]]);
 });
 
 test("a late stale search response cannot replace a newer query or unlock controls prematurely", async ({ page }) => {
@@ -756,8 +846,12 @@ test("read-only permission hides create, management and exports but preserves au
   const detail = ticketWorkspace(page, tickets[62].subject); await expect(detail).toBeVisible();
   await expect(detail.getByRole("button", { name: "Editar atendimento", exact: true })).toHaveCount(0);
   await expect(detail.getByRole("button", { name: "Salvar alterações", exact: true })).toHaveCount(0);
-  await expect(detail.getByText(tickets[62].description, { exact: true })).toBeVisible();
+  await expect(detail.getByRole("region", { name: "Registros do chamado", exact: true }).getByText(tickets[62].description, { exact: true })).toBeVisible();
+  const context = detail.locator("#ticket-context");
+  await context.locator("summary").filter({ hasText: /^Descrição do chamado$/ }).click();
+  await expect(context.getByText(tickets[62].description, { exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Voltar à Central de Chamados" }).click(); await expect(detail).toHaveCount(0);
+  expect(requests.filter(request => request.method !== "GET")).toEqual([]);
 });
 
 test("forced Central URL cannot bypass a denied ticket.view permission", async ({ page }) => {
