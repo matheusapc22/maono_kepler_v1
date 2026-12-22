@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DEFAULT_MAP_STYLES } from '@kepler.gl/constants';
 import { getBaseMapLibrary } from '@kepler.gl/utils/dist/map-style-utils/mapbox-utils.js';
-import { installPanelFixture, openLayers } from './fixtures/map-panel-minimal';
+import { canvasGeometry, expectStableCanvas, installPanelFixture, openLayers, ready } from './fixtures/map-panel-minimal';
 import { saveAndCapture, readPngEvidence, verifyNegativePreviewCases, installBrowserWriteGuard } from '../../scripts/acceptance/preview-browser.mjs';
 import { verifyOwnedProjectEditorAccess } from '../../scripts/acceptance/suites/durable-project-preview.mjs';
 
@@ -104,9 +104,16 @@ async function localScenario(page: Page) {
   const project = { id: 1, slug: 'panel-synthetic' };
   const checkGuard = await installBrowserWriteGuard(page, ctx, project);
   const open = async () => {
-    await page.goto(fixture.path);
-    await page.locator('.maono-map-runtime[data-map-ready="true"][data-map-loading="false"]').waitFor();
+    // The same offline readiness checks as the mounted save/preview suite.
+    // The loading attributes alone do not establish a drawable WebGL surface.
+    await page.goto(`${fixture.path}?maonoLayoutDebug=1&maonoEngineDebug=1`);
+    await ready(page);
     await openLayers(page);
+    const canvas = await canvasGeometry(page, true);
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(canvas.height).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expectStableCanvas(page, canvas);
   };
   return { fixture, records, ctx, project, open, checkGuard };
 }
