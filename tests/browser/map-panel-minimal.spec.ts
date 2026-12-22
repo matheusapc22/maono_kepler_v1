@@ -1146,7 +1146,7 @@ test('viewer retains truthful counts and inspection without exposing mutation co
   await expect(panel(page).getByRole('button', { name: 'Adicionar camada', exact: true })).toHaveCount(0);
   await expect(rows(page).locator('.maono-layer-row__visibility')).toHaveCount(0);
   await rows(page).first().locator('.maono-layer-row__open').click();
-  await expect(panel(page).locator('.maono-layer-inspector__notice')).toHaveText('Modo de visualização: a aparência permanece somente leitura.');
+  await expect(panel(page).locator('.maono-layer-inspector__notice')).toHaveText('A aparência está em modo de visualização.');
   await panel(page).locator('summary').filter({ hasText: 'Dimensão e agrupamento' }).click();
   await expect(panel(page).locator('.maono-point-spatial-grouping__notice')).toHaveText('Modo de visualização: as configurações permanecem somente leitura.');
   await expect(panel(page).locator('.maono-point-spatial-grouping__notice')).toBeVisible();
