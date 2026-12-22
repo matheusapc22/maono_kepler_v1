@@ -371,7 +371,22 @@ async function rotateChevron(arrow: Locator, size: number, opened: boolean, moti
       }));
     };
     svg.addEventListener('transitionrun', sampleNativeTransition);
-    samples.cleanup = () => svg.removeEventListener('transitionrun', sampleNativeTransition);
+    // Capture the real CSS transition on the same turn as the disclosure
+    // change. On a busy WebKit worker the first event or frame can arrive
+    // after the entire 160 ms transition. Keep both existing observers too.
+    const owner = svg.closest('details, button');
+    const changes = new MutationObserver(() => {
+      if (samples.stop || samples.transitions.length) return;
+      record('disclosure-change');
+      sampleNativeTransition();
+    });
+    if (motion && owner) {
+      changes.observe(owner, { attributes: true, attributeFilter: ['open', 'aria-expanded'] });
+    }
+    samples.cleanup = () => {
+      changes.disconnect();
+      svg.removeEventListener('transitionrun', sampleNativeTransition);
+    };
     const sample = () => {
       if (samples.stop) return;
       record('frame');
