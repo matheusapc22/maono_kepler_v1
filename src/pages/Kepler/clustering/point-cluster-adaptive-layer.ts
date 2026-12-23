@@ -1,5 +1,6 @@
 
-import { recordPointClusterLayerProduction, pointClusterNeedsMaterialization, recordPointClusterMaterialization } from "./point-cluster-render-provenance.ts";
+import { recordPointClusterLayerProduction, pointClusterLayerReceipt, pointClusterNeedsMaterialization, recordPointClusterMaterialization } from "./point-cluster-render-provenance.ts";
+import type { AdaptiveCounts, AdaptiveCountSource } from "./adaptive-color-legend.ts";
 
 import { TextLayer } from "@deck.gl/layers";
 import { DeckGLClusterLayer } from "@kepler.gl/deckgl-layers";
@@ -219,6 +220,76 @@ function runtimeMode(layer: AdaptiveLayer, mapState: RenderOptions["mapState"], 
   return nextMode;
 }
 
+// Project and layer IDs can be reused. Only the newest Deck generation of
+// this exact logical layer may replace its current temporary legend.
+class CountSource implements AdaptiveCountSource {
+  generation?: object;
+  private listeners = new Set<() => void>();
+  private current?: AdaptiveCounts;
+  private signature?: string;
+  snapshot = () => this.current;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  publish(counts?: AdaptiveCounts) {
+    const generation = this.generation;
+    // Materialization can happen while React is rendering another layer.
+    void Promise.resolve().then(() => {
+      if (this.generation !== generation) return;
+      const signature = JSON.stringify(counts);
+      if (signature === this.signature) return;
+      this.signature = signature;
+      this.current = counts;
+      this.listeners.forEach(listener => listener());
+    });
+  }
+}
+
+const countSources = new WeakMap<object, CountSource>();
+function countSource(layer: object) {
+  let source = countSources.get(layer);
+  if (!source) {
+    source = new CountSource();
+    countSources.set(layer, source);
+  }
+  return source;
+}
+
+function showPoints(layer: AdaptiveLayer) {
+  layer.__maonoPointClusterMode = "points";
+  const source = countSources.get(layer);
+  if (source?.generation) {
+    source.generation = undefined;
+    source.publish();
+  }
+}
+
+type Quantize = {
+  (value: number): readonly number[];
+  domain(): number[];
+  thresholds(): number[];
+};
+
+function publishCounts(deck: CompositeClusterRuntime) {
+  const receipt = pointClusterLayerReceipt(deck);
+  const source = receipt && countSources.get(receipt.sourceLayer);
+  if (!source || source.generation !== receipt?.generation) return;
+  const aggregation = deck.state.cpuAggregator.state;
+  const scale = aggregation.dimensions.fillColor.scaleFunc as Quantize;
+  const [min, max] = scale.domain();
+  const symbols = aggregation.layerData.data.length;
+  // Count is integral. Several quantize thresholds can lead to the same
+  // integer. Sample Deck's actual scale there, including the constant case.
+  const starts = symbols && Number.isSafeInteger(min) && Number.isSafeInteger(max)
+    ? Array.from(new Set([min, ...scale.thresholds().map(Math.ceil)])) : [];
+  source.publish({
+    symbols, max,
+    reversed: Boolean(receipt.sourceLayer.config.visConfig?.colorRange?.reversed),
+    steps: starts.map(lo => ({ lo, rgb: scale(lo) })),
+  });
+}
+
 function clusterDeckProps({
   layer,
   opts,
@@ -284,7 +355,8 @@ export class MaonoMaterializedDeckClusterLayer extends CompositeDeckClusterLayer
     const result: unknown = super.updateState(freshGeneration ? {
       ...args, changeFlags: { ...args.changeFlags, dataChanged: true },
     } : args);
-    if (!result || typeof (result as { then?: unknown }).then !== "function") recordPointClusterMaterialization(this);
+    if ((!result || typeof (result as { then?: unknown }).then !== "function") &&
+        recordPointClusterMaterialization(this)) publishCounts(this);
   }
 }
 
@@ -338,13 +410,15 @@ function renderClusters(args: ClusterRenderArgs) {
     ? MaonoCountedDeckClusterLayer
     : MaonoMaterializedDeckClusterLayer;
 
-  return recordPointClusterLayerProduction([
-    new ClusterLayerClass(clusterDeckProps(args)),
-  ], args.layer, args.opts, args.policy, "cluster");
+  const cluster = new ClusterLayerClass(clusterDeckProps(args));
+  const layers = recordPointClusterLayerProduction([cluster], args.layer, args.opts, args.policy, "cluster");
+  countSource(args.layer).generation = pointClusterLayerReceipt(cluster)?.generation;
+  return layers;
 }
 
 export class MaonoAdaptivePointLayer extends LayerClasses.point {
   declare __maonoPointClusterMode: PointClusterMode | undefined;
+  adaptiveCounts() { return countSource(this); }
   renderLayer(opts: RenderOptions) {
     // Read once while constructing the layer. Keep the saved policy even when
     // the feature is off, so callbacks cannot relabel a prior representation.
@@ -356,7 +430,7 @@ export class MaonoAdaptivePointLayer extends LayerClasses.point {
       !layerAllowsAdaptiveClustering(this) ||
       runtimeMode(this, opts?.mapState, policy) !== "cluster"
     ) {
-      this.__maonoPointClusterMode = "points";
+      showPoints(this);
       return recordPointClusterLayerProduction(super.renderLayer(opts), this, opts, policy, "points");
     }
 
@@ -364,7 +438,7 @@ export class MaonoAdaptivePointLayer extends LayerClasses.point {
     const getPosition = opts?.data?.getPosition;
     const data = clusterablePointData(rawData, getPosition);
     if (!data) {
-      this.__maonoPointClusterMode = "points";
+      showPoints(this);
       return recordPointClusterLayerProduction(super.renderLayer(opts), this, opts, policy, "points", Array.isArray(opts?.data?.data));
     }
 
@@ -388,6 +462,7 @@ export class MaonoAdaptivePointLayer extends LayerClasses.point {
 
 export class MaonoAdaptiveGeoJsonLayer extends LayerClasses.geojson {
   declare __maonoPointClusterMode: PointClusterMode | undefined;
+  adaptiveCounts() { return countSource(this); }
   renderLayer(opts: RenderOptions) {
     // Read once while constructing the layer. Keep the saved policy even when
     // the feature is off, so callbacks cannot relabel a prior representation.
@@ -399,13 +474,13 @@ export class MaonoAdaptiveGeoJsonLayer extends LayerClasses.geojson {
       !layerAllowsAdaptiveClustering(this) ||
       runtimeMode(this, opts?.mapState, policy) !== "cluster"
     ) {
-      this.__maonoPointClusterMode = "points";
+      showPoints(this);
       return recordPointClusterLayerProduction(super.renderLayer(opts), this, opts, policy, "points");
     }
 
     const data = pointFeatureData(opts?.data?.data);
     if (!data) {
-      this.__maonoPointClusterMode = "points";
+      showPoints(this);
       return recordPointClusterLayerProduction(super.renderLayer(opts), this, opts, policy, "points", Array.isArray(opts?.data?.data));
     }
 

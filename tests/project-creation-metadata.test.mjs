@@ -136,7 +136,10 @@ test("POST público reserva metadata com project.create e organização ativa an
 
 test("Novo mapa e mapa existente exigem capability, conta e organização", () => {
   assert.match(saveButton, /authenticated && actorId && organizationId && context\?\.capabilities\?\.saveMap/);
-  assert.match(saveButton, /if \(!allowed\) \{ return null;/);
+  assert.match(saveButton, /if \(!allowed\) return catalogAction \?\? null;/);
+  assert.match(saveButton, /disabled=\{!allowed \|\| !mapState/);
+  assert.match(functionBlock(saveButton, "openFromCatalog"), /if \(!allowed \|\| !catalogDraft/);
+  assert.match(functionBlock(saveButton, "captureClickedConfig"), /if \(blockedNow\(\)\) throw new Error\(SAVE_BLOCKED\)/);
   assert.match(saveButton, /"Salvar como projeto"/);
   assert.match(saveButton, /<ProjectCreatePanel/);
 });
@@ -177,8 +180,12 @@ test("sucesso só redireciona após ACTIVE e se não houve edição posterior", 
   const create = functionBlock(saveButton, "handleCreateProject");
   assert.match(saveButton, /useNavigate\(\)/);
   assert.match(createFlow, /if \(!isProjectCreationActive\(result\.data\)\)/);
-  assert.ok(create.indexOf("executeProjectCreateFlow") < create.indexOf("navigate("));
-  assert.match(create, /if \(confirmationMatchesEditor\(result\.snapshot, editorSessionId\.current, editGeneration\.current\)\) navigate/);
+  const redirect = functionBlock(saveButton, "enterCreatedProject");
+  assert.match(create, /await executeProjectCreateFlow[\s\S]*?await accepted\(result, false, route\)[\s\S]*?enterCreatedProject\(result, matches\)/);
+  assert.doesNotMatch(create, /\bnavigate\(/);
+  const guard = "if (!confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current)) return;";
+  assert.ok(redirect.includes(guard) && redirect.indexOf(guard) < redirect.indexOf("navigate("));
+  assert.match(redirect, /if \(!matches \|\| intent\.route[\s\S]*?prepareCatalogReturn[\s\S]*?navigate\(/);
   assert.match(saveButton, /Há alterações ainda não salvas/);
 });
 

@@ -25,6 +25,8 @@ type DebugCapture = {
     layerIds: string[];
     datasetIds: string[];
     filterIds: string[];
+    viewport: KeplerEngineState["viewport"];
+    layerSettings: Pick<KeplerEngineState["layers"][number], "id" | "order" | "dataIds" | "isVisible" | "style">[];
     selectedLayerId: string | null;
     saveStatus: string;
     hasUnsavedChanges: boolean;
@@ -100,6 +102,9 @@ export function summarizeKeplerEngineState(
       ready: snapshot.ready,
       layerIds: snapshot.layers.map((layer) => layer.id),
       datasetIds: snapshot.datasets.map((dataset) => dataset.id),
+      viewport: snapshot.viewport,
+      layerSettings: snapshot.layers.map(({ id, order, dataIds, isVisible, style }) =>
+        ({ id, order, dataIds, isVisible, style })),
       filterIds: snapshot.filters.map((filter) => filter.id),
       selectedLayerId: snapshot.selectedLayerId,
       saveStatus: snapshot.save.status,

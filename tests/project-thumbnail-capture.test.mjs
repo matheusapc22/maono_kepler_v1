@@ -15,7 +15,13 @@ function load(path, mocks = {}, extra = '') {
   vm.runInNewContext(js, { exports, require: (id) => { if (id in mocks) return mocks[id]; throw new Error(id); }, structuredClone, DOMException, AbortController, performance, setTimeout, clearTimeout });
   return exports;
 }
-const snapshot = load('src/pages/Kepler/thumbnail/capture-snapshot.ts', { '@kepler.gl/schemas': { KeplerGlSchema: { save: (v) => v } } });
+import * as ibge from '../src/pages/Kepler/components/maono-map-shell/ibge-id.ts';
+const snapshot = load('src/pages/Kepler/thumbnail/capture-snapshot.ts', { '../components/maono-map-shell/ibge-id.ts': ibge, '@kepler.gl/schemas': { KeplerGlSchema: { save: (v) => v } } });
+test('a miniatura convencional não pode copiar uma camada do IBGE ainda temporária', () => {
+  const ref = { nativeDatasetId: ibge.IBGE_ID, analysis: { dataset: 'setores' } };
+  const datasets = { [ibge.IBGE_ID]: { metadata: { maonoLab: ref } } };
+  assert.throws(() => snapshot.serializeProjectConfig({ visState: { datasets } }), { message: ibge.SAVE_BLOCKED });
+});
 const camera = { longitude: 1, latitude: 2, zoom: 4, pitch: 0, bearing: 0 };
 const saved = { config: { mapState: camera, visState: { layers: [], filters: [] } }, datasets: [] };
 

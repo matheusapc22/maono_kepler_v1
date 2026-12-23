@@ -38,7 +38,12 @@ export async function checkManagementAccess(env, org, user, permission, revision
 
   const { organization_users: members } = await managementColumns(env);
   const active = members.has("active") ? " AND (ou.active = 1 OR ou.active IS NULL)" : "";
+  // organizationPermissionAllows requires an explicit grant for these roles.
+  // Recheck it in the same snapshot as membership and denials. Revision
+  // digests still need the full list, ordinary reads only the requested right.
+  const needsGrant = Boolean(permission) && (user.role === "viewer" || user.role === "editor");
   const now = new Date().toISOString();
+  const params = revision ? [user.role, now] : needsGrant ? [now, permission] : [];
   const access = await getDb(env).prepare(`
     SELECT u.role, ou.access_level AS membership,
     (SELECT json_group_array(permission) FROM (
@@ -48,21 +53,30 @@ export async function checkManagementAccess(env, org, user, permission, revision
     (SELECT json_group_array(json_array(permission, scope_type)) FROM (
       SELECT permission, scope_type FROM role_permissions
       WHERE role = ? AND active = 1 AND scope_type IN ('organization','global')
-      ORDER BY permission,scope_type)) roleGrants,
+      ORDER BY permission,scope_type)) roleGrants` : ""}
+    ${revision || needsGrant ? `,
     (SELECT json_group_array(json_array(permission, organization_id, expires_at)) FROM (
       SELECT permission, organization_id, expires_at FROM user_permissions
       WHERE user_id = u.id AND (organization_id = o.id OR (organization_id IS NULL AND project_id IS NULL))
         AND active = 1 AND (expires_at IS NULL OR julianday(expires_at) > julianday(?))
+        ${revision ? "" : "AND permission = ?"}
       ORDER BY permission,organization_id,expires_at)) grants` : ""}
     FROM users u JOIN organizations o ON o.id = ? AND o.active = 1
     LEFT JOIN organization_users ou ON ou.user_id = u.id AND ou.organization_id = o.id${active}
     WHERE u.id = ? AND u.active = 1
-  `).bind(...(revision ? [user.role, now] : []), org, user.id).first();
+  `).bind(...params, org, user.id).first();
   if (!access || normalizeRole(access.role) !== user.role) throw forbidden();
   if (user.role !== "super_admin" && (
     Number(user.activeOrganizationId) !== Number(org) || !access.membership ||
     (permission && JSON.parse(access.denials).includes(permission))
   )) throw forbidden();
+  if (needsGrant) {
+    // A short grant can expire while the database request is in flight.
+    const receivedAt = Date.now();
+    const valid = JSON.parse(access.grants).some(([code, , expires]) =>
+      code === permission && (expires === null || Date.parse(expires) > receivedAt));
+    if (!valid) throw forbidden();
+  }
   return access;
 }
 

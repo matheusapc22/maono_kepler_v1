@@ -121,6 +121,56 @@ test('collector reads the compiled organization screen without any mutation or i
   expect(fixture.writes).toEqual([]); expect(JSON.stringify(evidence)).not.toMatch(/PRIVATE_|private@example/);
 });
 
+// Corrupt only this test's synthetic browser context after real UI navigation.
+// None of the positive cases installs history entries or supplies scope IDs.
+for (const change of ['org_id', 'org_tab', 'owner', 'missing entry', 'audit_event', 'rendered event'] as const) {
+  test(`collector rejects a foreign or missing Admin binding · ${change}`, async ({ page }) => {
+    const audit = change === 'audit_event' || change === 'rendered event';
+    const fixture = await setup(page, { audit });
+    const caseId = audit ? 'recovery_query' : 'save_success';
+    await install(page, [caseId]);
+    await page.evaluate(({ audit, change }) => {
+      const scope = JSON.stringify(['1', audit ? '11' : null, audit ? 'audit' : 'organizations']);
+      const key = 'maono:query:admin:' + scope + ':' + history.state.usr.adminEntry;
+      const raw = sessionStorage.getItem(key);
+      if (!raw) throw Error('Synthetic Admin history entry missing');
+      if (change === 'missing entry') return sessionStorage.removeItem(key);
+      if (change === 'owner') return sessionStorage.setItem('maono:query:owner', '2');
+      if (change === 'rendered event') {
+        const event = document.querySelector('.audit-technical dd');
+        if (!event || event.textContent !== '1') throw Error('Synthetic audit detail missing');
+        event.textContent = '9';
+        return;
+      }
+      const query = new URLSearchParams(raw);
+      query.set(change, change === 'org_tab' ? 'people' : change === 'org_id' ? '12' : 'frame:9');
+      sessionStorage.setItem(key, query.toString());
+    }, { audit, change });
+    await expect(collector(page, 'begin', caseId)).rejects.toThrow(/ORG_UI_SCOPE_CHANGED/);
+    await expect(collector(page, 'export')).rejects.toThrow(/ORG_COLLECTOR_INVALIDATED/);
+    expect(fixture.writes).toEqual([]);
+  });
+}
+
+test('changing history entry during recording invalidates evidence even with identical organization data', async ({ page }) => {
+  const fixture = await setup(page);
+  await install(page, ['save_success']);
+  await collector(page, 'begin', 'save_success');
+  await page.evaluate(() => {
+    const prefix = 'maono:query:admin:' + JSON.stringify(['1', null, 'organizations']) + ':';
+    const original = sessionStorage.getItem(prefix + history.state.usr.adminEntry);
+    if (!original) throw Error('Synthetic Admin history entry missing');
+    const adminEntry = crypto.randomUUID();
+    sessionStorage.setItem(prefix + adminEntry, original);
+    history.replaceState({ ...history.state, usr: { ...history.state.usr, adminEntry } }, '');
+  });
+  await expect.poll(async () => {
+    try { await collector(page, 'export'); return false; }
+    catch (error) { return String(error).includes('ORG_COLLECTOR_INVALIDATED'); }
+  }).toBe(true);
+  expect(fixture.writes).toEqual([]);
+});
+
 for (const error of [false, true]) test(`actual ${error ? 'error' : 'success'} flow produces measured mounted loading, corner toast and correlated domain evidence`, async ({ page }, testInfo) => {
   const fixture = await setup(page, { error });
   const dialog = page.getByRole('dialog', { name, exact: true });

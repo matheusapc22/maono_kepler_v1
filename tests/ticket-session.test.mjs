@@ -39,6 +39,32 @@ test("Central reuses empty data and separates calendar accumulation from a list 
   assert.equal(savedTicketResult(cache, filters, "list", 25), undefined);
 });
 
+test("a missing offset page evicts this query's pages and saved views without clearing other filters or UI", async t => {
+  const cache = new SectionCache("local");
+  const other = { ...filters, q: "outro" };
+  const response = (number, total) => ({
+    ...page(null),
+    pagination: { ...page(null).pagination, page: number, limit: 10, total, totalPages: Math.ceil(total / 10) },
+  });
+  const responses = [response(1, 21), response(2, 21), response(1, 2), response(3, 9), response(1, 9)];
+  const api = t.mock.method(globalThis, "fetch", async () => Response.json(responses.shift()));
+  const read = (number, query = filters) => readTicketPage(cache, 1, query, number, { limit: 10 });
+  const first = await read(1);
+  rememberTicketResult(cache, filters, "list", first);
+  const second = await read(2);
+  const otherFirst = await read(1, other);
+  cache.put("ui:ticket-size", 10);
+  assert.equal(await read(2), second);
+  assert.equal((await read(3)).pagination.totalPages, 1);
+  assert.equal(savedTicketResult(cache, filters, "list", 10), undefined);
+  assert.equal(await read(1, other), otherFirst);
+  assert.equal(cache.peek("ui:ticket-size"), 10);
+  const fresh = await read(1);
+  assert.equal(fresh.pagination.total, 9);
+  assert.equal(await read(1), fresh);
+  assert.equal(api.mock.callCount(), 5);
+});
+
 test("Central refreshes an expired snapshot and partitions queue pages by snapshot", async t => {
   const cache = new SectionCache("local");
   let response = page("old", "2000-01-01T00:00:00Z");
@@ -55,6 +81,61 @@ test("Central refreshes an expired snapshot and partitions queue pages by snapsh
   response = page("changed");
   assert.equal((await column("open", "changed")).pagination.snapshot, "changed");
   assert.equal(api.mock.callCount(), 5);
+});
+
+for (const target of ["new list size", "queue with snapshot", "access denied"]) {
+  test(`late offset recovery does not cancel the active request: ${target}`, async t => {
+    const cache = new SectionCache("local");
+    const pending = [];
+    const api = t.mock.method(globalThis, "fetch", (_url, init) =>
+      new Promise(resolve => pending.push({ resolve, signal: init.signal })));
+    const stale = readTicketPage(cache, 1, filters, 3, { limit: 10 });
+    await new Promise(resolve => setImmediate(resolve));
+    const options = target === "queue with snapshot"
+      ? { limit: 25, queue: "open", snapshot: "frozen" } : { limit: 25 };
+    const active = readTicketPage(cache, 1, filters, 1, options);
+    const outcome = active.then(result => ({result}), error => ({error}));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pending.length, 2);
+    assert.equal(pending[1].signal.aborted, false);
+    const old = page(null);
+    pending[0].resolve(Response.json({
+      ...old, pagination: { ...old.pagination, page: 3, limit: 10, total: 9 },
+    }));
+    assert.equal((await stale).pagination.totalPages, 1);
+    const current = page(options.snapshot ?? null);
+    current.pagination.limit = 25;
+    pending[1].resolve(target === "access denied"
+      ? Response.json({ ok: false }, { status: 403 }) : Response.json(current));
+    const observed = await outcome;
+    assert.equal(pending[1].signal.aborted, false);
+    if (target === "access denied") {
+      assert.equal(observed.error?.status, 403);
+      assert.equal(savedTicketResult(cache, filters, "list", 25), undefined);
+    } else {
+      assert.deepEqual(observed.result, current);
+      assert.equal(await readTicketPage(cache, 1, filters, 1, options), observed.result);
+    }
+    assert.equal(api.mock.callCount(), 2);
+  });
+}
+
+test("a missing offset preserves a frozen queue and saved snapshot but clears stale ordinary pages", async t => {
+  const cache = new SectionCache("local");
+  const frozen = page("frozen");
+  const offset = page(null);
+  const missing = { ...offset, pagination: { ...offset.pagination, page: 3, limit: 10, total: 9 } };
+  const responses = [frozen, offset, missing, offset];
+  const api = t.mock.method(globalThis, "fetch", async () => Response.json(responses.shift()));
+  const queue = () => readTicketPage(cache, 1, filters, 1, { limit: 50, queue: "open", snapshot: "frozen" });
+  const first = await queue();
+  rememberTicketResult(cache, filters, "calendar", first);
+  const ordinary = await readTicketPage(cache, 1, filters, 1, { limit: 10 });
+  assert.equal((await readTicketPage(cache, 1, filters, 3, { limit: 10 })).pagination.page, 3);
+  assert.equal(savedTicketResult(cache, filters, "calendar", 50), first);
+  assert.equal(await queue(), first);
+  assert.notEqual(await readTicketPage(cache, 1, filters, 1, { limit: 10 }), ordinary);
+  assert.equal(api.mock.callCount(), 4);
 });
 
 test("Central never replays a foreign ticket, a denied read or a response superseded by a mutation", async t => {

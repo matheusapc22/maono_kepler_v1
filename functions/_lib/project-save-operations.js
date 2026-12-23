@@ -1,3 +1,5 @@
+import { assertLabDestination } from './lab-tiles-receipt.js';
+import { labSaveAccess } from './lab-tiles-catalog.js';
 import { normalizeRole } from './auth.js';
 import { isLocalStorageMode } from './local-storage.js';
 import { isInternalOrganizationFile } from './project-internal-files.js';
@@ -31,6 +33,7 @@ function safeCode(error) {
   const code = String(error?.code || 'PROJECT_SAVE_TEMPORARY_FAILURE');
   return /^[A-Z0-9_]{1,120}$/.test(code) ? code : 'PROJECT_SAVE_TEMPORARY_FAILURE';
 }
+function changesLab(domain) { return domain.labTilesVersion === 1 || domain.labTilesRemoved === true; }
 function domainOf(operation) { return JSON.parse(operation.domain_json || '{}'); }
 function scopeOf(operation) {
   return { organizationId: operation.organization_id, actorUserId: operation.actor_user_id, operationId: operation.operation_id };
@@ -112,6 +115,13 @@ async function authorization(db, env, operation) {
     if (!project?.active) throw failure('PROJECT_CONFIG_LIFECYCLE_BLOCKED');
   }
   const domain = operation.domain_json ? domainOf(operation) : operation.domain || {};
+  const lab = domain.labTilesVersion !== undefined || domain.labTilesRemoved !== undefined;
+  if (lab && (!changesLab(domain) || operation.kind !== 'update' ||
+      !(await labSaveAccess({ ...env, DB: db }, actor, project)))) {
+    throw failure('LAB_PROJECT_DENIED', 403);
+  }
+  if (project && operation.kind !== 'create')
+    await assertLabDestination({ ...env, DB: db }, project, domain);
   let importSource = null;
   if (domain.importFileId != null) {
     if (!(await can({ ...env, DB: db }, actor, 'admin.panel.access', context)).allowed) throw failure('PROJECT_SAVE_PERMISSION_REVOKED', 403);
@@ -126,7 +136,7 @@ async function authorization(db, env, operation) {
     }
   }
   const grants = await db.prepare(`SELECT expires_at FROM user_permissions WHERE user_id = ? AND active = 1
-    AND permission IN ('project.save','project.map.edit','project.create') AND expires_at IS NOT NULL`)
+    AND permission IN ('project.save','project.map.edit','project.create'${lab ? ",'project.view','organization.projects.geojson.view'" : ""}) AND expires_at IS NOT NULL`)
     .bind(actor.id).all();
   const expirations = (grants.results || []).map(row => Date.parse(row.expires_at)).filter(value => Number.isFinite(value) && value > Date.now());
   return { generation: Number(generation.version), actor, project, importSource, validUntil: expirations.length ? Math.min(...expirations) : Number.MAX_SAFE_INTEGER };
@@ -166,6 +176,8 @@ export async function registerProjectSaveOperation(env, options) {
   if (String(env?.PROJECT_DURABLE_SAVE_V1).toLowerCase() !== 'true') throw failure('PROJECT_DURABLE_SAVE_PAUSED', 503);
   const candidate = { actor_user_id: actorId, organization_id: organizationId, project_id: projectId, kind, domain: immutableDomain };
   const auth = await authorization(db, env, candidate);
+  if (changesLab(domain) && Number(auth.project?.config_revision) !== expected)
+    throw failure('PROJECT_CONFIG_REVISION_CONFLICT');
   const id = crypto.randomUUID();
   try {
     const inserted = await db.prepare(`INSERT INTO project_save_operations (
@@ -174,11 +186,13 @@ export async function registerProjectSaveOperation(env, options) {
       schema_version, content_type, config_version, dataset_count, domain_json, reservation_id, quota_reservation_id)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
       WHERE EXISTS (SELECT 1 FROM project_save_authorization_generation WHERE id = 1 AND version = ?)
-        AND ${NOW_SQL} < ? RETURNING *`).bind(id, organizationId, actorId, operationId, projectId, target, kind, expected,
+        AND ${NOW_SQL} < ?
+        ${changesLab(domain) ? 'AND EXISTS (SELECT 1 FROM projects WHERE id = ? AND organization_id = ? AND config_revision = ?)' : ''}
+        RETURNING *`).bind(id, organizationId, actorId, operationId, projectId, target, kind, expected,
       digest, manifest.checksumAlgorithm, manifest.checksum, manifest.sizeBytes, manifest.serializationVersion,
       manifest.schemaName, manifest.schemaVersion, manifest.contentType, manifest.configVersion, manifest.datasetCount,
       JSON.stringify(stable(immutableDomain)), domain.reservationId ?? null, domain.quotaReservationId ?? null,
-      auth.generation, auth.validUntil).first();
+      auth.generation, auth.validUntil, ...(changesLab(domain) ? [projectId, organizationId, expected] : [])).first();
     if (!inserted) throw failure('PROJECT_SAVE_AUTHORIZATION_CHANGED');
     return inserted;
   } catch (error) {
@@ -233,7 +247,9 @@ export async function acquireProjectSaveUpload(env, { operation, owner = crypto.
   let current = await reload(db, operation);
   if (!current) throw failure('PROJECT_SAVE_OPERATION_NOT_FOUND', 404);
   if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
-  await authorization(db, env, current);
+  const uploadAuth = await authorization(db, env, current);
+  if (changesLab(domainOf(current)) && Number(uploadAuth.project?.config_revision) !== Number(current.expected_config_revision))
+    return finalizeWithoutPublication(db, current, 'CONFLICT', 'PROJECT_CONFIG_REVISION_CONFLICT', current.state);
   if (current.state === 'RECEIVING' && Number(current.lease_until) <= Date.now()) {
     current = await recoverProjectSaveUpload(env, { operation: current, recoverPayload });
     if (current.payload_stored_at || PROJECT_SAVE_TERMINAL_STATES.has(current.state)) return current;
@@ -382,6 +398,10 @@ async function publish(db, env, operation, auth) {
           AND o.lease_epoch = ? AND o.lease_owner = ? AND o.lease_until > ${NOW_SQL} AND o.storage_ref = ?)
         AND EXISTS (SELECT 1 FROM project_save_authorization_generation WHERE id = 1 AND version = ?)
         AND ${NOW_SQL} < ?
+        ${changesLab(domain) ? `AND EXISTS (SELECT 1 FROM user_permissions g
+          WHERE g.user_id = ? AND g.organization_id = projects.organization_id AND g.project_id IS NULL
+            AND g.permission = 'organization.projects.geojson.view' AND g.active = 1
+            AND (g.expires_at IS NULL OR julianday(g.expires_at) > julianday('now')))` : ''}
         AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1)
         AND EXISTS (SELECT 1 FROM organizations g WHERE g.id = ? AND g.active = 1)`)
       .bind(nextRevision, operation.checksum, operation.checksum_algorithm, operation.storage_provider, operation.storage_ref,
@@ -390,7 +410,7 @@ async function publish(db, env, operation, auth) {
         ...Array(4).fill(operation.kind === 'legacy-promotion' ? 1 : 0), activate ? 1 : 0,
         activate ? 1 : 0, activate ? 1 : 0, operation.id, project.id, operation.organization_id, operation.expected_config_revision,
         project.lifecycle_state, project.lifecycle_version, project.active, project.dropbox_root_path, project.default_config_file, project.organization_file_id, operation.id, operation.lease_epoch, operation.lease_owner,
-        operation.storage_ref, auth.generation, auth.validUntil, auth.actor.id, operation.organization_id),
+        operation.storage_ref, auth.generation, auth.validUntil, ...(changesLab(domain) ? [auth.actor.id] : []), auth.actor.id, operation.organization_id),
     guard(db),
     db.prepare(`INSERT INTO project_config_revisions (project_id, revision, status, checksum_algorithm, checksum,
       storage_provider, storage_ref, storage_provider_version, storage_provider_hash, schema_name, schema_version, size_bytes,

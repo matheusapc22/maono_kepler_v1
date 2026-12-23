@@ -41,7 +41,7 @@ Resposta (`POST /api/organizations/{id}/tickets/{ticketId}/messages`, header de 
 {"kind":"response","body":"Orientação revisada para o cenário sintético.","attachmentIds":[]}
 ```
 
-Exportação (`POST /api/organizations/{id}/tickets/exports`, permissões `ticket.view` e `export.create`, readiness/limites aprovados):
+Para criar uma exportação, use `POST /api/organizations/{id}/tickets/exports` com as permissões da tabela abaixo e os limites aprovados.
 
 ```json
 {"idempotencyKey":"cc18-export-intent-001","from":"2026-09-01T00:00:00Z","to":"2026-09-28T00:00:00Z","asOf":"2026-09-29T00:00:00Z","report":"backlog"}
@@ -49,13 +49,34 @@ Exportação (`POST /api/organizations/{id}/tickets/exports`, permissões `ticke
 
 Resposta202 apenas cria o trabalho. Consultar estado e baixar quando pronto; reautorizar no download. `from < to <= asOf`, janela máxima366 dias, sem futuro. Relatórios incidentes/causas exigem CC13. Corpo até4096 bytes. Retry usa a rota específica com `idempotencyKey` no corpo.
 
-## Paginação, limites e erros
+## Acesso às exportações
 
-O detalhe com `view=workspace` pode incluir a primeira página de histórico. Consulte `GET /api/organizations/{id}/tickets/{ticketId}/timeline` se ela não vier. Para ler páginas anteriores, use `nextCursor` em `cursor` e mantenha o mesmo filtro (`all`, `messages` ou `changes`). Cada página contém até 50 itens por padrão e admite `limit` entre 1 e 100.
+O servidor exige `ticket.view` e as permissões específicas na mesma sessão e organização. O serviço confere também o titular e o acesso aos dados da exportação. Cada operação lista a combinação completa em `x-required-permissions`.
+
+| Operação | Permissões adicionais a `ticket.view` |
+| --- | --- |
+| Listar e consultar | `export.view` |
+| Criar e repetir | `export.create`, `export.view` e `export.download` |
+| Cancelar | `export.create` |
+| Baixar | `export.view` e `export.download` |
+
+O download revalida a sessão e o acesso aos dados ao longo da transferência. Descarte o arquivo parcial em caso de interrupção. Para paginar a lista de exportações, envie o valor de `nextCursor` como `before`.
+
+## Histórico do chamado
+
+Use `GET /api/organizations/{id}/tickets/{ticketId}?view=workspace` para receber a primeira página de `timeline` junto do detalhe. Nesse modo, `events` e `conversation.messages` ficam vazios. O campo `capabilities` indica as ações e recursos disponíveis. Se apenas o histórico ficar indisponível, o detalhe pode chegar sem `timeline`. Use a consulta dedicada para tentar novamente.
+
+O caminho `GET /api/organizations/{id}/tickets/{ticketId}/timeline` exige `ticket.view` e acesso ao chamado. A audiência de cada item é verificada antes da paginação. O filtro `filter` aceita `all` (padrão), `messages` ou `changes`. O limite `limit` vai de 1 a 100 e o padrão é 50. Cada página apresenta os itens em ordem cronológica. Enquanto `hasMore` for verdadeiro, envie `nextCursor` em `cursor` para receber itens anteriores, mantendo usuário, organização, chamado e filtro.
+
+Parâmetros desconhecidos ou repetidos e cursores inválidos retornam 400. Se o acesso ou o histórico mudar durante a leitura e o servidor retornar 409, reinicie a consulta sem cursor. A resposta é privada e omite os metadados das correções de eventos.
+
+## Paginação, limites e erros
 
 Cursors são opacos e pertencem ao filtro/contexto. Não trocar org, ator ou filtros mantendo cursor anterior. Mensagens usam limit/cursor; notificações before/limit; casos/conhecimento after; exportações before. Consultar parâmetros do caminho e serviço indicado no OpenAPI. Totais autorizados não devem ser substituídos pelo tamanho da página.
 
-Upload:5 arquivos,80MiB cada,150MiB total incluindo reservas, chunks até8MiB. O POST em `/attachments` inicia a sessão via JSON; `/attachments/uploads` é somente GET. Usar PATCH no attachment legado para uma sessão resumível gera conflito; usar o endpoint da sessão. Nenhum arquivo ACTIVE antes de finalização verificada.
+O envio admite cinco arquivos de até 80 MiB cada, com 150 MiB no total incluindo reservas e blocos de até 8 MiB. O POST em `/attachments` inicia a sessão via JSON e exige `ticket.view` e acesso ao chamado para `ticket.comment`. Sem `draftId`, é preciso ter `ticket.create` ou `ticket.manage`. Para o envio retomável, a reserva sem rascunho também exige a permissão de comentário na organização. Com `draftId`, o servidor confere a autorização de escrita no rascunho.
+
+Use apenas GET em `/attachments/uploads`. O PATCH do anexo legado gera conflito para uma sessão retomável. Envie os blocos para o endereço da sessão. O arquivo pode atingir o estado ACTIVE somente depois da verificação final.
 
 400=conteúdo inválido;401=sessão;403/404=autorização/recurso;409=intenção/estado incompatível;412=token desatualizado;428=token ausente;413/429=limite;415=tipo;503=readiness/provedor. Os códigos variam por domínio. Não reduzir silenciosamente conteúdo, remover guard ou exibir SQL/caminho privado para contornar um erro.
 
@@ -87,4 +108,4 @@ Para regenerar somente a rota de revisão, atualizar `scripts/central-chamados/c
 
 ## Recuperação de aplicação durável
 
-O salvamento durável acrescenta `GET /api/projects/{slug}/change-requests/{id}/apply` para consultar estado/recibo com autorização atual do reviewer, sem alterar a organização ativa da sessão. O POST correspondente aceita o artefato aprovado, exige contrato de cliente 2 e pode responder 202 antes da publicação. A contagem atual é de 82 operações; o registro de execução original preserva as 81 existentes naquela data.
+O salvamento durável acrescenta `GET /api/projects/{slug}/change-requests/{id}/apply` para consultar estado/recibo com autorização atual do reviewer, sem alterar a organização ativa da sessão. O POST correspondente aceita o artefato aprovado, exige contrato de cliente 2 e pode responder 202 antes da publicação. O registro de execução original preserva as 81 operações existentes naquela data.

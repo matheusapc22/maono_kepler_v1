@@ -41,7 +41,8 @@ test('only redundant header count and four specified section subtitles are remov
   assert.doesNotMatch(panel, /const count = layers.length|<span>\{count\}/);
   assert.match(panel, /\{title\}/);
   assert.match(panel, /Camadas <span>\{layers.length\}<\/span>/);
-  assert.match(panel, /Filtros <span>\{filters.length\}<\/span>/);
+  assert.match(panel, /Filtros <span>\{displayed\.length\}<\/span>/);
+  assert.match(panel, /<FilterPanel\s+filters=\{displayed\}/);
   for (const text of ['Formato, opacidade e cor principal', 'Paletas, escalas e contorno', 'Tamanho dos símbolos e comportamento por zoom', 'Composição global do mapa', 'Colorir por coluna']) assert.ok(!style.includes(text));
   for (const text of ['Essencial', 'Aparência', 'Dimensão e agrupamento', 'Avançado']) assert.ok(style.includes(`<strong>${text}</strong>`));
   assert.match(style, /label="Colorir por"/);

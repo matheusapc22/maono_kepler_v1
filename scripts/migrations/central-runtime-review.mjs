@@ -3,7 +3,7 @@ import {sha256Text} from './production-migration-lib.mjs';
 
 const reviewFile = 'scripts/migrations/references/central-337-runtime.json';
 const modeFile = 'scripts/migrations/references/central-337-mode.txt';
-const reviewSha256 = '9e0560bf754a55ce8f3bf483d3aed1a4b536767e7a3b20063ba6a4f5204d8672';
+const reviewSha256 = '7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4';
 const digest = value => sha256Text(JSON.stringify(value));
 
 function drift(source) {

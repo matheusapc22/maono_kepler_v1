@@ -25,12 +25,13 @@ const projects: Project[] = Array.from({ length: 73 }, (_, index) => ({
   createdBy: { id: 1, name: "Operador de demonstração" }, thumbnailStatus: "MISSING",
 }));
 type RequestRecord = { method: string; path: string; query: string; body: string | null; organizationId: number };
+const isListPath = (path: string) => ["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path);
 type FixtureOptions = {
   catalog?: { revision: string; accessRevision: string; nextExpiryAt?: string | null; deny?: boolean; unavailable?: boolean };
   dataset?: Project[]; recentIds?: number[]; role?: string; deniedPermissions?: string[];
   userName?: string; userEmail?: string; organizationRoles?: Record<number, string>;
   failFavorite?: boolean | ((attempt: number) => boolean); beforeFavorite?: (attempt: number) => Promise<void>; beforeList?: (path: string) => Promise<void>;
-  failList?: () => boolean;
+  failList?: (path: string) => boolean;
   beforeOrganizationSwitch?: () => Promise<void>;
   failOrganizationSwitch?: () => boolean;
   organizations?: typeof organizations;
@@ -92,12 +93,12 @@ async function setup(page: Page, options: FixtureOptions = {}) {
       project.favorite = request.method() === "POST"; project.favorited = project.favorite;
       return route.fulfill({ json: { ok: true, project } });
     }
-    if (["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(path)) {
+    if (isListPath(path)) {
       // Always return the FULL endpoint set; no fake server paging/filtering.
       const snapshot = state.filter(item => item.organizationId === organizationId &&
         (path.endsWith("/favorites") ? item.favorite : path.endsWith("/recent") ? recentIds.includes(item.id) : true)).map(item => ({ ...item }));
       await options.beforeList?.(path);
-      if (options.failList?.()) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
+      if (options.failList?.(path)) return route.fulfill({ status: 403, json: { ok: false, error: { code: "AUTH_PERMISSION_DENIED", category: "AUTH", retryable: false } } });
       const catalog = path === "/api/projects" && options.catalog ? {
         ...options.catalog, recentIds: snapshot.filter(x => recentIds.includes(x.id)).map(x => x.id),
         favoriteIds: options.catalog.unavailable ? null : snapshot.filter(x => x.favorite).map(x => x.id),
@@ -177,7 +178,7 @@ const metadataTitle = "INFORMAÇÕES DO PROJETO";
 const metadataDialog = (page: Page) => page.getByRole("dialog", { name: metadataTitle, exact: true });
 const filters = (page: Page) => page.getByRole("form", { name: "Filtros de projetos" });
 const pagination = (page: Page) => page.getByRole("navigation", { name: "Paginação dos projetos" });
-const listRequests = (requests: RequestRecord[]) => requests.filter(item => ["/api/projects", "/api/projects/recent", "/api/projects/favorites"].includes(item.path));
+const listRequests = (requests: RequestRecord[]) => requests.filter(item => isListPath(item.path));
 async function openSection(page: Page, name: string) {
   await page.locator(".mm-sidebar-item").filter({ hasText: name }).click();
   await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible();
@@ -294,7 +295,19 @@ for (const name of ["Recentes", "Favoritos"]) {
     await expectCount(page, expected.length - 10, expected.length);
     expect(await titles(page)).toEqual(expected.slice(10).map(project => project.name));
     await expect(pagination(page).getByRole("button", { name: "Próxima página" })).toBeDisabled();
-    await openSection(page, "Todos os Projetos"); await expectCount(page, 10, 73);
+    // The session restores only the originating view's applied controls.
+    // The search changed in the sidebar, so start on its first matching page.
+    await openSection(page, "Todos os Projetos");
+    const inactive = projects.filter(project => !project.active);
+    await expectCount(page, 10, inactive.length);
+    await expect(filters(page).getByLabel("Buscar", { exact: true })).toHaveValue("");
+    await expect(filters(page).getByRole("combobox", { name: "Status", exact: true })).toHaveValue("inactive");
+    await expect(filters(page).getByRole("combobox", { name: "Ordenar por", exact: true })).toHaveValue("oldest");
+    expect(await titles(page)).toEqual(inactive.slice(0, 10).map(project => project.name));
+    await expect(pagination(page).getByRole("button", { name: "Página anterior" })).toBeDisabled();
+    await filters(page).getByRole("button", { name: "Limpar filtros", exact: true }).click();
+    await expectCount(page, 10, 73);
+    expect(await titles(page)).toEqual(projects.slice(-10).reverse().map(project => project.name));
     await expect(filters(page).getByRole("combobox", { name: "Status", exact: true })).toHaveValue("all");
     await expect(filters(page).getByRole("combobox", { name: "Ordenar por", exact: true })).toHaveValue("recent");
     expect(listRequests(requests).every(request => request.query === "")).toBe(true);
@@ -303,17 +316,25 @@ for (const name of ["Recentes", "Favoritos"]) {
   test(`${name}: loading and failure never restore the removed filter panel`, async ({ page }) => {
     const gate = deferred(); let fails = true;
     const endpoint = name === "Recentes" ? "/api/projects/recent" : "/api/projects/favorites";
-    const { requests } = await setup(page, { beforeList: path => path === endpoint ? gate.promise : Promise.resolve(), failList: () => fails });
-    await openSection(page, name);
-    await expect(page.locator(".mm-project-skeleton").first()).toBeVisible();
-    await expect(filters(page)).toHaveCount(0);
-    gate.resolve();
+    // The initial catalog lookup must succeed before exercising the legacy endpoint.
+    const { requests } = await setup(page, {
+      beforeList: path => path === endpoint ? gate.promise : Promise.resolve(),
+      failList: path => path === endpoint && fails,
+    });
+    await expectCount(page, 10, 73);
+    try {
+      await openSection(page, name);
+      await expect.poll(() => listRequests(requests).map(request => request.path)).toEqual(["/api/projects", endpoint]);
+      await expect(page.locator(".mm-project-skeleton").first()).toBeVisible();
+      await expect(filters(page)).toHaveCount(0);
+    } finally { gate.resolve(); }
     await expect(page.getByRole("heading", { name: "Não foi possível carregar os projetos" })).toBeVisible();
+    await expect(cards(page)).toHaveCount(0);
     await expect(filters(page)).toHaveCount(0);
     fails = false; await page.getByRole("button", { name: "Tentar novamente" }).click();
     await expectCount(page, 10, name === "Recentes" ? 13 : 11);
     await expect(filters(page)).toHaveCount(0);
-    expect(requests.filter(request => request.path === endpoint)).toHaveLength(2);
+    expect(listRequests(requests).map(request => request.path)).toEqual(["/api/projects", endpoint, endpoint]);
   });
 }
 
@@ -373,11 +394,14 @@ for (const name of ["Todos os Projetos", "Recentes", "Favoritos"]) {
 
 test("loading and list failure preserve the shell and retry the same endpoint", async ({ page }) => {
   const gate = deferred(); let fails = true;
-  await setup(page, { beforeList: () => gate.promise, failList: () => fails });
+  const { requests } = await setup(page, { beforeList: () => gate.promise, failList: () => fails });
   await expect(page.getByRole("heading", { name: "Todos os Projetos", exact: true, level: 1 })).toBeVisible();
   await expect(filters(page)).toBeVisible(); await expect(page.locator(".mm-project-skeleton").first()).toBeVisible();
   gate.resolve(); await expect(page.getByRole("heading", { name: "Não foi possível carregar os projetos" })).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+  expect(listRequests(requests).map(request => request.path)).toEqual(["/api/projects"]);
   fails = false; await page.getByRole("button", { name: "Tentar novamente" }).click(); await expectCount(page, 10, 73);
+  expect(listRequests(requests).map(request => request.path)).toEqual(["/api/projects", "/api/projects"]);
 });
 
 test("organization switch clears page/filter state and cannot show the previous organization's cards", async ({ page }) => {
@@ -669,7 +693,19 @@ test.describe("RF20 • Informações do projeto", () => {
 
   test("um único PATCH, fechamento após resposta, card atualizado, foco e persistência após recarga", async ({ page }) => {
     const gate = deferred();
-    const f = await edit(page, { beforeMetadata: async method => { if (method === "PATCH") await gate.promise; } });
+    const catalog = { revision: "v1", accessRevision: "a1" };
+    const recentIds: number[] = [];
+    const f = await edit(page, {
+      catalog, recentIds,
+      beforeMetadata: async method => { if (method === "PATCH") await gate.promise; },
+      metadataResponse: (method, snapshot) => {
+        if (method === "PATCH") {
+          catalog.revision = "v2";
+          recentIds.push(snapshot.id);
+        }
+        return snapshot;
+      },
+    });
     const name = "Mapa costeiro";
     const description = "Área norte\nÁrea sul";
     await f.title.fill(" Mapa   costeiro ");
@@ -696,12 +732,26 @@ test.describe("RF20 • Informações do projeto", () => {
       });
       expect(f.state[0].name).toBe(original.name);
       await expect(cards(page).locator("h2")).toHaveText(original.name);
+      expect(listRequests(f.requests)).toHaveLength(1);
     } finally { gate.resolve(); }
     await expect(f.dialog).toBeHidden();
     await expect(f.trigger).toBeFocused();
     await expect(cards(page).locator("h2")).toHaveText(name);
-    expect(listRequests(f.requests)).toHaveLength(1);
+    // A confirmed rename invalidates server-defined membership in Recentes.
+    // Require exactly one refresh, after the write, and reuse its result.
+    const readsAndEdits = () => f.requests
+      .filter(r => r.path === endpoint || isListPath(r.path))
+      .map(r => [r.method, r.path, r.organizationId, r.query]);
+    const sequence = [
+      ["GET", "/api/projects", 1, ""], ["GET", endpoint, 1, ""],
+      ["PATCH", endpoint, 1, ""], ["GET", "/api/projects", 1, ""],
+    ];
+    await expect.poll(readsAndEdits).toEqual(sequence);
     expect(f.state[0]).toMatchObject({ name, description, metadataVersion: 8, slug: original.slug, createdBy: original.createdBy });
+    await openSection(page, "Recentes");
+    await expectCount(page, 1, 1);
+    await expect(cards(page).locator("h2")).toHaveText(name);
+    expect(readsAndEdits()).toEqual(sequence);
     await page.reload();
     await f.open();
     await expect(f.title).toHaveValue(name);
@@ -711,6 +761,7 @@ test.describe("RF20 • Informações do projeto", () => {
     await expect(f.history).toContainText(/2.*out.*2026.*09:00/);
     await expect(f.save).toBeDisabled();
     expect(f.requests.filter(r => r.path === endpoint).map(r => r.method)).toEqual(["GET", "PATCH", "GET"]);
+    expect(readsAndEdits()).toEqual([...sequence, ["GET", "/api/projects", 1, ""], ["GET", endpoint, 1, ""]]);
   });
 
   for (const action of ["Cancelar", "X", "Esc"]) {

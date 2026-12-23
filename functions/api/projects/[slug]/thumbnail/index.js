@@ -7,7 +7,7 @@ import { getProjectPreviewState,normalizePreviewRevision,normalizePreviewStatus,
 import { readBoundedPreview,validatePreviewPng,previewError,MAX_PREVIEW_BYTES } from "../../../../_lib/project-preview-png.js";
 import { readPreviewJsonBody,previewArtifactFileName,previewStorageNotFound,uploadPreviewPayload } from "../../../../_lib/project-preview-payload.js";
 import { registerPreviewOperation,getPreviewOperation,publicPreviewOperation,acquirePreviewUpload,markPreviewPayloadStored,processPreviewOperation,
-  failPreviewUpload,failWaitingPreview,previewDatabase,verifyReadyPreviewReceipt } from "../../../../_lib/project-preview-operations.js";
+  failPreviewUpload,failWaitingPreview,previewDatabase,verifyReadyPreviewReceipt,authorizeLabPreviewRequest,usesLabLedger } from "../../../../_lib/project-preview-operations.js";
 
 function organization(project) { return project.organization_id ?? project.organizationId; }
 async function permission(env,request,user,project,action) {
@@ -42,6 +42,7 @@ async function handleGet({env,request},user,project) {
     fileName=imageRevision>0 ? getRevisionedPreviewFileNameFromConfigFile(state.default_config_file || 'config.kepler.json',imageRevision)
       : getPreviewFileNameFromConfigFile(state.default_config_file || 'config.kepler.json');
   }
+  const lab=await authorizeLabPreviewRequest(env,request,user,state,artifact,{image:true});
   const downloaded=await downloadDropboxBinaryFile(env,root,fileName);
   const bytes=await readBoundedPreview(downloaded.body,{expectedBytes:artifact?.size_bytes ?? null});
   const checked=await validatePreviewPng(bytes);
@@ -55,8 +56,10 @@ async function handleGet({env,request},user,project) {
   const freshUser=await requireSession(env,request), freshProject=await getAuthorizedProject(env,freshUser,project.slug);
   if (!freshProject || freshProject.id!==project.id || organization(freshProject)!==organization(project)) throw previewError('PROJECT_NOT_FOUND',404);
   await permission(env,request,freshUser,freshProject,'project.view');
+  if (lab && (freshUser.id!==user.id || snapshot(current)!==snapshot(state))) throw previewError('PROJECT_THUMBNAIL_REVISION_NOT_FOUND',404);
+  await authorizeLabPreviewRequest(env,request,freshUser,current,artifact,{image:true});
   const etag=`"png-${checked.imageChecksum}"`;
-  const headers={'Content-Type':'image/png','Cache-Control':'private, no-cache','ETag':etag,'Vary':'Cookie, Authorization',
+  const headers={'Content-Type':'image/png','Cache-Control':lab ? 'private, no-store' : 'private, no-cache','ETag':etag,'Vary':'Cookie, Authorization',
     'X-Content-Type-Options':'nosniff','X-Maono-Thumbnail-Revision':String(imageRevision)};
   if (artifact) headers['X-Maono-Thumbnail-Artifact']=artifact.id;
   const matches=(request.headers.get('If-None-Match') || '').split(',').map(s=>s.trim()).includes(etag);
@@ -73,6 +76,11 @@ async function findOperation(env,user,project,operationId) {
 async function handlePut({env,request},user,project) {
   const operationId=new URL(request.url).searchParams.get('operationId');
   let op=await findOperation(env,user,project,operationId);
+  if (usesLabLedger(env)) {
+    const state=await getProjectPreviewState(env,{projectId:project.id,organizationId:organization(project)});
+    if (!state) throw previewError('PROJECT_NOT_FOUND',404);
+    await authorizeLabPreviewRequest(env,request,user,state,op);
+  }
   if (op.state==='READY') {
     op=await verifyReadyPreviewReceipt(env,{operation:op});
     const freshUser=await requireSession(env,request), freshProject=await getAuthorizedProject(env,freshUser,project.slug);
@@ -113,8 +121,13 @@ export async function onRequest(context) {
     await permission(env,request,user,project,'project.save');
     if (request.method==='PUT') return await handlePut({...context,env},user,project);
     const body=await readPreviewJsonBody(request);
+    const operation=request.method==='PATCH' ? await findOperation(env,user,project,body?.operationId) : null;
+    if (usesLabLedger(env)) {
+      const state=await getProjectPreviewState(env,{projectId:project.id,organizationId:organization(project)});
+      if (!state) throw previewError('PROJECT_NOT_FOUND',404);
+      await authorizeLabPreviewRequest(env,request,user,state,operation);
+    }
     if (request.method==='POST') return envelope(await registerPreviewOperation(env,{actor:user,project,manifest:body?.manifest || body}),201);
-    const operation=await findOperation(env,user,project,body?.operationId);
     return envelope(await failWaitingPreview(env,{operation,errorCode:body?.errorCode}));
   } catch(error) {
     return errorResponse('Não foi possível processar a visualização deste projeto.',previewStorageNotFound(error) ? 404 : Number(error.status || 500),

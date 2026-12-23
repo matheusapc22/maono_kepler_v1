@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { restorePermissionManagerLoad } from "./helpers/lint-module-extraction-preservation.mjs";
+import { restorePermissionManagerLoad, restorePermissionManagerMount } from "./helpers/lint-module-extraction-preservation.mjs";
 import { apiErrorDiagnostic } from "../src/lib/error-contract.ts";
 import { normalizeUserError } from "../src/lib/user-error-catalog.ts";
 
@@ -104,10 +104,53 @@ test("both reads can be cancelled together without leaving an editable snapshot"
   assert.equal((await pending).status, "failed");
 });
 
+test("only the active permission dialog starts a read and its cleanup aborts it", async () => {
+  const source = read("src/components/access/OrganizationPermissionManager.tsx");
+  const start = source.indexOf("  useEffect(() => {\n    mounted.current = true;");
+  const end = source.indexOf("  }, [load]);", start);
+  assert.ok(start >= 0 && end > start);
+  let mount;
+  const inFlight = { current: null }, mounted = { current: false };
+  const reads = [];
+  vm.runInNewContext(source.slice(start, end + "  }, [load]);".length), {
+    queueMicrotask, inFlight, mounted,
+    useEffect: effect => { mount = effect; },
+    load: () => {
+      const controller = new AbortController();
+      reads.push(controller.signal);
+      inFlight.current = controller;
+    },
+  });
+  const retired = mount();
+  retired();
+  const active = mount();
+  await Promise.resolve();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].aborted, false);
+  active();
+  assert.equal(reads[0].aborted, true);
+  assert.equal(inFlight.current, null);
+  assert.equal(mounted.current, false);
+  mount()();
+  await Promise.resolve();
+  assert.equal(reads.length, 1);
+});
+
+test("the mount change alone reverses to the exact component at 46b1a48", () => {
+  const path = "src/components/access/OrganizationPermissionManager.tsx";
+  const source = read(path);
+  const restored = restorePermissionManagerMount(path, source);
+  assert.equal(createHash("sha256").update(restored).digest("hex"),
+    "8631e1900d9c8c2a74bf875d7f28a574c1c99bc19b1febb6fb949dbd99ce689b");
+  assert.throws(() => restorePermissionManagerMount(path, source + source), /exact permission manager mount/);
+  assert.throws(() => restorePermissionManagerMount(path, source.replace("if (active) void load();", "void load();")), /exact permission manager mount/);
+  assert.equal(restorePermissionManagerMount(path, source + "// drift"), restored + "// drift");
+});
+
 test("the reviewed modal change restores its predecessor exactly and detects unrelated edits", () => {
   const fixture = JSON.parse(read("tests/fixtures/permission-manager-load.json"));
   const path = "src/components/access/OrganizationPermissionManager.tsx";
-  const source = read(path);
+  const source = restorePermissionManagerMount(path, read(path));
   const restored = restorePermissionManagerLoad(path, source);
   assert.equal(createHash("sha256").update(restored).digest("hex"), fixture.baseHashes[path]);
   for (const { after } of fixture.changes[path]) {

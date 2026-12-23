@@ -1,6 +1,10 @@
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { QUINTILE_CATEGORY } from "../components/maono-map-shell/sector-classes.ts";
+import { colorView } from "./color-classes.ts";
+import { libraryColorSelection } from "./library-color-source.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
-import { layerStyleCompatibilityForType } from "./layer-style-management.ts";
+import { isIbgeColorField, layerStyleCompatibilityForType } from "./layer-style-management.ts";
 import type {
   KeplerEngineState,
   MapBasemapSnapshot,
@@ -182,7 +186,7 @@ function visualChannel(
   };
 }
 
-function layerCompatibility(type: string): MapLayerCompatibility {
+function layerCompatibility(type: string, sectors: boolean): MapLayerCompatibility {
   const normalized = type.toLocaleLowerCase();
   const pointLike = ["point", "cluster", "heatmap"].includes(normalized);
 
@@ -190,10 +194,10 @@ function layerCompatibility(type: string): MapLayerCompatibility {
     supportsColumns: ["point", "cluster", "heatmap", "geojson"].includes(
       normalized,
     ),
-    supportsFill: ["point", "cluster", "heatmap", "geojson", "polygon"].includes(
+    supportsFill: sectors || ["point", "cluster", "heatmap", "geojson", "polygon"].includes(
       normalized,
     ),
-    supportsStroke: ["point", "geojson", "polygon", "line", "arc"].includes(
+    supportsStroke: sectors || ["point", "geojson", "polygon", "line", "arc"].includes(
       normalized,
     ),
     supportsRadius: pointLike,
@@ -202,24 +206,57 @@ function layerCompatibility(type: string): MapLayerCompatibility {
   };
 }
 
-function layerStyle(layer: any): MapLayerStyle {
+export function layerStyleCompatibility(layer: unknown, datasets: unknown) {
+  const type = String(readValue(layer, "type") ?? "");
+  const dataId = readValue(readValue(layer, "config"), "dataId");
+  const dataset = typeof dataId === "string" ? readValue(datasets, dataId) : undefined;
+  return layerStyleCompatibilityForType(type, dataId, dataset);
+}
+
+// Only the two published bounds may leave the live dataset. Never infer
+// limits from the subset currently visible, the viewport or a saved filter.
+function sectorDomain(datasets: unknown, name: string | null): readonly [number, number] | undefined {
+  const dataset = readValue(datasets, IBGE_ID);
+  if (!name || !ibgeRef(dataset)) return;
+  const field = collectionToArray(readValue(dataset, "fields"))
+    .find(f => readValue(f, "name") === name);
+  const normalized = normalizedField(field);
+  if (!normalized || !isIbgeColorField(normalized)) return;
+  const limits = readValue(readValue(field, "filterProps"), "domain");
+  if (Array.isArray(limits) && limits.length === 2 && limits.every(Number.isFinite)
+    && limits[0] >= 0 && limits[0] < limits[1]) return [limits[0], limits[1]];
+}
+
+function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
   const config = toPlainRecord(readValue(layer, "config"));
   const visConfig = toPlainRecord(config.visConfig);
   const layerType = String(readValue(layer, "type") ?? "");
+  const sectors = layerType === "vectorTile" && config.dataId === IBGE_ID;
+  const colorField = normalizedFieldName(config.colorField ?? readValue(layer, "colorField"));
+  const library = layerType === "vectorTile" && !sectors ? libraryColorSelection(readValue(datasets, config.dataId), config.dataId) : undefined;
+  const classified = (v: unknown) => v === "quantile" || v === "quantize";
+  const fill = colorField && classified(config.colorScale) && colorView(config.colorDomain);
+  const stroke = config.strokeColorField && classified(config.strokeColorScale) && colorView(config.strokeColorDomain);
 
   return {
-    fillEnabled: visConfig.filled !== false,
+    ...(fill ? {colorView: fill} : {}),
+    ...(stroke ? {strokeColorView: stroke} : {}),
+    ...(library ? {libraryColorFields: Array.from(library.fields.keys())} : {}),
+    fillEnabled: sectors || visConfig.filled !== false,
     opacity: finiteNumber(visConfig.opacity, 0.8, 0, 1),
     color: normalizedColor(config.color),
-    colorField: normalizedFieldName(
-      config.colorField ?? readValue(layer, "colorField"),
-    ),
+    colorField,
+    ...(sectors && colorField ? {sectorDomain: sectorDomain(datasets, colorField)} : {}),
+    ...(sectors && readValue(visConfig.colorRange, "category") === QUINTILE_CATEGORY
+      ? {sectorMethod: "quintile" as const} : {}),
+    ...(sectors && readValue(visConfig.colorRange, "reversed") === true
+      ? {colorPaletteReversed: true} : {}),
     colorScale: normalizedColorScale(config.colorScale ?? visConfig.colorScale),
     colorPalette: normalizedPalette(visConfig.colorRange),
     colorPaletteId: normalizedPaletteId(visConfig.colorRange),
-    strokeEnabled:
-      visConfig.stroked === true || visConfig.outline === true,
-    strokeColor: normalizedColor(visConfig.strokeColor, DEFAULT_STROKE_COLOR),
+    strokeEnabled: visConfig.stroked === true || (!sectors && visConfig.outline === true),
+    strokeColor: normalizedColor(visConfig.strokeColor,
+      sectors ? normalizedColor(config.color) : DEFAULT_STROKE_COLOR),
     strokeColorField: normalizedFieldName(
       config.strokeColorField ?? readValue(layer, "strokeColorField"),
     ),
@@ -227,11 +264,10 @@ function layerStyle(layer: any): MapLayerStyle {
     strokeColorPalette: normalizedPalette(visConfig.strokeColorRange),
     strokeColorPaletteId: normalizedPaletteId(visConfig.strokeColorRange),
     strokeOpacity: finiteNumber(visConfig.strokeOpacity, 1, 0, 1),
-    strokeWidth: finiteNumber(
-      visConfig.thickness ?? visConfig.strokeWidth,
-      1,
-      0,
-    ),
+    // MVT uses strokeWidth in pixels and falls back to 1 when it is zero.
+    strokeWidth: sectors
+      ? finiteNumber(visConfig.strokeWidth || 1, 1, 0)
+      : finiteNumber(visConfig.thickness ?? visConfig.strokeWidth, 1, 0),
     pointRadius:
       visConfig.radius == null ? null : finiteNumber(visConfig.radius, 10, 0),
     radiusField: normalizedFieldName(
@@ -260,7 +296,7 @@ function layerStyle(layer: any): MapLayerStyle {
             ? null
             : finiteNumber(visConfig.radius, 20, 0)
           : finiteNumber(visConfig.heatmapRadius, 20, 0),
-    compatibility: layerStyleCompatibilityForType(layerType),
+    compatibility: layerStyleCompatibility(layer, datasets),
   };
 }
 
@@ -289,12 +325,14 @@ export function normalizeKeplerLayers(
   value: unknown,
   layerOrder?: unknown,
   selectedLayerId: string | null = null,
+  datasets?: unknown,
 ): MapLayerSummary[] {
   return orderedLayers(value, layerOrder).map((layer, order) => {
     const config = toPlainRecord(readValue(layer, "config"));
     const visConfig = toPlainRecord(config.visConfig);
     const id = layerId(layer);
     const type = String(readValue(layer, "type") || "layer");
+    const style = layerStyle(layer, datasets);
 
     return {
       id,
@@ -305,7 +343,7 @@ export function normalizeKeplerLayers(
       isVisible: config.isVisible !== false,
       dataIds: normalizedDataIds(config.dataId ?? readValue(layer, "dataId")),
       columns: layerColumns(config),
-      style: layerStyle(layer),
+      style,
       visualChannels: {
         color: visualChannel(layer, "colorField", config.colorScale ?? visConfig.colorScale),
         strokeColor: visualChannel(
@@ -316,7 +354,7 @@ export function normalizeKeplerLayers(
         size: visualChannel(layer, "sizeField", config.sizeScale ?? visConfig.sizeScale),
         height: visualChannel(layer, "heightField", config.heightScale ?? visConfig.heightScale),
       },
-      compatibility: layerCompatibility(type),
+      compatibility: layerCompatibility(type, type === "vectorTile" && style.compatibility.supported),
       structure: layerStructureForType(type),
     };
   });
@@ -465,7 +503,8 @@ export function normalizeKeplerDatasets(
       .map(normalizedField)
       .filter((field): field is MapDatasetField => Boolean(field));
 
-    const rowCount = datasetRowCount(dataset);
+    const territory = ibgeRef(dataset);
+    const rowCount = territory ? territory.count : datasetRowCount(dataset);
 
     const rawError = readValue(dataset, "error") ?? readValue(dataset, "loadError");
     const source =
@@ -481,7 +520,7 @@ export function normalizeKeplerDatasets(
       ),
       fields,
       rowCount,
-      filteredRowCount: datasetFilteredRowCount(dataset),
+      filteredRowCount: territory ? territory.count : datasetFilteredRowCount(dataset),
       source: source == null ? null : String(source),
       status: datasetStatus(dataset),
       error:
@@ -1191,6 +1230,8 @@ function visStateSlice(visState: any) {
   const layers = normalizeKeplerLayers(
     rawLayers,
     readValue(visState, "layerOrder"),
+    null,
+    readValue(visState, "datasets"),
   );
   const visibleLayerIds = layers
     .filter((layer) => layer.isVisible)

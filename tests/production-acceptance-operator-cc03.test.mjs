@@ -188,9 +188,16 @@ async function fixture(t, { intercept = null } = {}) {
     const execute = () => middleware({ ...context, next: () => route(context) });
     return intercept ? intercept({ path, method, options, execute, db, calls }) : execute();
   };
+  // Read only identifiers from this test's in-memory database. Never put
+  // correction metadata back into the HTTP response or the operator report.
+  const readCc03Correction = (organizationId, ticketId, id) => db.sqlite.prepare(`
+    SELECT id, organization_id AS organizationId, ticket_id AS ticketId,
+      corrects_event_id AS correctsEventId, json_extract(metadata, '$.eventId') AS metadataEventId
+    FROM ticket_events WHERE organization_id=? AND ticket_id=? AND id=? AND event_type='ticket.event.corrected'
+  `).get(organizationId, ticketId, id);
   const ctx = suiteContext({ baseUrl: 'https://synthetic.test', organizationId: 9, runId, profiles,
-    deps: { fetchImpl, onResourceJournal: async journal => journals.push(structuredClone(journal)) } });
-  return { db, ctx, calls, journals, fetchImpl };
+    deps: { fetchImpl, readCc03Correction, onResourceJournal: async journal => journals.push(structuredClone(journal)) } });
+  return { db, ctx, calls, journals, fetchImpl, readCc03Correction };
 }
 
 test('CC03 complete API journey uses real handlers/SQLite and preserves exactly one private closed ticket', async t => {
@@ -208,6 +215,11 @@ test('CC03 complete API journey uses real handlers/SQLite and preserves exactly 
   const events = f.db.rows('ticket_events');
   assert.equal(events.filter(row => row.event_type === 'ticket.created').length, 1);
   assert.equal(events.filter(row => row.event_type === 'ticket.event.corrected').length, 1);
+  const original = events.find(row => row.event_type === 'ticket.created');
+  const corrected = events.find(row => row.event_type === 'ticket.event.corrected');
+  assert.equal(corrected.corrects_event_id, original.id);
+  assert.equal(corrected.ticket_id, original.ticket_id);
+  assert.equal(corrected.organization_id, original.organization_id);
   assert.ok(f.db.rows('ticket_command_outbox').length > 0);
   assert.equal(f.journals[0].unknownCreation, true);
   assert.equal(f.journals.at(-1).cleanupVerified, true);
@@ -217,6 +229,45 @@ test('CC03 complete API journey uses real handlers/SQLite and preserves exactly 
   assert.equal(writes[1].path.endsWith('/access'), true, 'privatize immediately after create');
   assert.ok(writes.filter(row => row.method === 'PATCH').every(row => !JSON.parse(row.body).status));
 });
+
+test('CC03 never infers a correction link from a redacted API response alone', async t => {
+  const f = await fixture(t);
+  delete f.ctx.readCc03Correction;
+  await assert.rejects(run(f.ctx), /Correção não vinculada ao original/);
+  assert.equal(f.ctx.cases.some(row => row.id === 'CC03-CORRECTION'), false);
+  assert.deepEqual(await f.ctx.cleanup(), []);
+});
+
+test('CC03 rejects leaked correction metadata even when SQLite proves the link', async t => {
+  let inject = false;
+  const f = await fixture(t, { intercept: async request => {
+    const response = await request.execute();
+    if (request.path.endsWith('/corrections')) inject = true;
+    if (inject && request.method === 'GET' && /\/tickets\/\d+$/.test(request.path)) {
+      inject = false;
+      const body = await response.json();
+      body.events.find(row => row.type === 'ticket.event.corrected').metadata =
+        { eventId: body.events.find(row => row.type === 'ticket.created').id };
+      return Response.json(body);
+    }
+    return response;
+  } });
+  await assert.rejects(run(f.ctx), /Metadados da correção expostos/);
+  assert.deepEqual(await f.ctx.cleanup(), []);
+});
+
+for (const field of ['correctsEventId', 'metadataEventId', 'ticketId', 'organizationId', 'id', 'missing']) {
+  test(`CC03 rejects incorrect or absent correction evidence (${field})`, async t => {
+    const f = await fixture(t);
+    f.ctx.readCc03Correction = (...args) => {
+      const proof = f.readCc03Correction(...args);
+      return field === 'missing' ? null : { ...proof, [field]: proof[field] + 1 };
+    };
+    await assert.rejects(run(f.ctx), /Correção não vinculada ao original/);
+    assert.equal(f.ctx.cases.some(row => row.id === 'CC03-CORRECTION'), false);
+    assert.deepEqual(await f.ctx.cleanup(), []);
+  });
+}
 
 for (const suffix of ['/waits', '/reopen', '/events/']) test(`CC03 interruption at ${suffix} still closes via fresh ETag without deleting history`, async t => {
   let interrupted = false;
@@ -397,7 +448,7 @@ for (const scenario of ['success', 'suite-error', 'cleanup-error', 'stale-admiss
     const code = await main(['--mode', 'run', '--suite', recovering ? recovery.manifest.id : manifest.id, '--organization-id', '9', '--qa-user-ids', '5,11,7', '--expected-commit', sha, '--report', reportPath],
       { GITHUB_ACTOR: 'synthetic-owner', GITHUB_RUN_ATTEMPT: '1', MAONO_ACCEPTANCE_CC03_WINDOW_JSON: JSON.stringify(window),
         MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN: 'synthetic', MAONO_ACCEPTANCE_QA_CREDENTIALS_JSON: JSON.stringify(credentials) },
-      { fetchImpl, now: () => clock, sleep: async ms => { clock += ms; } });
+      { fetchImpl, readCc03Correction: f.readCc03Correction, now: () => clock, sleep: async ms => { clock += ms; } });
     const report = JSON.parse(await readFile(reportPath, 'utf8'));
     assert.equal(code, success ? 0 : 1, JSON.stringify(report.error));
     assert.equal(report.configurationRestored, true, JSON.stringify(report.restoreError));

@@ -4,6 +4,7 @@ import {
   histogramValueToRatio,
 } from "../../../engine-adapter/histogram-strategies.ts";
 import type { MapHistogramAxisScale, MapSmartHistogram } from "../../../engine-adapter/histogram-types.ts";
+import type { LibraryPlot } from "./useLibraryHistogram.ts";
 
 import {
   clampHistogramRange,
@@ -14,8 +15,10 @@ import {
 } from "./histogram-range.ts";
 
 type Props = {
-  histogram: MapSmartHistogram;
+  histogram: MapSmartHistogram | LibraryPlot;
+  integer?: boolean;
   selectedRange: Range | null;
+  outside?: boolean;
   editable: boolean;
   step: number;
   onRangeChange: (range: Range) => void;
@@ -50,7 +53,7 @@ function strategyLabel(histogram: MapSmartHistogram) {
   }
 }
 
-function valueLabel(value: number, temporal: boolean) {
+function valueLabel(value: number, temporal: boolean, digits = 2) {
   if (temporal) {
     return new Intl.DateTimeFormat("pt-BR", {
       dateStyle: "short",
@@ -59,13 +62,15 @@ function valueLabel(value: number, temporal: boolean) {
   }
 
   return new Intl.NumberFormat("pt-BR", {
-    maximumFractionDigits: 2,
+    maximumFractionDigits: digits,
   }).format(value);
 }
 
 export default function FilterHistogram({
   histogram,
   selectedRange,
+  integer = false,
+  outside = false,
   editable,
   step,
   onRangeChange,
@@ -78,6 +83,10 @@ export default function FilterHistogram({
   const domain = histogram.displayDomain ?? histogram.originalDomain;
   const maximum = Math.max(1, ...histogram.bins.map((bin) => bin.count));
   const temporal = histogram.axisScale === "time";
+  const library = histogram.source === "library" ? histogram : null;
+  const units = library?.unitNames ?? ["registro", "registros"];
+  const countLabel = (n: number) => n.toLocaleString("pt-BR") + " " + units[n === 1 ? 0 : 1];
+  const format = (value: number) => valueLabel(value, temporal, 7);
 
   useEffect(() => {
     if (!dragRef.current) currentRangeRef.current = selectedRange;
@@ -125,6 +134,7 @@ export default function FilterHistogram({
     histogram.axisScale,
   );
   const selectionLeft = Math.min(minimumRatio, maximumRatio) * 100;
+  const singleValue = activeDomain[0] === activeDomain[1];
   const selectionWidth = Math.max(0, maximumRatio - minimumRatio) * 100;
 
   function beginDrag(mode: HistogramDragMode, event: ReactPointerEvent<HTMLElement>) {
@@ -150,10 +160,17 @@ export default function FilterHistogram({
     setDragging(mode);
   }
 
-  function publishRange(next: Range) {
+  function publishRange(range: Range) {
+    // Translating the entire band returns fractional endpoints even for
+    // integer fields. Preview exactly the numbers that will be submitted.
+    const next: Range = integer ? [Math.round(range[0]), Math.round(range[1])] : range;
     const previous = currentRangeRef.current;
     currentRangeRef.current = next;
-    if (!previous || next[0] !== previous[0] || next[1] !== previous[1]) onRangeChange(next);
+    if (!previous || next[0] !== previous[0] || next[1] !== previous[1]) {
+      onRangeChange(next);
+      return next;
+    }
+    return null;
   }
 
   function updateDrag(event: ReactPointerEvent<HTMLDivElement>) {
@@ -184,7 +201,9 @@ export default function FilterHistogram({
     if (plotRef.current?.hasPointerCapture(event.pointerId)) {
       plotRef.current.releasePointerCapture(event.pointerId);
     }
-    onRangeCommit(next);
+    if (!library || next[0] !== drag.startRange[0] || next[1] !== drag.startRange[1]) {
+      onRangeCommit(next);
+    }
   }
 
   function keyboardHandle(mode: HistogramDragMode, event: ReactKeyboardEvent<HTMLElement>) {
@@ -193,109 +212,132 @@ export default function FilterHistogram({
     if (!next) return;
     event.preventDefault();
     event.stopPropagation();
-    publishRange(next);
-    onRangeCommit(next);
+    const changed = publishRange(next);
+    if (!library || changed) onRangeCommit(changed ?? next);
   }
 
   return (
-    <div className="maono-filter-histogram" aria-label="Histograma inteligente do filtro">
-      <header className="maono-filter-histogram__meta">
+    <div className="maono-filter-histogram" data-field={library?.field} data-state={library?.state}
+      aria-label={library ? `Distribuição de ${library.label} com os demais filtros` : "Distribuição com os demais filtros"}>
+      {histogram.source === "library" ? (
+        <header className="maono-filter-histogram__meta" aria-live="polite">
+          <span>{units[1].charAt(0).toLocaleUpperCase("pt-BR") + units[1].slice(1)} com os demais filtros</span>
+          {histogram.state === "ready" ? <strong>{countLabel(histogram.observedCount)}</strong> : null}
+          <small>{histogram.state === "error" ? "Não foi possível carregar a distribuição."
+            : histogram.state === "loading" ? "Carregando distribuição…"
+            : histogram.state === "waiting" ? "Aguardando a seleção…"
+            : !histogram.bins.length ? "Nenhum valor após os demais filtros."
+            : `Sem aplicar a faixa de ${histogram.label} · ${histogram.bins.length} ${histogram.bins.length === 1 ? "intervalo" : "intervalos"}`}</small>
+          {histogram.state === "error" &&
+            <button type="button" onClick={histogram.retry}>Tentar histograma novamente</button>}
+        </header>
+      ) : !histogram.bins.length ? (
+        <p className="maono-filter-editor__empty" role="status">
+          {histogram.fallbackReason ?? "Nenhum valor após os demais filtros."}
+        </p>
+      ) : <header className="maono-filter-histogram__meta">
         <span>
-          {strategyLabel(histogram)} · {histogram.bins.length} faixas
+          {strategyLabel(histogram)} · {histogram.bins.length} {histogram.bins.length === 1 ? "faixa" : "faixas"}
           {histogram.axisScale === "log-shifted" ? " · escala log" : ""}
         </span>
         <span>
           {histogram.quality === "sampled" && histogram.sampleSize
             ? `Amostra · ${histogram.sampleSize.toLocaleString("pt-BR")}`
-            : `${histogram.observedCount.toLocaleString("pt-BR")} valores`}
+            : countLabel(histogram.observedCount)}
         </span>
-      </header>
+      </header>}
 
-      <div
-        ref={plotRef}
-        className="maono-filter-histogram__plot"
-        data-dragging={dragging ?? undefined}
-        onPointerMove={updateDrag}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onLostPointerCapture={finishDrag}
-      >
+      {histogram.bins.length > 0 && <>
         <div
-          className="maono-filter-histogram__bars"
-          role="img"
-          aria-label={`Distribuição em ${histogram.bins.length} intervalos`}
+          ref={plotRef}
+          className="maono-filter-histogram__plot"
+          data-dragging={dragging ?? undefined}
+          onPointerMove={updateDrag}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onLostPointerCapture={finishDrag}
         >
-          {histogram.bins.length ? (
-            histogram.bins.map((bin, index) => {
-              const selected =
-                bin.end >= safeRange[0] && bin.start <= safeRange[1];
-              const height =
-                bin.count <= 0
-                  ? 0
-                  : Math.max(3, (bin.count / maximum) * 100);
+          <div
+            className="maono-filter-histogram__bars"
+            role="img"
+            aria-label={singleValue ? `Valor único de ${format(activeDomain[0])}`
+              : `Distribuição em ${histogram.bins.length} intervalos`}
+          >
+            {histogram.bins.map((bin, index) => {
+                const last = index === histogram.bins.length - 1;
+                const selected = !outside && (!last ? bin.end > safeRange[0] : bin.end >= safeRange[0]) &&
+                  bin.start <= safeRange[1];
+                const height =
+                  bin.count <= 0
+                    ? 0
+                    : Math.max(3, (bin.count / maximum) * 100);
 
-              return (
-                <span
-                  key={`${bin.start}-${bin.end}-${index}`}
-                  className={selected ? "is-selected" : ""}
-                  style={{ height: `${height}%` }}
-                  title={`${valueLabel(bin.start, temporal)} – ${valueLabel(bin.end, temporal)} · ${bin.count.toLocaleString("pt-BR")} registros`}
-                />
-              );
-            })
-          ) : (
-            <em>Nenhum valor após os demais filtros.</em>
-          )}
+                return (
+                  <span
+                    key={`${bin.start}-${bin.end}-${index}`}
+                    className={selected ? "is-selected" : ""}
+                    data-min={bin.start}
+                    data-max={bin.end}
+                    data-count={bin.count}
+                    style={{ height: `${height}%` }}
+                    title={`[${format(bin.start)}, ${format(bin.end)}${last ? "]" : ")"} · ${countLabel(bin.count)}`}
+                  />
+                );
+              })}
+          </div>
+
+          {!singleValue && <>
+            <div
+              className="maono-filter-histogram__selection"
+              hidden={outside}
+              style={{ left: `${selectionLeft}%`, width: `${selectionWidth}%` }}
+              onPointerDown={(event) => beginDrag("window", event)}
+              title="Arraste para mover o intervalo sem alterar sua largura visual"
+              role="slider"
+              tabIndex={editable ? 0 : -1}
+              aria-disabled={!editable}
+              aria-label="Intervalo selecionado do filtro"
+              aria-valuemin={activeDomain[0]}
+              aria-valuemax={activeDomain[1]}
+              aria-valuenow={safeRange[0]}
+              aria-valuetext={`${format(safeRange[0])} a ${format(safeRange[1])}`}
+              onKeyDown={(event) => keyboardHandle("window", event)}
+            />
+
+            <button
+              type="button"
+              className="maono-filter-histogram__handle is-minimum"
+              style={{ left: `${selectionLeft}%` }}
+              disabled={!editable}
+              role="slider"
+              aria-label="Limite mínimo do filtro"
+              aria-valuemin={activeDomain[0]}
+              aria-valuemax={safeRange[1]}
+              aria-valuenow={safeRange[0]}
+              onPointerDown={(event) => beginDrag("minimum", event)}
+              onKeyDown={(event) => keyboardHandle("minimum", event)}
+            />
+            <button
+              type="button"
+              className="maono-filter-histogram__handle is-maximum"
+              style={{ left: `${selectionLeft + selectionWidth}%` }}
+              disabled={!editable}
+              role="slider"
+              aria-label="Limite máximo do filtro"
+              aria-valuemin={safeRange[0]}
+              aria-valuemax={activeDomain[1]}
+              aria-valuenow={safeRange[1]}
+              onPointerDown={(event) => beginDrag("maximum", event)}
+              onKeyDown={(event) => keyboardHandle("maximum", event)}
+            />
+          </>}
         </div>
 
-        <div
-          className="maono-filter-histogram__selection"
-          style={{ left: `${selectionLeft}%`, width: `${selectionWidth}%` }}
-          onPointerDown={(event) => beginDrag("window", event)}
-          title="Arraste para mover o intervalo sem alterar sua largura visual"
-          role="slider"
-          tabIndex={editable ? 0 : -1}
-          aria-disabled={!editable}
-          aria-label="Intervalo selecionado do filtro"
-          aria-valuemin={activeDomain[0]}
-          aria-valuemax={activeDomain[1]}
-          aria-valuenow={safeRange[0]}
-          aria-valuetext={`${valueLabel(safeRange[0], temporal)} a ${valueLabel(safeRange[1], temporal)}`}
-          onKeyDown={(event) => keyboardHandle("window", event)}
-        />
-
-        <button
-          type="button"
-          className="maono-filter-histogram__handle is-minimum"
-          style={{ left: `${selectionLeft}%` }}
-          disabled={!editable}
-          role="slider"
-          aria-label="Limite mínimo do filtro"
-          aria-valuemin={activeDomain[0]}
-          aria-valuemax={safeRange[1]}
-          aria-valuenow={safeRange[0]}
-          onPointerDown={(event) => beginDrag("minimum", event)}
-          onKeyDown={(event) => keyboardHandle("minimum", event)}
-        />
-        <button
-          type="button"
-          className="maono-filter-histogram__handle is-maximum"
-          style={{ left: `${selectionLeft + selectionWidth}%` }}
-          disabled={!editable}
-          role="slider"
-          aria-label="Limite máximo do filtro"
-          aria-valuemin={safeRange[0]}
-          aria-valuemax={activeDomain[1]}
-          aria-valuenow={safeRange[1]}
-          onPointerDown={(event) => beginDrag("maximum", event)}
-          onKeyDown={(event) => keyboardHandle("maximum", event)}
-        />
-      </div>
-
-      <footer className="maono-filter-histogram__axis">
-        <span>{valueLabel(activeDomain[0], temporal)}</span>
-        <span>{valueLabel(activeDomain[1], temporal)}</span>
-      </footer>
+        <footer className="maono-filter-histogram__axis">
+          <span>{format(activeDomain[0])}</span>
+          {!singleValue && <span>{format(activeDomain[1])}</span>}
+        </footer>
+      </>}
 
       {histogram.source === "kepler-native" && histogram.fallbackReason ? (
         <small className="maono-filter-histogram__fallback">

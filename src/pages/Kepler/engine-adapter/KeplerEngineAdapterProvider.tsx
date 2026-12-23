@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import {
 } from "../map-panel/map-save-events.ts";
 import { emitMapPanelTelemetry } from "../map-panel/map-panel-telemetry.ts";
 import { useMapPanel } from "../map-panel/map-panel-context.ts";
+import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { createAnalysisLayerCommands } from "./analysis-layer-commands.ts";
 import { createKeplerEngineCommands } from "./commands.ts";
@@ -28,6 +30,8 @@ import {
   calculateNavigationBounds,
   fitNavigationTarget,
   hasEffectiveFilter,
+  interpolateMapFlight,
+  layerPanelInset,
   viewportNeedsFocus,
 } from "./map-navigation.ts";
 import {
@@ -45,6 +49,9 @@ import type {
 } from "./types.ts";
 
 import { KeplerEngineAdapterContext } from "./kepler-engine-adapter-context";
+import { FlightCamera, FlightCameraContext } from "./flight-camera";
+import { NATIONAL } from "../components/maono-map-shell/national";
+import { prepareSectorFlight, releaseSectorGrid, syncSectorCamera } from "../components/maono-map-shell/MaonoVectorTileLayer";
 
 type SaveRuntimeState = {
   status: Exclude<MapSaveStatus, "read-only">;
@@ -120,6 +127,10 @@ export function KeplerEngineAdapterProvider({
   const [lastFlightCancelReason, setLastFlightCancelReason] =
     useState<string | null>(null);
   const flightControllerRef = useRef<MapFlightController | null>(null);
+  const pendingFlight = useRef<{ abort: AbortController; launch: () => boolean; ready: boolean } | null>(null);
+  const [preparation, setPreparation] = useState<"idle" | "loading" | "ready">("idle");
+  const flightActive = flight.active || preparation !== "idle";
+  const camera = useMemo(() => new FlightCamera(), []);
   const contextRef = useRef(context);
   const focusBoundsRef = useRef<MapBounds | null>(null);
   const focusTargetRef = useRef<MapViewportSummary | null>(null);
@@ -141,12 +152,14 @@ export function KeplerEngineAdapterProvider({
   );
   const baseState = useSelector(selectEngineState);
   const rawMapState = useSelector(selectKeplerMapState);
+  const [territoryKey, setTerritoryRevision] = useState<string | null>(null);
+  const [panelInset, setPanelInset] = useState(0);
   const revisionHash = useMemo(() => {
     if (flight.active && revisionHashRef.current) {
       return revisionHashRef.current;
     }
-    return hashKeplerRevision(rawMapState);
-  }, [flight.active, rawMapState]);
+    return hashKeplerRevision(rawMapState, territoryKey);
+  }, [flight.active, rawMapState, territoryKey]);
   revisionHashRef.current = revisionHash;
   hasProjectRef.current = Boolean(context?.project);
 
@@ -165,10 +178,14 @@ export function KeplerEngineAdapterProvider({
     context?.mode ?? "none",
   ].join(":");
 
-  const effectiveFilterActive = useMemo(
-    () => hasEffectiveFilter(baseState.filters),
-    [baseState.filters],
-  );
+  // A remote selection changes without adding local Kepler rows or filters.
+  const sector = ibgeRef(rawMapState?.visState?.datasets?.[IBGE_ID]);
+  const sectorKey = JSON.stringify([sector?.mount, sector?.count, sector?.focusBounds,
+    sector?.filtered, sector && rawMapState?.visState?.splitMaps, sector && baseState.layers
+      .filter(layer => layer.dataIds.includes(IBGE_ID)).map(layer => layer.isVisible)]);
+  const sectorBounds = useMemo(() =>
+    calculateNavigationBounds(store.getState(), { territoryOnly: true }), [store, sectorKey]);
+  const effectiveFilterActive = hasEffectiveFilter(baseState.filters) || Boolean(sectorBounds && sector?.filtered);
   const focusBounds = useMemo(
     () =>
       calculateNavigationBounds(store.getState(), {
@@ -179,18 +196,19 @@ export function KeplerEngineAdapterProvider({
       baseState.filters,
       baseState.layers,
       effectiveFilterActive,
+      sectorKey,
       store,
     ],
   );
   const focusTarget = useMemo(
-    () => fitNavigationTarget(baseState.viewport, focusBounds),
-    [baseState.viewport, focusBounds],
+    () => fitNavigationTarget(baseState.viewport, focusBounds, { leftInsetPx: panelInset }),
+    [baseState.viewport, focusBounds, panelInset],
   );
   const focusNeedsAttention = useMemo(
     () =>
-      !flight.active &&
+      !flightActive &&
       viewportNeedsFocus(baseState.viewport, focusTarget),
-    [baseState.viewport, flight.active, focusTarget],
+    [baseState.viewport, flightActive, focusTarget],
   );
 
   focusBoundsRef.current = focusBounds;
@@ -223,25 +241,38 @@ export function KeplerEngineAdapterProvider({
       return flightControllerRef.current;
     }
 
+    let active = false;
+    const publish = (view: MapViewportSummary) => {
+      dispatch(wrapTo(KEPLER_MAP_ID, updateMap(viewportPatch(view))));
+    };
     const controller = new MapFlightController({
+      compensateInitialDelay: NATIONAL,
+      interpolate: NATIONAL ? interpolateMapFlight : undefined,
       onFrame(nextViewport) {
-        dispatch(
-          wrapTo(
-            KEPLER_MAP_ID,
-            updateMap(viewportPatch(nextViewport)),
-          ),
-        );
+        if (camera.move(nextViewport)) {
+          syncSectorCamera(nextViewport);
+          return;
+        }
+        // Split maps and renderers without a local camera use Kepler's store.
+        camera.release();
+        publish(nextViewport);
       },
       onStateChange(nextFlight) {
+        if (active === nextFlight.active) return;
+        active = nextFlight.active;
         setFlight(nextFlight);
       },
-      onComplete() {
+      onComplete(target) {
+        if (camera.release()) publish(target);
         setLastFlightCancelReason(null);
         emitFlightTelemetry("map_focus_flight_completed", {
           focusMode: focusFilteredRef.current ? "filtered" : "visible",
         });
       },
       onCancel(reason) {
+        const commit = reason !== "unmount" && reason !== "context-change";
+        const last = camera.release(commit);
+        if (last && commit) publish(last);
         setLastFlightCancelReason(reason);
         emitFlightTelemetry("map_focus_flight_cancelled", {
           focusMode: focusFilteredRef.current ? "filtered" : "visible",
@@ -249,6 +280,8 @@ export function KeplerEngineAdapterProvider({
         });
       },
       onError(error) {
+        const last = camera.release();
+        if (last) publish(last);
         setLastFlightCancelReason("error");
         emitFlightTelemetry("map_focus_flight_failed", {
           focusMode: focusFilteredRef.current ? "filtered" : "visible",
@@ -261,17 +294,35 @@ export function KeplerEngineAdapterProvider({
     });
     flightControllerRef.current = controller;
     return controller;
-  }, [dispatch, emitFlightTelemetry]);
+  }, [camera, dispatch, emitFlightTelemetry]);
 
   const cancelFlight = useCallback((reason: MapFlightCancelReason) => {
+    const pending = pendingFlight.current;
+    if (pending) {
+      pendingFlight.current = null;
+      pending.abort.abort();
+      releaseSectorGrid();
+      setPreparation("idle");
+      return true;
+    }
     return flightControllerRef.current?.cancel(reason) ?? false;
   }, []);
 
   const finishFlight = useCallback(() => {
+    if (pendingFlight.current) return cancelFlight("save");
     return flightControllerRef.current?.finish() ?? false;
+  }, [cancelFlight]);
+  const startPreparedFlight = useCallback(() => {
+    const pending = pendingFlight.current;
+    if (!pending?.ready) return false;
+    pendingFlight.current = null;
+    setPreparation("idle");
+    if (document.hidden || !pending.launch()) releaseSectorGrid();
+    return true;
   }, []);
+  const cancelFilterFlight = useCallback(() => { cancelFlight("loading"); }, [cancelFlight]);
 
-  const startFlight = useCallback((): KeplerCommandResult => {
+  const startFlight = useCallback((sectorsOnly = false): KeplerCommandResult => {
     if (!capabilities.focusMapData) {
       return {
         ok: false,
@@ -282,9 +333,17 @@ export function KeplerEngineAdapterProvider({
       };
     }
 
-    const start = stateRef.current?.viewport ?? baseState.viewport;
-    const target = focusTargetRef.current;
-    if (!start || !target || !focusBoundsRef.current) {
+    if (pendingFlight.current || (typeof document !== "undefined" && document.querySelector(".maono-territory-loading"))) {
+      return { ok: true, changed: false };
+    }
+    const start = camera.read(stateRef.current?.viewport ?? baseState.viewport);
+    const selection = calculateNavigationBounds(store.getState(), {territoryOnly: true});
+    const bounds = sectorsOnly ? selection : focusBoundsRef.current;
+    // The manual button must fly to the exact target used by its indicator.
+    const target = sectorsOnly
+      ? fitNavigationTarget(start, bounds, { leftInsetPx: layerPanelInset() })
+      : focusTargetRef.current;
+    if (!start || !target || !bounds) {
       return commandFailure(
         "A extensão geográfica do mapa ainda não está disponível.",
       );
@@ -294,24 +353,57 @@ export function KeplerEngineAdapterProvider({
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const duration = reduceMotion ? 0 : MAP_FLIGHT_DEFAULTS.durationMs;
-    setLastFlightCancelReason(null);
-    emitFlightTelemetry("map_focus_flight_started", {
-      focusMode: focusFilteredRef.current ? "filtered" : "visible",
-      sampled: focusBoundsRef.current.sampled,
-      reducedMotion: Boolean(reduceMotion),
-    });
-    ensureFlightController().start(start, target, duration);
-
-    return {
-      ok: true,
-      changed: true,
+    const controller = ensureFlightController();
+    if (controller.state.active) {
+      if (!sectorsOnly) return { ok: true, changed: false };
+      controller.cancel("context-change");
+    }
+    if ((sectorsOnly || (NATIONAL && selection)) && Math.abs(target.longitude - start.longitude) < 1e-8 &&
+      Math.abs(target.latitude - start.latitude) < 1e-8 && Math.abs(target.zoom - start.zoom) < 1e-5 &&
+      target.pitch === start.pitch && target.bearing === start.bearing) return { ok: true, changed: false };
+    const launch = () => {
+      setLastFlightCancelReason(null);
+      emitFlightTelemetry("map_focus_flight_started", {
+        focusMode: focusFilteredRef.current ? "filtered" : "visible",
+        sampled: bounds.sampled,
+        reducedMotion: Boolean(reduceMotion),
+      });
+      return controller.start(start, target, duration);
     };
+    if (NATIONAL && selection && !reduceMotion && !selectKeplerMapState(store.getState())?.mapState?.isSplit) {
+      const abort = new AbortController();
+      const drawing = prepareSectorFlight(target, abort.signal,
+        progress => interpolateMapFlight(start, target, progress));
+      if (drawing) {
+        const pending = { abort, launch, ready: false };
+        pendingFlight.current = pending;
+        setPreparation("loading");
+        void drawing.then(ok => {
+          if (pendingFlight.current !== pending) return;
+          if (!ok) {
+            cancelFlight("error");
+            return;
+          }
+          pending.ready = true;
+          setPreparation("ready");
+        });
+        return {ok: true, changed: true};
+      }
+    }
+    return {ok: true, changed: launch()};
   }, [
     baseState.viewport,
+    camera,
+    cancelFlight,
     capabilities.focusMapData,
     emitFlightTelemetry,
     ensureFlightController,
+    store,
   ]);
+
+  useLayoutEffect(() => {
+    cancelFlight("context-change");
+  }, [cancelFlight, sectorKey, capabilities.focusMapData]);
 
   const markClean = useCallback(() => {
     baselineHashRef.current = revisionHashRef.current;
@@ -362,11 +454,11 @@ export function KeplerEngineAdapterProvider({
   ]);
 
   useEffect(() => {
-    if (!flight.active || typeof document === "undefined") {
+    if (!flightActive || typeof document === "undefined") {
       return undefined;
     }
 
-    const canvas = document.querySelector(".mapboxgl-canvas");
+    const canvas = document.querySelector(".maono-kepler-viewport") ?? document.querySelector(".mapboxgl-canvas");
     if (!(canvas instanceof HTMLElement)) return undefined;
 
     const interrupt = (event: Event) => {
@@ -389,7 +481,7 @@ export function KeplerEngineAdapterProvider({
       canvas.removeEventListener("wheel", interrupt, true);
       canvas.removeEventListener("touchstart", interrupt, true);
     };
-  }, [cancelFlight, flight.active]);
+  }, [cancelFlight, flightActive]);
 
   useEffect(() => {
     if (typeof document === "undefined") return undefined;
@@ -413,8 +505,8 @@ export function KeplerEngineAdapterProvider({
     );
     if (button) {
       button.dataset.flightState = focusState;
-      button.setAttribute("aria-busy", flight.active ? "true" : "false");
-      button.setAttribute("aria-disabled", flight.active ? "true" : "false");
+      button.setAttribute("aria-busy", flightActive ? "true" : "false");
+      button.setAttribute("aria-disabled", flightActive ? "true" : "false");
     }
 
     return () => {
@@ -425,6 +517,7 @@ export function KeplerEngineAdapterProvider({
   }, [
     effectiveFilterActive,
     flight.active,
+    flightActive,
     focusBounds?.sampled,
     focusNeedsAttention,
   ]);
@@ -481,6 +574,8 @@ export function KeplerEngineAdapterProvider({
 
   useEffect(
     () => () => {
+      pendingFlight.current?.abort.abort();
+      pendingFlight.current = null;
       flightControllerRef.current?.dispose("unmount");
       flightControllerRef.current = null;
     },
@@ -551,8 +646,8 @@ export function KeplerEngineAdapterProvider({
   const commands = useMemo(
     () => ({
       ...baseCommands,
-      fitVisibleData: startFlight,
-      fitFilteredData: startFlight,
+      fitVisibleData: () => startFlight(),
+      fitFilteredData: (scope?: "sectors") => startFlight(scope === "sectors"),
       addGeoJsonLayer: (input: Parameters<typeof baseCommands.addGeoJsonLayer>[0]) =>
         input.transient
           ? analysisCommands.addGeoJsonLayer(input)
@@ -590,6 +685,8 @@ export function KeplerEngineAdapterProvider({
 
     return {
       ...baseState,
+      bounds: sectorBounds ? focusBounds : baseState.bounds,
+      filteredBounds: sectorBounds ? focusBounds : baseState.filteredBounds,
       mode: context?.mode ?? "viewer",
       capabilities,
       datasets,
@@ -608,6 +705,8 @@ export function KeplerEngineAdapterProvider({
     };
   }, [
     baseState,
+    sectorBounds,
+    focusBounds,
     baselineVersion,
     capabilities,
     context?.mode,
@@ -633,14 +732,22 @@ export function KeplerEngineAdapterProvider({
     () => ({
       state,
       commands,
+      cancelFilterFlight,
+      finishFlight,
+      flightActive,
+      preparingFlight: preparation === "loading",
+      startPreparedFlight,
       markClean,
+      setTerritoryRevision,
+      setPanelInset,
+      territoryRevision: territoryKey,
     }),
-    [commands, markClean, state],
+    [commands, cancelFilterFlight, finishFlight, flightActive, preparation, startPreparedFlight, markClean, state, territoryKey],
   );
 
   return (
     <KeplerEngineAdapterContext.Provider value={value}>
-      {children}
+      <FlightCameraContext.Provider value={camera}>{children}</FlightCameraContext.Provider>
     </KeplerEngineAdapterContext.Provider>
   );
 }

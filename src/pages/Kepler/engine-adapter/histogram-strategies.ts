@@ -6,6 +6,9 @@ import type {
 
 const MIN_BINS = 6;
 const MAX_BINS = 60;
+// Bound the quantile sort only. Every value contributes to the two
+// endpoints and to exactly one bin, including in a very sparse subset.
+const MAX_QUANTILE_VALUES = 50_000;
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(maximum, Math.max(minimum, value));
@@ -20,25 +23,6 @@ function quantile(sorted: readonly number[], probability: number) {
   const upper = Math.ceil(position);
   const weight = position - lower;
   return sorted[lower] * (1 - weight) + sorted[upper] * weight;
-}
-
-function normalizedDomain(
-  values: readonly number[],
-  requested: [number, number] | null,
-): [number, number] | null {
-  if (!values.length) return requested;
-
-  const observed: [number, number] = [values[0], values[values.length - 1]];
-  if (
-    requested &&
-    Number.isFinite(requested[0]) &&
-    Number.isFinite(requested[1]) &&
-    requested[1] > requested[0]
-  ) {
-    return requested;
-  }
-  if (observed[1] > observed[0]) return observed;
-  return [observed[0] - 0.5, observed[1] + 0.5];
 }
 
 function sturgesBinCount(sampleSize: number) {
@@ -83,6 +67,8 @@ export function histogramRatioToValue(
 ) {
   const normalized = clamp(ratio, 0, 1);
   const [minimum, maximum] = domain;
+  if (normalized === 0) return minimum;
+  if (normalized === 1) return maximum;
 
   if (scale === "log-shifted") {
     const transformedMaximum = shiftedLogTransform(maximum, minimum);
@@ -130,7 +116,7 @@ function numericBinCount(
     };
   }
 
-  const sorted = Array.from(transformed).sort((a, b) => a - b);
+  const sorted = transformed;
   const q1 = quantile(sorted, 0.25);
   const q3 = quantile(sorted, 0.75);
   const iqr = q3 - q1;
@@ -157,21 +143,21 @@ function buildUniformBins(
   scale: MapHistogramAxisScale,
 ): MapFilterHistogramBin[] {
   const safeCount = Math.max(1, count);
-  const bins = Array.from({ length: safeCount }, () => 0);
+  const edges = Array.from({ length: safeCount + 1 }, (_, i) => histogramRatioToValue(i / safeCount, domain, scale));
+  const bins = Array.from({ length: safeCount }, (_, i) => ({ start: edges[i], end: edges[i + 1], count: 0 }));
   const [minimum, maximum] = domain;
 
   for (const value of values) {
-    if (value < minimum || value > maximum) continue;
+    if (!Number.isFinite(value) || value < minimum || value > maximum) continue;
     const ratio = histogramValueToRatio(value, domain, scale);
-    const index = Math.min(safeCount - 1, Math.max(0, Math.floor(ratio * safeCount)));
-    bins[index] += 1;
+    let index = Math.min(safeCount - 1, Math.max(0, Math.floor(ratio * safeCount)));
+    // Match displayed half-open boundaries despite inverse log rounding.
+    while (index > 0 && value < edges[index]) index--;
+    while (index < safeCount - 1 && value >= edges[index + 1]) index++;
+    bins[index].count++;
   }
 
-  return bins.map((countValue, index) => {
-    const start = histogramRatioToValue(index / safeCount, domain, scale);
-    const end = histogramRatioToValue((index + 1) / safeCount, domain, scale);
-    return { start, end, count: countValue };
-  });
+  return bins;
 }
 
 const TIME_INTERVALS = [
@@ -205,26 +191,32 @@ export type HistogramBuildResult = {
 
 export function buildAdaptiveHistogram(
   rawValues: readonly number[],
-  requestedDomain: [number, number] | null,
+  _originalDomain: [number, number] | null,
   temporal: boolean,
 ): HistogramBuildResult {
-  const values = rawValues.filter(Number.isFinite).sort((a, b) => a - b);
-  if (!values.length) {
+  let min = Infinity, max = -Infinity, count = 0;
+  for (const value of rawValues) {
+    if (!Number.isFinite(value)) continue;
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+    count++;
+  }
+  if (!count) {
     return {
       bins: [],
-      displayDomain: requestedDomain,
+      displayDomain: null,
       observedDomain: null,
       axisScale: temporal ? "time" : "linear",
       strategy: temporal ? "calendar" : "sturges",
     };
   }
 
-  const observedDomain: [number, number] = [values[0], values[values.length - 1]];
-  const displayDomain = normalizedDomain(values, requestedDomain);
-  if (!displayDomain) {
+  const observedDomain: [number, number] = [min, max];
+  const displayDomain = observedDomain;
+  if (min === max) {
     return {
-      bins: [],
-      displayDomain: null,
+      bins: [{ start: min, end: max, count }],
+      displayDomain,
       observedDomain,
       axisScale: temporal ? "time" : "linear",
       strategy: temporal ? "calendar" : "sturges",
@@ -234,7 +226,7 @@ export function buildAdaptiveHistogram(
   if (temporal) {
     return {
       bins: buildUniformBins(
-        values,
+        rawValues,
         displayDomain,
         temporalBinCount(displayDomain),
         "time",
@@ -246,22 +238,17 @@ export function buildAdaptiveHistogram(
     };
   }
 
-  if (observedDomain[0] === observedDomain[1]) {
-    return {
-      bins: [{ start: observedDomain[0], end: observedDomain[1], count: values.length }],
-      displayDomain,
-      observedDomain,
-      axisScale: "linear",
-      strategy: "sturges",
-    };
-  }
-
+  const finite = count === rawValues.length ? rawValues : rawValues.filter(Number.isFinite);
+  const values = count <= MAX_QUANTILE_VALUES ? Array.from(finite)
+    : Array.from({ length: MAX_QUANTILE_VALUES }, (_, i) =>
+        finite[Math.round(i * (count - 1) / (MAX_QUANTILE_VALUES - 1))]);
+  values.sort((a, b) => a - b);
   const axisScale = chooseNumericScale(values, displayDomain);
   const transformed = transformedValues(values, displayDomain, axisScale);
-  const { count, strategy } = numericBinCount(transformed);
+  const { count: binCount, strategy } = numericBinCount(transformed);
 
   return {
-    bins: buildUniformBins(values, displayDomain, count, axisScale),
+    bins: buildUniformBins(rawValues, displayDomain, binCount, axisScale),
     displayDomain,
     observedDomain,
     axisScale,

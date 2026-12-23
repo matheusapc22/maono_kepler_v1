@@ -1,0 +1,19 @@
+.maono-sector-area-overlay {
+  position: absolute;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  color: #ffe09c;
+}
+.maono-sector-area-overlay path {
+  fill: rgb(247 196 105 / 8%);
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 1px #0b121b);
+}
+.maono-sector-area-overlay circle {
+  fill: currentColor;
+  stroke: #142033;
+  stroke-width: 1.5;
+}

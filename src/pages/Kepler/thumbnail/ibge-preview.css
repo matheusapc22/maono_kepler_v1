@@ -1,0 +1,15 @@
+.maono-ibge-preview {
+  display:flex; align-items:center; gap:14px; position:fixed; z-index:100061;
+  right:calc(18px + env(safe-area-inset-right,0px)); bottom:calc(110px + env(safe-area-inset-bottom,0px));
+  max-width:min(430px,calc(100vw - 36px)); box-sizing:border-box;
+  padding:14px 16px; border:1px solid #38605b; border-radius:14px;
+  background:#101927; color:#f1f6fc; box-shadow:0 10px 28px #0005; font:14px/1.45 system-ui,sans-serif;
+}
+.maono-ibge-preview strong {font-weight:650;color:#77dac9}
+.maono-ibge-preview p {margin:3px 0 0;color:#e7edf4}
+.maono-ibge-preview img {border:1px solid #445368;border-radius:7px;object-fit:contain;max-width:36%;height:auto}
+.maono-ibge-preview button {background:transparent;color:inherit;border:0;cursor:pointer;font-size:21px;padding:4px 6px}
+.maono-ibge-preview button[data-retry-thumbnail] {margin-top:10px;color:#151b26;font-weight:650;font-size:13px;background:#f6c969;padding:8px 12px;border-radius:7px}
+.maono-ibge-preview button:focus-visible {outline:2px solid #82dcca;outline-offset:3px}
+.maono-ibge-preview[data-state="failed"] {border-color:#9a7943}
+@media(max-width:470px){.maono-ibge-preview{right:12px;max-width:calc(100vw - 24px);gap:8px;padding:12px;font-size:13px}}

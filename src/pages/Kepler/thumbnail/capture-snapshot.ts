@@ -1,3 +1,4 @@
+import { blocksIncompleteOutput, hasIbge, SAVE_BLOCKED } from "../components/maono-map-shell/ibge-id.ts";
 import { KeplerGlSchema } from "@kepler.gl/schemas";
 
 function fallbackDatasets(mapState: any) {
@@ -22,6 +23,7 @@ export function normalizeSavedKeplerConfig(rawSaved: any, mapState: any) {
 }
 
 export function serializeProjectConfig(mapState: any) {
+  if (hasIbge(mapState?.visState?.datasets)) throw new Error(SAVE_BLOCKED);
   return normalizeSavedKeplerConfig(KeplerGlSchema.save(mapState), mapState);
 }
 
@@ -36,6 +38,9 @@ export type ThumbnailSnapshot = {
  * immutable references, rather than copy all GeoJSON for a 960x540 preview.
  * Small camera/layer/filter metadata is copied once and never read live again. */
 export function prepareThumbnailSnapshot(_mapState: any, savedConfig: any): ThumbnailSnapshot {
+  if (blocksIncompleteOutput(_mapState?.visState?.datasets, savedConfig?.maono)) {
+    throw new Error("Miniatura indisponível para projetos com referência do IBGE.");
+  }
   // Capture may inspect only the serialized snapshot. The serializer's legacy
   // runtime fallback is not authority to invent missing saved camera/data here.
   const saved = normalizeSavedKeplerConfig(savedConfig, {});

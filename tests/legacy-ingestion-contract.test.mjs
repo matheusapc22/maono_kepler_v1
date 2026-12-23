@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
 import {tableFromArrays} from 'apache-arrow';
+import * as clusterStore from '../src/pages/Kepler/clustering/point-cluster-store.ts';
+import * as ibge from '../src/pages/Kepler/components/maono-map-shell/ibge-id.ts';
 
 const require=createRequire(import.meta.url);
 function compile(path){return ts.transpileModule(readFileSync(new URL(path,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;}
@@ -61,6 +63,9 @@ test('legacy sample routing accepts the current store without an obsolete routin
 // processors and external ingestion boundaries are explicit controlled doubles.
 function reducerFixture() {
   const f=actionsFixture(); const tasks=[]; const processorCalls=[]; const updaterCalls=[];
+  // Ingestion registers the vector layer, but must not render or request tiles.
+  class MaonoVectorTileLayer { constructor(){ throw new Error('Unexpected vector tile rendering'); } }
+  let mapPlugin;
   const initialMap={visState:{},uiState:{},mapState:{},mapStyle:{},providerState:{}};
   let applicationConfig={plugins:[]};
   const exports={};
@@ -72,7 +77,10 @@ function reducerFixture() {
     if(name==='@kepler.gl/ai-assistant')return {aiAssistantReducer:(state={})=>state};
     if(name==='@kepler.gl/constants')return {EXPORT_MAP_FORMATS:{HTML:'HTML'}};
     if(name==='@kepler.gl/processors')return {processGeojson:geojson,processRowObject:row,processArrowTable:arrow};
-    if(name==='@kepler.gl/reducers')return {__esModule:true,default:{initialState:()=>({plugin:()=>((state={map:initialMap})=>state)})},
+    if(name==='@kepler.gl/reducers')return {__esModule:true,default:{initialState:initial=>{
+      assert.equal(initial.visState.layerClasses.vectorTile,MaonoVectorTileLayer);
+      return {plugin:plugin=>{mapPlugin=plugin;return (state={map:initialMap})=>state;}};
+    }},
       combinedUpdaters:{addDataToMapUpdater:(state,action)=>{updaterCalls.push(action.payload);return state;}},
       uiStateUpdaters:{DEFAULT_MAP_CONTROLS:{mapLegend:{}},DEFAULT_EXPORT_MAP:{HTML:{}},addNotificationUpdater:(state,action)=>({...state,notification:action.payload})}};
     if(name==='@kepler.gl/schemas')return {__esModule:true,default:{parseSavedConfig:config=>structuredClone(config.config)}};
@@ -82,13 +90,32 @@ function reducerFixture() {
     if(name==='@kepler.gl/localization')return {LOCALE_CODES:{pt:'pt'}};
     if(name==='../actions')return f.actions;
     if(name==='../constants/default-settings')return {CLOUD_PROVIDERS_CONFIGURATION:{EXPORT_MAPBOX_TOKEN:''}};
+    if(name==='../clustering/point-cluster-store')return clusterStore;
+    if(name==='../components/maono-map-shell/ibge-id')return ibge;
+    if(name==='../components/maono-map-shell/MaonoVectorTileLayer')return {MaonoVectorTileLayer};
     if(name==='../clustering/point-cluster-adaptive-layer.ts')return {};
     if(name==='../utils/strings')return {generateHashId:()=> 'generated'};
     if(name==='./filter-enabled-compatibility.ts')return {reconcileFilterEnabledState:state=>state};
+    if(name==='./filtered-color-domains.ts')return {reconcileFilteredColors:state=>state};
+    if(name==='../clustering/filtered-aggregation.ts')return {aggregationLayerClasses:{}};
     throw new Error(`Unexpected dependency ${name}`);
   },structuredClone});
-  return {...f,reducer:exports.default,tasks,processorCalls,updaterCalls,setTable:table=>{applicationConfig={...applicationConfig,table};}};
+  return {...f,reducer:exports.default,mapPlugin,tasks,processorCalls,updaterCalls,setTable:table=>{applicationConfig={...applicationConfig,table};}};
 }
+test('legacy ingestion keeps native output available only for unprotected maps',t=>{
+  const f=reducerFixture();
+  const local={uiState:{currentModal:'exportMap'},visState:{datasets:{points:{}}}};
+  assert.equal(f.mapPlugin(local),local);
+  const mixed={...local,visState:{datasets:{points:{},[ibge.IBGE_ID]:{}}}};
+  assert.equal(f.mapPlugin(mixed).uiState.currentModal,null);
+  assert.equal(local.uiState.currentModal,'exportMap');
+  t.after(()=>clusterStore.loadPointClusterState(undefined));
+  clusterStore.loadPointClusterState({labTilesPanel:{version:1}});
+  assert.equal(f.mapPlugin(local).uiState.currentModal,null);
+  const state=f.reducer(undefined,{type:'INIT'});
+  f.reducer(state,f.actions.loadRemoteResourceSuccess(null,null,{},{info:{id:'local'},data:{fields:[],rows:[]}}));
+  assert.equal(f.tasks.length,1);
+});
 test('row and Arrow task adapters forward data unchanged and preserve sample map bounds',async()=>{
   for(const shape of ['object-row-table','arrow-table']){
     const f=reducerFixture(); let state=f.reducer(undefined,{type:'INIT'});

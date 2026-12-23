@@ -89,7 +89,13 @@ test("viewer carrega Kepler em readOnly e não recebe botão salvar", () => {
   assert.match(source.loader, /readOnly:\s*readOnly/);
   assert.match(source.loader, /context\?\.mode === "viewer"/);
   assert.match(source.save, /context\?\.capabilities\?\.saveMap/);
-  assert.match(source.save, /if \(!allowed\)\s*\{\s*return null/);
+  // A catalog prompt is only mounted on a draft without a project slug.
+  // An existing read-only project has no portal and no primary save action.
+  assert.match(source.save, /const catalogDraft = dock\?\.catalog\.status === "draft" && !projectSlug && !!context;/);
+  assert.match(source.save, /const catalogTarget = catalogDraft \? dock\?\.saveTarget : null;/);
+  assert.match(source.save, /const catalogAction = catalogTarget && createPortal\(/);
+  assert.match(source.save, /onClick=\{openFromCatalog\}\s+disabled=\{!allowed \|\| !mapState/);
+  assert.match(source.save, /if \(!allowed\) return catalogAction \?\? null;/);
   assert.match(source.save, /map_save_requested/);
   assert.match(source.save, /map_save_succeeded/);
   assert.match(source.save, /map_save_conflict/);
@@ -207,7 +213,7 @@ test("painel oferece busca, visibilidade, inspeção, estilo e filtros", () => {
   assert.equal((source.styleEditor.match(/<RangeControl/g) ?? []).length, 8);
   assert.match(source.styleEditor, /type="color"/);
   assert.match(source.styleEditor, /MAONO_LAYER_PALETTES/);
-  assert.match(source.inspector, /Modo de visualização/);
+  assert.match(source.inspector, /A aparência está em modo de visualização\./);
   assert.match(source.filters, /somente leitura/);
   assert.match(source.filters, /onRemove/);
   assert.match(source.filters, /onChangeValue/);
@@ -341,7 +347,7 @@ test("falhas aparecem no painel e viewer não recebe mutações proibidas", () =
   assert.match(source.panel, /capabilities\?\.duplicateLayer/);
   assert.match(source.panel, /capabilities\?\.removeLayer/);
   assert.match(source.panel, /capabilities\?\.reorderLayers/);
-  assert.match(source.inspector, /Modo de visualização/);
+  assert.match(source.inspector, /A aparência está em modo de visualização\./);
 
   for (const key of [
     "panel",

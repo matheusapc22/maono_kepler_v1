@@ -19,7 +19,7 @@ function pageKey(filters: TicketFilters, limit: number, page: number, queue?: st
   return ticketPrefix(filters) + JSON.stringify([queue, limit, page, queue || page > 1 ? snapshot : null]);
 }
 
-export function readTicketPage(
+export async function readTicketPage(
   cache: SectionCache,
   organization: string | number,
   filters: TicketFilters,
@@ -33,7 +33,7 @@ export function readTicketPage(
     Boolean(saved && options.snapshot && saved.pagination.snapshot !== options.snapshot);
   // The session, not the component, owns the fetch. Detaching a view must
   // not cancel an identical request that the next view can consume.
-  return cache.read(key, async signal => {
+  const result = await cache.read(key, async signal => {
     const response = await listTickets(organization, filters, page, signal, { ...options, includeUndated: true });
     if (!Array.isArray(response.tickets) || !response.pagination || !response.facets ||
         response.tickets.some(ticket => String(ticket.organizationId) !== String(organization))) {
@@ -41,6 +41,17 @@ export function readTicketPage(
     }
     return response;
   }, { force });
+  // A stale offset can finish after a new view starts reading the same
+  // filters. Evict stored offsets before recovery without cancelling that
+  // read (including a possible 403) or removing a frozen snapshot.
+  const { pagination } = result;
+  if (!pagination.snapshot && pagination.page > Math.max(1, pagination.totalPages)) {
+    cache.evictCached(ticketPrefix(filters), value => {
+      const savedPage = (value as { pagination?: TicketPagination } | null)?.pagination;
+      return Boolean(savedPage && !savedPage.snapshot);
+    });
+  }
+  return result;
 }
 
 export function rememberTicketResult(

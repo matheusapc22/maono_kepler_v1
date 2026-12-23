@@ -162,7 +162,7 @@ test('Dados Maõno and Arquivos expose Portuguese text and accessibility labels'
   await expect(sidebar(page).getByRole('tablist')).toHaveAccessibleName('Fontes de dados');
   await expect(sidebar(page).getByRole('searchbox', { name: 'Buscar fonte de dados', exact: true })).toHaveAttribute('placeholder', 'Buscar fonte de dados...');
   await expect(sidebar(page).getByRole('button', { name: 'Fechar painel', exact: true })).toBeVisible();
-  await expect(sidebar(page)).toContainText('Bases e dados oficiais disponibilizados pela Maõno.');
+  await expect(sidebar(page)).toContainText('Bases disponíveis para este projeto.');
   await expect(sidebar(page).getByRole('status')).toHaveText('Nenhuma fonte disponível no momento.');
   await tab(page, 'Arquivos').click();
   await expect(sidebar(page)).toContainText('Arraste e solte seus arquivos aqui');

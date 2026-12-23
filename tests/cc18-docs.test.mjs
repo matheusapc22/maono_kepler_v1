@@ -28,15 +28,42 @@ test('reviewed ETag responses document no-transform without weakening If-Match',
   if(method==='patch')assert.equal(operation.parameters.find(p=>p.name==='If-Match').required,true);
  }
 });
+test('workspace and paged history share the authorized timeline contract',()=>{
+ const root='/api/organizations/{id}/tickets/{ticketId}';
+ const detail=spec.paths[root].get;
+ const timeline=spec.paths[root+'/timeline'].get;
+ assert.deepEqual(detail.parameters.find(p=>p.name==='view').schema.enum,['workspace']);
+ const page=timeline.responses['200'].content['application/json'].schema;
+ assert.equal(page.$ref,'#/components/schemas/TicketTimeline');
+ assert.deepEqual(detail.responses['200'].content['application/json'].schema.allOf[1].properties.timeline,page);
+ const params=Object.fromEntries(timeline.parameters.map(p=>[p.name,p.schema]));
+ assert.deepEqual(params.filter.enum,['all','messages','changes']);
+ assert.equal(params.limit.type,'integer');
+ assert.deepEqual([params.limit.minimum,params.limit.maximum,params.limit.default],[1,100,50]);
+ assert.equal(params.cursor.maxLength,512);
+ assert.deepEqual(timeline.responses['200'].headers['Cache-Control'].schema.enum,['private, no-store']);
+ assert.ok(timeline.responses['400'] && timeline.responses['409']);
+});
+test('export permissions include ticket access and all grants checked by the service',()=>{
+ const root='/api/organizations/{id}/tickets/exports';
+ const expected=[
+  ['','get',['export.view']],
+  ['','post',['export.create','export.view','export.download']],
+  ['/{exportId}','get',['export.view']],
+  ['/{exportId}/cancel','post',['export.create']],
+  ['/{exportId}/download','get',['export.view','export.download']],
+  ['/{exportId}/retry','post',['export.create','export.view','export.download']],
+ ];
+ for(const [suffix,method,grants] of expected){
+  assert.deepEqual(spec.paths[root+suffix][method]['x-required-permissions'],['ticket.view',...grants]);
+ }
+ assert.match(spec.paths['/api/organizations/{id}/tickets/{ticketId}/attachments'].post.description,/ticket\.comment/);
+});
 test('source inventory is portable across Windows paths and checkout line endings',async()=>{
  const routes=await discoverRoutes();
  assert.equal(routes.length,53);
  const timeline='/api/organizations/{id}/tickets/{ticketId}/timeline';
  assert.deepEqual(routes.find(r=>r.path===timeline)?.methods,['GET']);
- const page=spec.paths[timeline].get;
- assert.deepEqual(page.parameters.find(p=>p.name==='filter').schema.enum,['all','messages','changes']);
- assert.deepEqual(page.parameters.find(p=>p.name==='limit').schema,{type:'integer',minimum:1,maximum:100,default:50});
- assert.deepEqual(page.responses['200'].headers['Cache-Control'].schema.enum,['private, no-store']);
  assert.ok(routes.every(r=>!r.path.includes('\\')&&!r.file.includes('\\')&&r.dependencies.every(p=>!p.includes('\\'))));
  assert.equal(sourceFingerprint('a\r\nb\r\n','c\r\n'),sourceFingerprint('a\nb\n','c\n'));
  assert.notEqual(sourceFingerprint('a\nb\n','c\n'),sourceFingerprint('a\nchanged\n','c\n'));

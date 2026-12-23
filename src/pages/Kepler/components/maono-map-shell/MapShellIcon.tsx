@@ -8,6 +8,7 @@ export type MapShellIconName =
   | "data"
   | "editor"
   | "filters"
+  | "png"
   | "home"
   | "layers"
   | "logout"
@@ -67,6 +68,13 @@ const ICON_PATHS: Record<MapShellIconName, ReactNode> = {
       <path d="m10 17 5-5-5-5" />
       <path d="M15 12H3" />
       <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+    </>
+  ),
+  png: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="m3 17 5-5 4 4 5-6 4 5" />
     </>
   ),
   projects: (

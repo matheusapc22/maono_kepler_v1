@@ -35,7 +35,9 @@ export function createProjectSaveOperationStorageRef({ project, operation }) {
 }
 
 function manifestOf(operation) {
+  const domain = JSON.parse(operation?.domain_json || "{}");
   const manifest = {
+    labTilesVersion: domain.labTilesVersion,
     sizeBytes: Number(operation?.size_bytes ?? operation?.sizeBytes),
     checksum: String(operation?.checksum || "").toLowerCase(),
     checksumAlgorithm: operation?.checksum_algorithm ?? operation?.checksumAlgorithm,

@@ -133,7 +133,7 @@ const ProjectCreatePanel: React.FC<ProjectCreatePanelProps> = ({
   function handleKeyDown(event: React.KeyboardEvent) {
     if (event.key === "Escape") {
       event.preventDefault();
-      requestClose();
+      event.stopPropagation();
       return;
     }
 
@@ -218,7 +218,7 @@ const ProjectCreatePanel: React.FC<ProjectCreatePanelProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[12000] flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-5"
+      className="fixed inset-0 z-[100100] flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-5"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           requestClose();
@@ -234,6 +234,14 @@ const ProjectCreatePanel: React.FC<ProjectCreatePanelProps> = ({
         aria-busy={busy}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
+        onKeyUp={(event) => {
+          // Kepler also closes its current modal on document keyup. Keep
+          // this Escape inside the creation dialog until the key is released.
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          requestClose();
+        }}
         className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-slate-950 text-white shadow-2xl sm:max-h-[92dvh] sm:rounded-3xl"
       >
         <header className="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-5 sm:px-7">

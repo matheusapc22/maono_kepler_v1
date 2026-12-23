@@ -125,7 +125,12 @@ function closure(roots, get) {
     const dynamic = [...source.matchAll(/\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)];
     assert.equal((source.match(/\b(?:import|require)\s*\(/g) || []).length, dynamic.length, path);
     const imports = [...source.matchAll(/\b(?:import|export)\s*(?:[^'";]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g), ...dynamic];
-    for (const [, relative] of imports) pending.push(posix.normalize(posix.join(posix.dirname(path), relative)));
+    for (const [, relative] of imports) {
+      const target = posix.join(posix.dirname(path), relative);
+      // The geographic catalog imports local TypeScript types without a suffix.
+      // Preserve explicit paths and never fall back when a JS import is missing.
+      pending.push(path.endsWith('.ts') && !posix.extname(target) ? target + '.ts' : target);
+    }
   }
   return [...found].sort();
 }
@@ -148,7 +153,14 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   assert.deepEqual([...deployed, ...review.supplementaryFiles].sort(), Object.keys(active).sort());
   for (const path of Object.keys(active)) assert.equal(active[path], sha256Text(read(path)), path);
   for (const path of current.runtimeSources) assert.ok(deployed.includes(path), path);
-  assert.equal(deployed.length, 115);
+  assert.equal(deployed.length, 148);
+  assert.equal(Object.keys(active).length, 159);
+  assert.equal(runtime.review, 'central-337-order-3');
+  assert.deepEqual(review.supersedes, {
+    review: 'central-337-order-2',
+    sha256: '9e0560bf754a55ce8f3bf483d3aed1a4b536767e7a3b20063ba6a4f5204d8672',
+    previousEvidenceAndApprovalReusable: false,
+  });
   assert.equal(review.supplementaryFiles.length, 11);
   assert.equal(runtime.operationalApproval, false);
 });

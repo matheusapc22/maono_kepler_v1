@@ -26,6 +26,8 @@ type Scheduler = {
 
 type MapFlightControllerOptions = {
   scheduler?: Scheduler;
+  interpolate?: typeof interpolateViewport;
+  compensateInitialDelay?: boolean;
   onFrame(viewport: MapViewportSummary): void;
   onStateChange(snapshot: MapFlightSnapshot): void;
   onComplete?(target: MapViewportSummary): void;
@@ -39,6 +41,11 @@ const browserScheduler: Scheduler = {
   cancel: (id) => cancelAnimationFrame(id),
 };
 
+// Leave normal frame timing alone, including 30 Hz displays. For a long
+// startup stall, count one display frame toward the flight instead of none.
+const INITIAL_STALL_MS = 50;
+const INITIAL_STEP_MS = 16;
+
 const INITIAL_SNAPSHOT: MapFlightSnapshot = {
   active: false,
   startedAt: null,
@@ -49,6 +56,9 @@ const INITIAL_SNAPSHOT: MapFlightSnapshot = {
 
 export class MapFlightController {
   private readonly scheduler: Scheduler;
+  private readonly interpolate: typeof interpolateViewport;
+  private readonly compensateInitialDelay: boolean;
+  private opening: { previous: number; remaining: number } | null = null;
   private readonly onFrame: MapFlightControllerOptions["onFrame"];
   private readonly onStateChange: MapFlightControllerOptions["onStateChange"];
   private readonly onComplete?: MapFlightControllerOptions["onComplete"];
@@ -60,6 +70,8 @@ export class MapFlightController {
 
   constructor(options: MapFlightControllerOptions) {
     this.scheduler = options.scheduler ?? browserScheduler;
+    this.interpolate = options.interpolate ?? interpolateViewport;
+    this.compensateInitialDelay = options.compensateInitialDelay === true;
     this.onFrame = options.onFrame;
     this.onStateChange = options.onStateChange;
     this.onComplete = options.onComplete;
@@ -83,6 +95,8 @@ export class MapFlightController {
     const duration = Math.max(0, Number(durationMs) || 0);
     const startedAt = this.scheduler.now();
     this.durationMs = duration;
+    this.opening = this.compensateInitialDelay && duration > 0
+      ? { previous: startedAt, remaining: 2 } : null;
     this.snapshot = {
       active: true,
       startedAt,
@@ -153,15 +167,25 @@ export class MapFlightController {
       return;
     }
 
+    // The first callback can wait for React, and the second for Deck to
+    // render the first position. All later gaps advance in real time.
+    let origin = startedAt;
+    if (this.opening) {
+      const gap = time - this.opening.previous;
+      if (gap > INITIAL_STALL_MS) origin += gap - INITIAL_STEP_MS;
+      this.opening.previous = Math.max(this.opening.previous, time);
+      if (--this.opening.remaining === 0) this.opening = null;
+    }
     const progress = Math.min(
       1,
-      Math.max(0, (time - startedAt) / this.durationMs),
+      Math.max(0, (time - origin) / this.durationMs),
     );
 
     try {
-      this.onFrame(interpolateViewport(start, target, progress));
+      this.onFrame(this.interpolate(start, target, progress));
       this.snapshot = {
         ...this.snapshot,
+        startedAt: origin,
         progress,
       };
       this.onStateChange(this.snapshot);

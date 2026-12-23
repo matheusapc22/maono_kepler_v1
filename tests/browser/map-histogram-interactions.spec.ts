@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { build } from "esbuild";
+import { browserAssertFixture } from "./fixtures/esbuild-browser-assert";
 
 let javascript = "";
 let stylesheet = "";
@@ -56,6 +57,7 @@ test.beforeAll(async () => {
       resolveDir: process.cwd(),
     },
     bundle: true, write: false, outfile: "histogram-interactions-fixture.js", jsx: "automatic",
+    plugins: [browserAssertFixture],
     define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent",
   });
   javascript = result.outputFiles.find(file => file.path.endsWith(".js"))!.text;
@@ -117,10 +119,24 @@ async function beginBandDrag(page: Page, editor: Locator) {
   return { plot, plotBox, selection, start };
 }
 async function expectNumericSync(editor: Locator) {
-  const applied = await range(editor);
-  await expect(editor.getByRole("spinbutton", { name: "Mínimo", exact: true })).toHaveValue(String(applied[0]));
-  await expect(editor.getByRole("spinbutton", { name: "Máximo", exact: true })).toHaveValue(String(applied[1]));
-  return applied;
+  // A touchMove may commit between Playwright round trips. Compare the range
+  // and both visible inputs in one synchronous browser read, before touchEnd.
+  const min = editor.getByRole("spinbutton", { name: "Mínimo", exact: true });
+  const max = editor.getByRole("spinbutton", { name: "Máximo", exact: true });
+  const [lower, upper] = await Promise.all([min.elementHandle(), max.elementHandle()]);
+  try {
+    const state = await editor.evaluate((root, { lower, upper }) => {
+      if (!(lower instanceof HTMLInputElement && upper instanceof HTMLInputElement &&
+            root.contains(lower) && root.contains(upper))) throw new Error("Campos de faixa indisponíveis");
+      const applied: [number, number] = JSON.parse(root.querySelector(".applied")!.textContent!);
+      return { applied, min: lower.value, max: upper.value };
+    }, { lower, upper });
+    expect(state.min).toBe(String(state.applied[0]));
+    expect(state.max).toBe(String(state.applied[1]));
+    return state.applied;
+  } finally {
+    await Promise.all([lower.dispose(), upper.dispose()]);
+  }
 }
 
 test("native mouse moves the LOG band with fixed visual width and publishes values before pointerup", async ({ page }) => {
@@ -151,7 +167,9 @@ test("captured mouse clamps at both domain edges and returns continuously", asyn
   expect((await expectNumericSync(editor))[1]).toEqual(1000000);
   expect((await box(editor.locator(".maono-filter-histogram__selection"))).width).toBeCloseTo(selection.width, 1);
   await page.mouse.move(0, start.y, { steps: 8 });
-  expect((await expectNumericSync(editor))[0]).toEqual(0);
+  // Data starts at 1, even though the saved global domain starts at 0.
+  await expect(editor.getByRole("slider", {name:"Limite mínimo do filtro",exact:true})).toHaveAttribute("aria-valuemin","1");
+  expect((await expectNumericSync(editor))[0]).toEqual(1);
   expect((await box(editor.locator(".maono-filter-histogram__selection"))).width).toBeCloseTo(selection.width, 1);
   await page.mouse.move(start.x, start.y);
   const restored = await expectNumericSync(editor);
@@ -187,7 +205,7 @@ test("circular handles resize independently; keyboard band and handles never sub
   const bandWidth = (await box(band)).width;
   await band.focus();
   await band.press("Home");
-  expect((await range(editor))[0]).toEqual(0);
+  expect((await range(editor))[0]).toEqual(1);
   await band.press("End");
   expect((await range(editor))[1]).toEqual(1000000);
   expect((await box(band)).width).toBeCloseTo(bandWidth, 1);
@@ -302,14 +320,14 @@ test("editing the temporal maximum into the minimum's minute cannot invert exact
 });
 
 
-test("constant-valued data keeps its padded histogram visible without editing past the true domain", async ({ page }) => {
+test("constant-valued data shows one bar without movable controls or edits past the true domain", async ({ page }) => {
   const editor = page.getByTestId("constant");
-  const band = editor.getByRole("slider", {name:"Intervalo selecionado do filtro",exact:true});
-  await expect(band).toHaveAttribute("aria-disabled", "true");
-  await expect(editor.getByRole("slider", {name:"Limite mínimo do filtro",exact:true})).toBeDisabled();
-  await expect(editor.getByRole("slider", {name:"Limite máximo do filtro",exact:true})).toBeDisabled();
-  await expect(editor.locator(".maono-filter-histogram__bars > span")).toHaveCount(1);
-  const marker = await box(band);
+  await expect(editor.getByRole("slider")).toHaveCount(0);
+  const bar = editor.locator(".maono-filter-histogram__bars > span");
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toHaveAttribute("data-min","5");
+  await expect(bar).toHaveAttribute("data-max","5");
+  const marker = await box(bar);
   await page.mouse.move(marker.x + marker.width / 2, marker.y + marker.height / 2);
   await page.mouse.down();
   await page.mouse.move(marker.x + 60, marker.y + marker.height / 2);

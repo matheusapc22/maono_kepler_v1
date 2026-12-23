@@ -93,6 +93,14 @@ export class SectionCache {
     return promise;
   }
 
+  // Drop completed results only. Access changes and mutations still use
+  // clear/invalidate so that outstanding requests are cancelled as well.
+  evictCached(prefix: string, stale: (value: unknown) => boolean) {
+    for (const [key, entry] of this.values) {
+      if (key.startsWith(prefix) && stale(entry.value)) this.drop(key);
+    }
+  }
+
   clear(prefix = "", keepUi = false) {
     const match = (key: string) => key.startsWith(prefix) && !(keepUi && key.startsWith("ui:"));
     for (const key of this.values.keys()) if (match(key)) this.drop(key);

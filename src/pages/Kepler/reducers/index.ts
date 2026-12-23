@@ -18,6 +18,9 @@ import keplerGlReducer, {
 } from "@kepler.gl/reducers";
 import KeplerGlSchema from "@kepler.gl/schemas";
 import { KeplerTable } from "@kepler.gl/table";
+import { getMaonoConfigForSave } from "../clustering/point-cluster-store";
+import { blockedNativeAction, blockedOutputModal } from "../components/maono-map-shell/ibge-id";
+import { MaonoVectorTileLayer } from "../components/maono-map-shell/MaonoVectorTileLayer";
 import { LayerClasses } from "@kepler.gl/layers";
 import { getApplicationConfig } from "@kepler.gl/utils";
 import { LOCALE_CODES } from "@kepler.gl/localization";
@@ -42,6 +45,8 @@ import {
 } from "../clustering/point-cluster-adaptive-layer.ts";
 import { generateHashId } from "../utils/strings";
 import { reconcileFilterEnabledState } from "./filter-enabled-compatibility.ts";
+import { reconcileFilteredColors } from "./filtered-color-domains.ts";
+import { aggregationLayerClasses } from "../clustering/filtered-aggregation.ts";
 
 // initialize kepler demo-app with DuckDB plugin
 /*
@@ -167,13 +172,21 @@ const demoReducer = combineReducers({
     visState: {
       layerClasses: {
         ...LayerClasses,
+        ...aggregationLayerClasses,
+        vectorTile: MaonoVectorTileLayer,
         point: MaonoAdaptivePointLayer,
         geojson: MaonoAdaptiveGeoJsonLayer,
       },
       loaders: [], // Add additional loaders.gl loaders here
       loadOptions: {}, // Add additional loaders.gl loader options here
     },
-  }).plugin(reconcileFilterEnabledState) as import("redux").Reducer<Record<string, KeplerGlState>, AnyAction>,
+  }).plugin((state: KeplerGlState) => {
+    const next = reconcileFilterEnabledState(state);
+    if (blockedOutputModal(next.uiState.currentModal, next.visState?.datasets, getMaonoConfigForSave)) {
+      return { ...next, uiState: { ...next.uiState, currentModal: null } };
+    }
+    return next;
+  }) as import("redux").Reducer<Record<string, KeplerGlState>, AnyAction>,
   app: appReducer,
   aiAssistant: aiAssistantReducer,
 });
@@ -368,12 +381,17 @@ const composedUpdaters: Partial<Record<string, (state: DemoState, action: AnyAct
 };
 
 const composedReducer = (state: DemoState | undefined, action: AnyAction): DemoState => {
-  const updater = composedUpdaters[action.type];
-  if (updater) {
-    // Redux initializes the state before dispatching these application actions.
-    return updater(state!, action);
+  if (state && blockedNativeAction(action, state.keplerGl.map?.visState?.datasets, getMaonoConfigForSave)) {
+    return state;
   }
-  return demoReducer(state, action);
+  const updater = composedUpdaters[action.type];
+  // Run after the native updater and filter reconciliation, including
+  // restoration and the direct remote import path. No extra Redux dispatch.
+  const next = updater ? updater(state!, action) : demoReducer(state, action);
+  const current = next.keplerGl.map;
+  if (!current) return next;
+  const map = reconcileFilteredColors(current, state?.keplerGl.map);
+  return map === current ? next : {...next, keplerGl: {...next.keplerGl, map}};
 };
 
 // export demoReducer to be combined in website app

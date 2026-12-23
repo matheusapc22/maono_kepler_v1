@@ -31,6 +31,8 @@ export type MapPaletteSelection = {
   label: string;
   kind: MapPaletteKind;
   colors: string[];
+  reversed?: boolean;
+  sectorMethod?: "equal" | "quintile";
 };
 export type MapOverlayBlendingMode = "normal" | "screen" | "darken";
 
@@ -124,6 +126,9 @@ export type MapLayerStyleCompatibility = {
 };
 
 export type MapLayerStyle = {
+  colorView?: import("./color-classes.ts").ColorView;
+  libraryColorFields?: string[];
+  strokeColorView?: import("./color-classes.ts").ColorView;
   fillEnabled: boolean;
   opacity: number;
   color: MapRgbColor;
@@ -131,6 +136,9 @@ export type MapLayerStyle = {
   colorScale: MapColorScale | null;
   colorPalette: string[];
   colorPaletteId: string | null;
+  colorPaletteReversed?: boolean;
+  sectorDomain?: readonly [number, number];
+  sectorMethod?: "equal" | "quintile";
   strokeEnabled: boolean;
   strokeColor: MapRgbColor;
   strokeColorField: string | null;
@@ -498,7 +506,7 @@ export type KeplerEngineCommands = {
     fieldsByDataset: Record<string, string[]>,
   ): KeplerCommandResult;
   fitVisibleData(): KeplerCommandResult;
-  fitFilteredData(): KeplerCommandResult;
+  fitFilteredData(scope?: "sectors"): KeplerCommandResult;
   updateViewport(viewport: MapViewportUpdate): KeplerCommandResult;
   fitBounds(bounds: MapBounds): KeplerCommandResult;
   setLegendVisible(visible: boolean): KeplerCommandResult;
@@ -529,5 +537,13 @@ export type KeplerEngineCommands = {
 export type KeplerEngineAdapterValue = {
   state: KeplerEngineState;
   commands: KeplerEngineCommands;
+  cancelFilterFlight: () => void;
+  finishFlight: () => boolean;
+  flightActive: boolean;
+  preparingFlight: boolean;
+  startPreparedFlight: () => boolean;
   markClean: () => void;
+  territoryRevision: string | null;
+  setTerritoryRevision: (key: string | null) => void;
+  setPanelInset: (width: number) => void;
 };

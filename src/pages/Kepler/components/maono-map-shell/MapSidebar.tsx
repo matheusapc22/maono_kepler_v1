@@ -1,4 +1,4 @@
-import type { MouseEventHandler } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 import { Link } from "react-router";
 
 import maonoSymbol from "../../../../assets/images/Logo_Simbolo.png";
@@ -18,6 +18,7 @@ type MapSidebarProps = {
   onPanelTabSelect: (tab: MaonoMapPanelTab) => void;
   onOpenBasemap: () => void;
   onOpenData: () => void;
+  pngAction?: ReactNode;
   onLogout: () => Promise<void>;
   onNavigateHome: MouseEventHandler<HTMLAnchorElement>;
 };
@@ -57,6 +58,7 @@ export default function MapSidebar({
   onPanelTabSelect,
   onOpenBasemap,
   onOpenData,
+  pngAction,
   onLogout,
   onNavigateHome,
 }: MapSidebarProps) {
@@ -160,6 +162,8 @@ export default function MapSidebar({
             <SidebarLabel>Adicionar dados</SidebarLabel>
           </button>
         ) : null}
+
+        {pngAction}
 
         <Link
           to="/projects"

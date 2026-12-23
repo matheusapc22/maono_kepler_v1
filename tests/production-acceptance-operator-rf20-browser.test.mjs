@@ -61,7 +61,8 @@ function fixture(change = {}) {
     await request(input.assets.projectsPath, state === after && change.assetDrift ? 'other' : 'projects');
     await request('/api/session', { ...session, ...change.session });
     const projects = change.duplicate ? [state, state] : [state === after && change.stale ? before : state];
-    await request('/api/projects', { ok: true, projects });
+    if (state !== after || !change.skipReloadList) await request('/api/projects', { ok: true, projects });
+    if (state === after ? change.doubleReload : change.doubleInitial) await request('/api/projects', { ok: true, projects });
     if (change.early) await request(endpoint, {}, 'PATCH');
   };
   const click = async name => {
@@ -74,6 +75,8 @@ function fixture(change = {}) {
     const send = () => request(change.path ?? endpoint, { ok: true, project: after }, change.method ?? 'PATCH', body);
     await (change.twice ? Promise.all([send(), send()]) : send());
     state = after;
+    const refresh = () => request('/api/projects', { ok: true, projects: change.refreshProjects ?? [state] });
+    await (change.doubleRefresh ? Promise.all([refresh(), refresh()]) : refresh());
   };
   const text = {
     'Criado em': '14 de dez. de 2026, 17:29',
@@ -127,8 +130,9 @@ function fixture(change = {}) {
   };
   const context = {
     addCookies: async () => {}, cookies: async url => {
-      assert.equal(url, origin + endpoint);
-      return [{ name: 'maono_session', value: (change.lateCookie && admissions) ? 'other' : change.cookie ?? 'synthetic-local-only' }];
+      assert.ok(url === origin + endpoint || url === origin + '/api/projects');
+      const changed = (change.lateCookie && admissions) || (change.refreshCookie && state === after);
+      return [{ name: 'maono_session', value: changed ? 'other' : change.cookie ?? 'synthetic-local-only' }];
     },
     newPage: async () => page, route: async (_pattern, callback) => { intercept = callback; }, routeWebSocket: async () => {},
   };
@@ -194,6 +198,17 @@ for (const [label, change, reason, admissions = 0, writes = 0] of [
   ['cookie change', { cookie: 'other' }, 'IDENTITY'],
   ['cookie change during admission', { lateCookie: true }, 'IDENTITY', 1],
   ['duplicate list target', { duplicate: true }, 'LIST'],
+  ['repeated initial list', { doubleInitial: true }, 'LIST'],
+  ['duplicate catalog refresh in flight', { doubleRefresh: true }, 'LIST', 1, 1],
+  ['missing refresh target', { refreshProjects: [] }, 'LIST', 1, 1],
+  ['duplicate refresh target', { refreshProjects: [after, after] }, 'LIST', 1, 1],
+  ['cookie changed at refresh', { refreshCookie: true }, 'IDENTITY', 1, 1],
+  ['stale catalog refresh', { refreshProjects: [before] }, 'SNAPSHOT', 1, 1],
+  ['different editor at refresh', { refreshProjects: [{ ...after, updatedBy: { id: 9 } }] }, 'SNAPSHOT', 1, 1],
+  ['different organization at refresh', { refreshProjects: [{ ...after, organizationId: 9 }] }, 'SNAPSHOT', 1, 1],
+  ['different access level at refresh', { refreshProjects: [{ ...after, accessLevel: 'owner' }] }, 'SNAPSHOT', 1, 1],
+  ['refresh cannot replace reload evidence', { skipReloadList: true }, 'LOAD', 1, 1],
+  ['repeated list after reload', { doubleReload: true }, 'LIST', 1, 1],
   ['wrong project', { metadata: { id: 4 } }, 'SNAPSHOT'],
   ['stale version', { metadata: { metadataVersion: 5 } }, 'SNAPSHOT'],
   ['missing dialog slug', { noPanelSlug: true }, 'PANEL'],
@@ -311,7 +326,7 @@ if (process.env.RF20_OFFLINE_BROWSER === '1') test('RF20 | isolated built applic
   };
   const result = await editInBrowser({ ...input, assets, chromium: local, assertAdmission: async () => { calls.push('ADMIT'); } });
   assert.deepEqual(calls, [
-    'GET /api/session', 'GET /api/projects', 'GET ' + endpoint, 'ADMIT', 'PATCH ' + endpoint,
+    'GET /api/session', 'GET /api/projects', 'GET ' + endpoint, 'ADMIT', 'PATCH ' + endpoint, 'GET /api/projects',
     'GET /api/session', 'GET /api/projects', 'GET ' + endpoint,
   ]);
   for (const key of ['patch', 'get', 'lista']) assert.deepEqual(result[key], after);

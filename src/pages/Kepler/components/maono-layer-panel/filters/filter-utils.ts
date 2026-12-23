@@ -74,6 +74,8 @@ export type FilterValueLabelInput = {
   type: MapFilterType;
   value: unknown;
   domain: MapFilterDomainValue[];
+  index?: number;
+  fieldName?: string | null;
 };
 
 export function filterValueLabel(filter: FilterValueLabelInput) {
@@ -93,6 +95,10 @@ export function filterValueLabel(filter: FilterValueLabelInput) {
 
   if (filter.type === "multiSelect") {
     const selected = selectedFilterValues(filter.value);
+    if (filter.fieldName === "uf" && (filter.index ?? 0) < 0) {
+      if (!selected.length) return "Todas as UFs";
+      if (selected.length === filter.domain.length) return "Todas as " + selected.length + " UFs";
+    }
     if (!selected.length) return "Todas as categorias";
 
     const preview = selected
@@ -142,4 +148,20 @@ export function sameFilterValue(left: unknown, right: unknown) {
   if (left.length !== right.length) return false;
 
   return left.every((value, index) => Object.is(value, right[index]));
+}
+
+type Interval = [number, number];
+
+// Restrict the editor, not the saved predicate. A full brush clears the
+// rule on the original domain so widening another filter can reveal new rows.
+export function projectHistogramRange(rule: Pick<FilterValueLabelInput, "domain" | "value">, domain: Interval) {
+  const global = numberPair(rule.domain, rule.domain);
+  const original = numberPair(rule.value, rule.domain);
+  if (!global || !original || domain[0] < global[0] || domain[1] > global[1] || domain[0] > domain[1]) return null;
+  const low = Math.max(original[0], domain[0]);
+  const high = Math.min(original[1], domain[1]);
+  const outside = low > high;
+  const value: Interval = outside ? domain : [low, high];
+  const applied = !sameFilterValue(original, global);
+  return { domain, value, original, outside, applied, clipped: applied && !sameFilterValue(original, value) };
 }
