@@ -18,9 +18,12 @@ test('catalog uses the authorized project and never substitutes fictitious sourc
   const panel = read(base + 'components/maono-map-shell/MaonoCatalog.tsx');
   const catalog = read(base + 'components/maono-map-shell/maono-catalog.ts');
   assert.match(ui, /<MaonoCatalog scope=\{catalog\} query=\{query\}/);
-  assert.match(panel, /Bases e dados oficiais disponibilizados pela Maõno\./);
+  assert.match(panel, /Bases disponíveis para este projeto\./);
   assert.match(panel, /Nenhuma fonte disponível no momento\./);
-  assert.match(panel, /matchesQuery\(view.entry, query\)/);
+  assert.match(panel, /matchesQuery\(\{\s*\.\.\.view\.entry, label:/);
+  assert.match(panel, /currentMatch && <Entry entry=\{view\.entry\}/);
+  assert.match(catalog, /if \(protocol !== "http:" \|\| hostname !== "127\.0\.0\.1"/);
+  assert.match(panel, /other && otherMatch &&/);
   assert.match(panel, /key=\{scope.generation\}/);
   assert.match(runtime, /VITE_LAB_TILES_ENABLED === "true"/);
   assert.match(catalog, /lab-tiles\/catalog/);

@@ -58,7 +58,8 @@ test('header and toolbar remove redundant regions structurally without altering 
   assert.doesNotMatch(panel, /const count = layers.length|<span>\{count\}/);
   assert.match(panel, /Camadas <span>\{layers.length\}<\/span>/);
   assert.match(panel, /const controls = canViewFilters && capabilities\?\.editFilters \? territory\?\.controls : null/);
-  assert.match(panel, /const displayed = controls \? \[\.\.\.filters, \.\.\.controls\.rules\.map\(toMaonoFilterSnapshot\)\] : filters/);
+  assert.match(panel, /const allFilters = controls \? \[\.\.\.filters, \.\.\.controls\.rules\.map\(toMaonoFilterSnapshot\)\] : filters/);
+  assert.match(panel, /const displayed = allFilters\.filter\(filter =>[\s\S]*?filter\.dataIds\.some\(id => visibleIds\.has\(id\)\)/);
   assert.match(panel, /Filtros <span>\{displayed\.length\}<\/span>/);
   assert.match(panel, /<FilterPanel\s+filters=\{displayed\}/);
   assert.match(panel, /placeholder="Buscar camada\.\.\."/);

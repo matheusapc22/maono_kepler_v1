@@ -96,6 +96,8 @@ function reducerFixture() {
     if(name==='../clustering/point-cluster-adaptive-layer.ts')return {};
     if(name==='../utils/strings')return {generateHashId:()=> 'generated'};
     if(name==='./filter-enabled-compatibility.ts')return {reconcileFilterEnabledState:state=>state};
+    if(name==='./filtered-color-domains.ts')return {reconcileFilteredColors:state=>state};
+    if(name==='../clustering/filtered-aggregation.ts')return {aggregationLayerClasses:{}};
     throw new Error(`Unexpected dependency ${name}`);
   },structuredClone});
   return {...f,reducer:exports.default,mapPlugin,tasks,processorCalls,updaterCalls,setTable:table=>{applicationConfig={...applicationConfig,table};}};

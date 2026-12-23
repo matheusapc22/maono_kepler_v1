@@ -77,7 +77,7 @@ async function mountSaveButton(page: any, query = "") {
   // The real mounted save component/controller/storage are used. Kepler rendering,
   // auth provider and PNG capture are isolated from the deterministic UI regression.
   await page.route("**/src/auth/session.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const useSession = () => globalThis.__durableFixtureSession ?? ({ authenticated: true, user: { id: "22", role: "super_admin", activeOrganizationId: "9" }, activeOrganization: { id: "9" } });' }));
-  await page.route("**/src/pages/Kepler/engine-adapter/index.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const useKeplerEngineAdapter = () => ({ commands: {}, state: { transientDatasetIds: [] } });' }));
+  await page.route("**/src/pages/Kepler/engine-adapter/index.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const useKeplerEngineAdapter = () => ({ commands: {}, state: { transientDatasetIds: [], interaction: { legendVisible: false } }, finishFlight: () => { globalThis.__durableFixtureFlightsFinished = (globalThis.__durableFixtureFlightsFinished ?? 0) + 1; } });' }));
   await page.route("**/src/pages/Kepler/thumbnail/capture-thumbnail.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const serializeProjectConfig = state => structuredClone(state.savedConfig);' }));
   await page.route("**/src/pages/Kepler/thumbnail/background-thumbnail-job.ts*", (route: any) => route.fulfill({ contentType: "application/javascript", body: 'export const enqueueProjectThumbnailJob = async () => "READY"; export const prepareProjectThumbnailCapture = () => ({ promise: Promise.resolve(null), cancel() {} });' }));
   await page.route("**/src/pages/Kepler/thumbnail/desktop-preview.tsx*", (route: any) => route.fulfill({
@@ -103,6 +103,7 @@ for (const edit of [false, true]) test(`mounted Save button preserves late draft
   await mountSaveButton(page);
   await page.locator('[data-maono-save-action="primary"]').click();
   await expect.poll(() => payloadEntered).toBe(true);
+  expect(await page.evaluate(() => (globalThis as any).__durableFixtureFlightsFinished)).toBeGreaterThan(0);
   const progress = page.getByRole("dialog", { name: "Salvando...", exact: true });
   try {
     await expect(progress).toBeVisible();
