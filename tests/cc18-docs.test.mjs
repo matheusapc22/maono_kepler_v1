@@ -38,6 +38,7 @@ test('workspace and paged history share the authorized timeline contract',()=>{
  assert.deepEqual(detail.responses['200'].content['application/json'].schema.allOf[1].properties.timeline,page);
  const params=Object.fromEntries(timeline.parameters.map(p=>[p.name,p.schema]));
  assert.deepEqual(params.filter.enum,['all','messages','changes']);
+ assert.equal(params.limit.type,'integer');
  assert.deepEqual([params.limit.minimum,params.limit.maximum,params.limit.default],[1,100,50]);
  assert.equal(params.cursor.maxLength,512);
  assert.deepEqual(timeline.responses['200'].headers['Cache-Control'].schema.enum,['private, no-store']);
@@ -61,7 +62,23 @@ test('export permissions include ticket access and all grants checked by the ser
 test('source inventory is portable across Windows paths and checkout line endings',async()=>{
  const routes=await discoverRoutes();
  assert.equal(routes.length,53);
+ const timeline='/api/organizations/{id}/tickets/{ticketId}/timeline';
+ assert.deepEqual(routes.find(r=>r.path===timeline)?.methods,['GET']);
  assert.ok(routes.every(r=>!r.path.includes('\\')&&!r.file.includes('\\')&&r.dependencies.every(p=>!p.includes('\\'))));
  assert.equal(sourceFingerprint('a\r\nb\r\n','c\r\n'),sourceFingerprint('a\nb\n','c\n'));
  assert.notEqual(sourceFingerprint('a\nb\n','c\n'),sourceFingerprint('a\nchanged\n','c\n'));
+});
+
+test('notice contract documents only the authenticated recipient preference and preserves legacy actions',()=>{
+ const route=spec.paths['/api/organizations/{id}/ticket-notifications'];
+ const [current,legacy,preference]=spec.components.schemas.NotificationRecipientAction.anyOf;
+ assert.deepEqual(current.not.required,['receivesNotices']);
+ assert.deepEqual(legacy.allOf,[{not:{required:['receivesNotices']}}]);
+ assert.deepEqual(preference.required,['receivesNotices']);
+ assert.deepEqual(preference.properties,{receivesNotices:{type:'boolean'}});
+ assert.equal(preference.additionalProperties,false);
+ assert.deepEqual(spec.components.schemas.NotificationInbox.properties.preference.required,['receivesNotices']);
+ assert.equal(spec.components.schemas.NotificationInbox.properties.preference.properties.receivesNotices.type,'boolean');
+ assert.equal(spec.paths['/api/projects/{slug}/change-requests/inbox'].get.responses.preference,undefined);
+ assert.deepEqual(route.patch.responses['200'].content['application/json'].schema.anyOf[1].required,['ok','preference']);
 });

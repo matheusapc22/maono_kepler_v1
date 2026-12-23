@@ -1,4 +1,7 @@
 import { getDb, getTableColumns } from "./organizations.js";
+import { TICKET_TRIAGE_COLUMNS, TICKET_TRIAGE_FIELDS, isTicketTriageEnabled } from "./ticket-triage-schema.js";
+
+export { TICKET_TRIAGE_COLUMNS, TICKET_TRIAGE_FIELDS, isTicketTriageEnabled };
 
 export const TICKET_DEMAND_NATURES = Object.freeze([
   "question_request", "incident", "defect", "improvement_change", "recurring_problem",
@@ -6,19 +9,6 @@ export const TICKET_DEMAND_NATURES = Object.freeze([
 export const TICKET_TRIAGE_IMPACTS = Object.freeze(["individual", "team", "organization"]);
 export const TICKET_TRIAGE_URGENCIES = Object.freeze(["flexible", "soon", "blocked"]);
 export const TICKET_TRIAGE_FORM_VERSION = 1;
-export const TICKET_TRIAGE_FIELDS = Object.freeze({
-  demandNature: "demand_nature",
-  expectedResult: "expected_result",
-  context: "context",
-  impact: "impact",
-  urgency: "urgency",
-  priorityReason: "priority_reason",
-  triageAnswers: "triage_answers",
-  triageFormVersion: "triage_form_version",
-});
-export const TICKET_TRIAGE_COLUMNS = Object.freeze([
-  ...Object.values(TICKET_TRIAGE_FIELDS), "triage_source", "triaged_at", "triaged_by",
-]);
 export const TICKET_TRIAGE_QUESTIONS = Object.freeze({
   question_request: { required: [], optional: [] },
   incident: { required: ["startedAt", "impactDescription"], optional: ["workaround"] },
@@ -46,9 +36,6 @@ function choice(value, choices, name) {
   return value;
 }
 
-export function isTicketTriageEnabled(env) {
-  return String(env?.MAONO_TICKET_TRIAGE_ENABLED || "").trim().toLowerCase() === "true";
-}
 export function hasTicketTriagePayload(payload) {
   return Object.keys(TICKET_TRIAGE_FIELDS).some((key) => own(payload, key));
 }

@@ -1,4 +1,5 @@
 // Supplemental evidence only. This module cannot produce an apply authorization.
+import {verifyCentralRuntime} from './central-runtime-review.mjs';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual} from 'node:util';
@@ -15,11 +16,15 @@ const digest=value=>sha256Text(JSON.stringify(value));
 const copy=value=>JSON.parse(JSON.stringify(value));
 const demand=(value,code)=>{if(!value)throw Object.assign(new Error('Historical deletion evidence blocked.'),{code});};
 const snapshot=db=>Object.fromEntries(Object.entries(DELETION_SCHEMA_QUERIES).map(([k,q])=>[k,db.prepare(q).all()]));
-export function historicalDeletionReference(read=readDefault){
- const contractText=read(CONTRACT_PATH);demand(sha256Text(contractText)===CONTRACT_HASH,'HISTORICAL_SOURCE_DRIFT');
- const contract=JSON.parse(contractText),files={};
+export function verifiedDeletionSources(read=readDefault){
+ const contractText=read(CONTRACT_PATH);
+ if(sha256Text(contractText)!==CONTRACT_HASH)throw Object.assign(new Error('Historical contract rejected.'),{code:'HISTORICAL_SOURCE_DRIFT',source:CONTRACT_PATH});
+ const contract=JSON.parse(contractText);
  demand(contract.profileId===PROFILE&&contract.version===5&&contract.operationalApproval===false,'HISTORICAL_SOURCE_DRIFT');
- for(const [path,hash] of Object.entries(contract.sourcePins)){files[path]=read(path);demand(sha256Text(files[path])===hash,'HISTORICAL_SOURCE_DRIFT');}
+ return {contract,...verifyCentralRuntime(contract,CONTRACT_HASH,read)};
+}
+export function historicalDeletionReference(read=readDefault){
+ const {contract,historical:files,runtime,sourceDigest}=verifiedDeletionSources(read);
  const manifest=JSON.parse(files[FIXTURE+'manifest.json']);
  // Preserve the manifest's original logical source and hash. A versioned mapping
  // identifies its immutable physical snapshot; live runtime files stay separately
@@ -51,7 +56,7 @@ export function historicalDeletionReference(read=readDefault){
   demand(!before.foreignKeys.some(f=>f.table_name==='project_save_authorization_generation'||f.parent_table==='project_save_authorization_generation'),'HISTORICAL_EFFECT_DRIFT');
   db.exec(files[contract.candidate]);const planned=db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'org_delete_*' ORDER BY name").all().map(r=>r.name);
   demand(planned.length===147,'HISTORICAL_CANDIDATE_DRIFT');
-  return {contract,manifest,report,planned,sourceDigest:digest(contract.sourcePins)};
+  return {contract,manifest,report,planned,runtime,sourceDigest};
  }finally{db.close();}
 }
 function maskedAst(ast,slots){
@@ -87,7 +92,7 @@ export function evaluateHistoricalDeletionPrestate(observed,context={},injected=
    }else demand(report.objects.find(o=>o.name===object.name)?.definitionDigest===ref.report.objects.find(o=>o.name===object.name)?.definitionDigest,'HISTORICAL_VERSIONED_DEFINITION_DRIFT');
   }
   demand(isDeepStrictEqual(maskedMetadata(report.structuralMetadata,ref),maskedMetadata(ref.report.structuralMetadata,ref)),'HISTORICAL_METADATA_DRIFT');
-  const evidence={...base,status:'matched-prestate',canonicalCompatible:report.compatible,contractSha256:CONTRACT_HASH,sourceDigest:ref.sourceDigest,sourcePins:ref.contract.sourcePins,sourceLocations:ref.contract.sourceLocations,observedSnapshotDigest:report.metadataDigest,snapshotDigests:context.snapshotDigests,gitSha:context.gitSha,pendingDigest:context.pendingDigest,ledgerDigest:digest(context.ledger),integrity:{quickCheck:'ok',foreignKeyViolations:0},applicationObjects:530,plannedGuardCount:147,plannedGuards:ref.planned,scalarDefaultSlots:Object.keys(ref.contract.slots),propertyContract:'seven-fixed-scalar-slots-with-exact-remaining-schema-and-super-admin-runtime',applicationRowsRead:false};
+  const evidence={...base,status:'matched-prestate',canonicalCompatible:report.compatible,contractSha256:CONTRACT_HASH,sourceDigest:ref.sourceDigest,runtime:ref.runtime,sourcePins:ref.contract.sourcePins,sourceLocations:ref.contract.sourceLocations,observedSnapshotDigest:report.metadataDigest,snapshotDigests:context.snapshotDigests,gitSha:context.gitSha,pendingDigest:context.pendingDigest,ledgerDigest:digest(context.ledger),integrity:{quickCheck:'ok',foreignKeyViolations:0},applicationObjects:530,plannedGuardCount:147,plannedGuards:ref.planned,scalarDefaultSlots:Object.keys(ref.contract.slots),propertyContract:'seven-fixed-scalar-slots-with-exact-remaining-schema-and-super-admin-runtime',applicationRowsRead:false};
   demand(report.compatible===false,'HISTORICAL_NOT_CANONICAL_FALLBACK');
   return {...evidence,evidenceDigest:digest(evidence)};
  }catch(error){

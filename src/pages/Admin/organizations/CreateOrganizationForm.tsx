@@ -8,11 +8,12 @@ type Candidate = {id:number; name:string; email:string};
 type Lookup = 'idle'|'checking'|'available'|'duplicate'|'error';
 export function CreateForm({onSubmit,busy,onDirtyChange}:{onSubmit:(value:Record<string,unknown>)=>void;busy:boolean;onDirtyChange?:(dirty:boolean)=>void}) {
   const [name,setName]=useState(''), [description,setDescription]=useState(''), [plan,setPlan]=useState<Plan>('free');
+  const [centralCustomer,setCentralCustomer]=useState(false);
   const [email,setEmail]=useState(''), [confirmed,setConfirmed]=useState(false), [nameState,setNameState]=useState<Lookup>('idle');
   const [nameRetry,setNameRetry]=useState(0), [ownerRetry,setOwnerRetry]=useState(0), [users,setUsers]=useState<Candidate[]>([]);
   const [owner,setOwner]=useState<Candidate|null>(null), [ownerState,setOwnerState]=useState<Lookup>('idle');
   const [open,setOpen]=useState(false), [active,setActive]=useState(-1);
-  const dirty=creationDraftIsDirty({name,description,plan,email,ownerId:owner?.id??null,confirmed});
+  const dirty=creationDraftIsDirty({name,description,plan,email,ownerId:owner?.id??null,confirmed,centralCustomer});
   useLayoutEffect(()=>{onDirtyChange?.(dirty);},[dirty,onDirtyChange]);
   const listId=useId(), nameHelp=useId(), ownerHelp=useId(), ownerQuery=useRef(0), nameQuery=useRef(0);
   useEffect(()=>{
@@ -42,7 +43,7 @@ export function CreateForm({onSubmit,busy,onDirtyChange}:{onSubmit:(value:Record
   useEffect(()=>{if(open&&active>=0)document.getElementById(`${listId}-${active}`)?.scrollIntoView({block:'nearest'});},[open,active,listId]);
   function choose(user:Candidate){ownerQuery.current++;setOwner(user);setEmail(user.email);setOwnerState('available');setOpen(false);setActive(-1);}
   const valid=nameState==='available'&&Boolean(owner)&&confirmed&&!busy;
-  return <form className="aog-form" onSubmit={e=>{e.preventDefault();if(valid)onSubmit({name,description,plan,ownerEmail:owner!.email});}}>
+  return <form className="aog-form" onSubmit={e=>{e.preventDefault();if(valid)onSubmit({name,description,plan,ownerEmail:owner!.email,...(centralCustomer?{centralCustomer:true}:{})});}}>
     <label>Nome<input required maxLength={160} value={name} disabled={busy} aria-describedby={nameHelp} onChange={e=>{nameQuery.current++;setName(e.target.value);setNameState(e.target.value.trim()?'checking':'idle');}}/></label>
     <small id={nameHelp} role="status">{{idle:'Informe o nome da organização.',checking:'Verificando nome…',available:'Nome disponível.',duplicate:'Nome já utilizado.',error:'Não foi possível verificar o nome.'}[nameState]}</small>
     {nameState==='error'&&<button type="button" disabled={busy} onClick={()=>{setNameState('checking');setNameRetry(n=>n+1);}}>Verificar nome novamente</button>}
@@ -63,6 +64,8 @@ export function CreateForm({onSubmit,busy,onDirtyChange}:{onSubmit:(value:Record
     <small id={ownerHelp} role="status">{owner?'Usuário ativo confirmado.':({idle:'Busque por nome ou informe um e-mail completo.',checking:'Buscando usuários…',available:'Selecione o usuário responsável.',duplicate:'Nenhum usuário ativo encontrado.',error:'Não foi possível consultar os usuários.'}[ownerState])}</small>
     {ownerState==='error'&&<button type="button" disabled={busy} onClick={()=>{setOwnerState('checking');setOwnerRetry(n=>n+1);}}>Buscar usuários novamente</button>}
     <small>Receberá vínculo de proprietário, sem mudança de papel global.</small>
+    <label className="aog-check"><input type="checkbox" checked={centralCustomer} disabled={busy} onChange={e=>setCentralCustomer(e.target.checked)}/>Marcar como cliente da Maõno</label>
+    <small>Deixe desmarcado para teste. A marcação não ativa notificações.</small>
     <label className="aog-check"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>Confirmo o cadastro e o vínculo de proprietário.</label>
     <button className="aog-primary" type="submit" disabled={!valid}>Criar organização</button>
   </form>;

@@ -1,4 +1,5 @@
 import { can } from './permissions.js';
+import { centralOnboardingExcluded } from './central-customer-preparation.js';
 import { check, integer, text } from './organization-management-contract.js';
 import * as management from './organization-management-service.js';
 import * as deletion from './organization-permanent-deletion.js';
@@ -43,9 +44,17 @@ function baseAction(t,kind,enabled=true,reason=null) {
   return {kind,enabled,reason,operationId:t.operation.id,organizationId:t.organization?.id??t.operation.organization_id??null,
     ...(t.type==='deletion'?{deletionId:t.operation.id,expectedVersion:t.operation.requested_version,confirmationRequired:['retry','resume'].includes(kind)}:{itemIndex:t.item.item_index,expectedVersion:t.organization?.management_version??null})};
 }
+// :configured and stable storage precede Central setup. Only the original
+// create command can finish that work, including after a lost write response.
+// A mark without a recorded setup policy cannot be downgraded by today's flags.
+function needsCentralCompletion(t) {
+  return t.operation.kind==='create' && t.input?.centralCustomer===true &&
+    t.input.centralSetup!=='mark' && !centralOnboardingExcluded(t.organization?.id);
+}
 async function reconciliationEvidence(env,t) {
   if(t.type!=='management'||!t.organization||!['failed','partial','running'].includes(t.item.state))return null;
   if(t.item.lease_token && Date.parse(t.item.lease_until)>Date.now())return null;
+  if(!t.input || needsCentralCompletion(t))return null;
   const key=`${t.operation.id}:${t.item.item_index}`;
   const events=await all(env,"SELECT id,request_id,action FROM organization_management_events WHERE organization_id=? AND (request_id=? OR request_id=? OR request_id=?) ORDER BY id",t.organization.id,key,`${key}:lifecycle`,`${key}:configured`);
   if(events.length) {
@@ -122,10 +131,11 @@ async function recoveryActions(env,actor,t) {
 async function reconcile(env,actor,t,request) {
   const evidence=await reconciliationEvidence(env,t);
   if(!evidence) {
-    if((t.item.state==='running'||t.item.state==='failed'&&t.item.retryable===1)&&(!t.item.lease_token||Date.parse(t.item.lease_until)<=Date.now())) {
+    const centralPending=needsCentralCompletion(t) && ['partial','failed'].includes(t.item.state);
+    if((centralPending||t.item.state==='running'||t.item.state==='failed'&&t.item.retryable===1)&&(!t.item.lease_token||Date.parse(t.item.lease_until)<=Date.now())) {
       const key=`${t.operation.id}:${t.item.item_index}`;
       const effects=await all(env,'SELECT id FROM organization_management_events WHERE organization_id=? AND (request_id=? OR request_id=? OR request_id=?)',t.organization?.id??null,key,`${key}:lifecycle`,`${key}:configured`);
-      const safe=effects.length>0||versionsMatch(t);
+      const safe=(!centralPending||t.item.retryable===1)&&(effects.length>0||versionsMatch(t));
       const context=await operationAuditIdentity(env,actor,t.operation.id,request,{originalActorId:t.operation.actor_id,origin:'domain:organization-audit-recovery'});
       await env.DB.batch([auditFrameStatement(env,{source:'organization_operation_inspection',sourceEventId:crypto.randomUUID(),operationId:t.operation.id,itemIndex:t.item.item_index,
         eventType:'recovery_inspected',outcome:safe?'unknown':'blocked',context,organization:t.organization||{},action:organizationAction(t.operation.kind),version:t.organization?.management_version,
@@ -134,13 +144,17 @@ async function reconcile(env,actor,t,request) {
     return {reconciled:false,operation:await management.operation(env,actor,t.operation.id)};
   }
   const context=await operationAuditIdentity(env,actor,t.operation.id,request,{originalActorId:t.operation.actor_id,origin:'domain:organization-audit-recovery'});
+  // Bind the observed creation policy to the same batch as the terminal receipt.
+  const creation=t.operation.kind==='create';
   const current=env.DB.prepare(`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(
     SELECT 1 FROM organization_management_operation_items i JOIN organizations o ON o.id=?
     WHERE i.operation_id=? AND i.item_index=? AND i.state=? AND i.attempts=? AND o.management_version=?
       AND o.storage_status IS ? AND o.active IS ? AND o.dropbox_root_path IS ? AND o.management_create_key IS ?
+      ${creation?"AND EXISTS(SELECT 1 FROM organization_management_operations m WHERE m.id=i.operation_id AND m.kind='create' AND m.actor_id=? AND m.payload_json=?)":''}
       AND (i.lease_token IS NULL OR julianday(i.lease_until)<=julianday('now')))
     THEN 1 ELSE 0 END`).bind(t.organization.id,t.operation.id,t.item.item_index,t.item.state,t.item.attempts,t.organization.management_version,
-      t.organization.storage_status,t.organization.active,t.organization.dropbox_root_path,t.organization.management_create_key);
+      t.organization.storage_status,t.organization.active,t.organization.dropbox_root_path,t.organization.management_create_key,
+      ...(creation?[t.operation.actor_id,t.operation.payload_json]:[]));
   const key=`${t.operation.id}:${t.item.item_index}`;
   const proof=evidence.confirmedEventIds.length
     ? env.DB.prepare(`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN (SELECT COUNT(*) FROM organization_management_events WHERE organization_id=? AND id IN (${evidence.confirmedEventIds.map(()=>'?').join(',')}))=? THEN 1 ELSE 0 END`).bind(t.organization.id,...evidence.confirmedEventIds,evidence.confirmedEventIds.length)

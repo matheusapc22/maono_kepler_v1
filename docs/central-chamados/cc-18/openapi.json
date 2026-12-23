@@ -1370,7 +1370,7 @@
     },
     "/api/organizations/{id}/ticket-notifications": {
       "x-source-file": "functions/api/organizations/[id]/ticket-notifications.js",
-      "x-source-sha256": "2fd9060070ec7359a3038dbd7820c07d3c2e3cd767992b89b018f5473dbb79ee",
+      "x-source-sha256": "19620d8bc50f1af4016499709c642d071fcc4a383cd30fb1d2bdf9012e2349d9",
       "parameters": [
         {
           "name": "id",
@@ -1388,7 +1388,7 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Recipient-only inbox in the active organization. Membership, ticket.view, private-ticket ACL and internal-note access are rechecked for items and unread count. Active folder contains read and unread notices; deleted folder is recoverable and requires migration 0041. No read confirmation occurs on GET.",
+        "description": "Recipient-only inbox in the active organization. Membership, ticket.view, private-ticket ACL and internal-note access are rechecked for items and unread count. Active folder contains read and unread notices; deleted folder is recoverable and requires migration 0041. No read confirmation occurs on GET. When customer notifications are enabled, preference reports the signed-in member’s choice for this organization. Changing it does not alter previously delivered notices.",
         "x-domain-sources": [
           "functions/_lib/request-schema.js",
           "functions/_lib/ticket-notification-http.js",
@@ -1469,7 +1469,7 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Explicit recipient-local read/unread/dismiss/restore. New actions require migration 0041 and an integer version. Matching desired-state replay returns success without another audit/version change. A conflicting stale intent returns 409; current membership/ACL revocation returns 403/404. Dismiss/restore preserve other recipients, events and outbox. Legacy id/read remains compatible; no permanent deletion exists.",
+        "description": "Explicit recipient-local read/unread/dismiss/restore. New actions require migration 0041 and an integer version. Matching desired-state replay returns success without another audit/version change. A conflicting stale intent returns 409; current membership/ACL revocation returns 403/404. Dismiss/restore preserve other recipients, events and outbox. Legacy id/read remains compatible; no permanent deletion exists. To change your own preference, send only receivesNotices (boolean). It cannot be combined with notice actions or another recipient. Unavailable outside the customer rollout. Disabling suppresses future delivery; re-enabling does not replay held notices.",
         "x-domain-sources": [
           "functions/_lib/request-schema.js",
           "functions/_lib/ticket-notification-http.js",
@@ -1484,7 +1484,34 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "ok",
+                        "preference"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "preference": {
+                          "type": "object",
+                          "required": [
+                            "receivesNotices"
+                          ],
+                          "properties": {
+                            "receivesNotices": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             },
@@ -6151,6 +6178,11 @@
                 "type": "integer",
                 "minimum": 1
               }
+            },
+            "not": {
+              "required": [
+                "receivesNotices"
+              ]
             }
           },
           {
@@ -6172,7 +6204,28 @@
               "required": [
                 "action"
               ]
-            }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "receivesNotices"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "receivesNotices"
+            ],
+            "properties": {
+              "receivesNotices": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         ]
       },
@@ -6253,6 +6306,17 @@
                   "type": "integer",
                   "minimum": 1
                 }
+              }
+            }
+          },
+          "preference": {
+            "type": "object",
+            "required": [
+              "receivesNotices"
+            ],
+            "properties": {
+              "receivesNotices": {
+                "type": "boolean"
               }
             }
           }

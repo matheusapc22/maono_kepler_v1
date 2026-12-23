@@ -263,14 +263,14 @@ export function organizationDraftCases(audit: boolean) {
       await dialog.getByLabel('Plano', { exact: true }).selectOption('pro');
       await dialog.getByRole('combobox', { name: 'E-mail do responsável' }).fill('alfa@example.test');
       await expect(dialog.getByText('Usuário ativo confirmado.', { exact: true })).toBeVisible();
-      await dialog.getByRole('checkbox').check();
+      await dialog.getByRole('checkbox', { name: 'Confirmo o cadastro e o vínculo de proprietário.', exact: true }).check();
       await expectDiscard(page, prompts, () => page.keyboard.press('Escape'));
       await expect(dialog.getByLabel('Nome', { exact: true })).toHaveValue('Rascunho de criação');
       await dialog.getByLabel('Nome', { exact: true }).fill('');
       await dialog.getByRole('textbox', { name: 'Descrição', exact: true }).fill('');
       await dialog.getByLabel('Plano', { exact: true }).selectOption('free');
       await dialog.getByRole('combobox', { name: 'E-mail do responsável' }).fill('');
-      await dialog.getByRole('checkbox').uncheck();
+      await dialog.getByRole('checkbox', { name: 'Confirmo o cadastro e o vínculo de proprietário.', exact: true }).uncheck();
       await closeClean(dialog, prompts);
       expect(prompts.messages).toHaveLength(1); expect(state.writes).toEqual([]);
     });

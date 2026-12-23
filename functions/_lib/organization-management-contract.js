@@ -28,12 +28,15 @@ export function plan(value) {
   check(Object.hasOwn(PLAN_LABELS, value), 'Plano inválido.'); return value;
 }
 export function createInput(input, automatic = false) {
-  object(input, ['name', 'slug', 'description', 'plan', 'ownerEmail']);
+  object(input, ['name', 'slug', 'description', 'plan', 'ownerEmail', 'centralCustomer']);
+  // This create-only marker is an intent, not permission to send notifications.
+  // Omitting false also preserves the historical hash of unmarked requests.
+  check(!Object.hasOwn(input, 'centralCustomer') || typeof input.centralCustomer === 'boolean', 'A marcação de cliente deve ser verdadeira ou falsa.');
   const slug = automatic && input.slug === undefined ? undefined : text(input.slug, 'Identificador', 1, 64);
   check(slug === undefined || /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug), 'Identificador: letras minúsculas, números e hífens.');
   const email = text(input.ownerEmail, 'E-mail do responsável', 3, 254).toLowerCase();
   check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), 'E-mail do responsável inválido.');
-  return { name: text(input.name, 'Nome', 1, 160), ...(slug === undefined ? {} : {slug}), description: text(input.description ?? '', 'Descrição', 0, 3000), plan: plan(input.plan ?? 'free'), ownerEmail: email };
+  return { name: text(input.name, 'Nome', 1, 160), ...(slug === undefined ? {} : {slug}), description: text(input.description ?? '', 'Descrição', 0, 3000), plan: plan(input.plan ?? 'free'), ownerEmail: email, ...(input.centralCustomer === true ? { centralCustomer: true } : {}) };
 }
 export function changeInput(input) {
   object(input, ['id', 'version', 'name', 'description', 'active', 'ownerId', 'plan', 'projectLimit', 'reason']);

@@ -140,10 +140,10 @@ test('only a complete detail for the expected identity is eligible to become a b
 });
 
 test('creation distinguishes initial values, a selected owner, confirmation and complete reversion', () => {
-  const initial = { name: '', description: '', plan: 'free', email: '', ownerId: null, confirmed: false };
+  const initial = { name: '', description: '', plan: 'free', email: '', ownerId: null, confirmed: false, centralCustomer: false };
   assert.equal(creationDraftIsDirty(initial), false);
   assert.equal(creationDraftIsDirty({ ...initial, name: '  ', description: '\n', email: ' ' }), false);
-  for (const [key, value] of Object.entries({ name: 'Nova', description: 'Rascunho', plan: 'pro', email: 'owner@example.test', ownerId: 7, confirmed: true })) {
+  for (const [key, value] of Object.entries({ name: 'Nova', description: 'Rascunho', plan: 'pro', email: 'owner@example.test', ownerId: 7, confirmed: true, centralCustomer: true })) {
     assert.equal(creationDraftIsDirty({ ...initial, [key]: value }), true, key);
     assert.equal(creationDraftIsDirty({ ...initial, [key]: initial[key] }), false, `${key} reverted`);
   }

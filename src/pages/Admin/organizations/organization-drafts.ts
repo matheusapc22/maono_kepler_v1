@@ -116,6 +116,6 @@ export function reconcileOrganizationDraft(state: OrganizationDraftState, detail
   return {...state, baseline, values, reasons, acknowledged};
 }
 
-export function creationDraftIsDirty(value: {name: string; description: string; plan: Plan; email: string; ownerId: number | null; confirmed: boolean}): boolean {
-  return Boolean(value.name.trim() || value.description.trim() || value.email.trim() || value.plan !== 'free' || value.ownerId !== null || value.confirmed);
+export function creationDraftIsDirty(value: {name: string; description: string; plan: Plan; email: string; ownerId: number | null; confirmed: boolean; centralCustomer?: boolean}): boolean {
+  return Boolean(value.name.trim() || value.description.trim() || value.email.trim() || value.plan !== 'free' || value.ownerId !== null || value.confirmed || value.centralCustomer);
 }
