@@ -139,6 +139,7 @@ test('Visual Maõno: identities survive reorder, hide, duplicate and reload; fil
   ])));
   const before = await colors();
   expect(new Set(Object.values(before)).size).toBe(3);
+  const hiddenName = (await rows(page).first().locator('.maono-layer-row__open strong').textContent())!;
   await rows(page).first().getByRole('button', { name: /^Ocultar / }).click();
   await rows(page).first().dragTo(rows(page).nth(2), { sourcePosition: { x: 8, y: 18 }, targetPosition: { x: 50, y: 55 } });
   expect(await colors()).toEqual(before);
@@ -148,7 +149,16 @@ test('Visual Maõno: identities survive reorder, hide, duplicate and reload; fil
     element.querySelector('.maono-filter-group__toggle strong')!.textContent!,
     getComputedStyle(element.querySelector('.maono-filter-group__accent')!).backgroundColor,
   ])));
-  expect(filterColors).toEqual(before);
+  const visibleColors = Object.fromEntries(Object.entries(before).filter(([name]) => name !== hiddenName));
+  expect(filterColors).toEqual(visibleColors);
+  await openLayers(page);
+  await rows(page).getByRole('button', { name: 'Mostrar ' + hiddenName, exact: true }).click();
+  await openFilters(page);
+  await expect(groups).toHaveCount(3);
+  expect(await groups.evaluateAll(elements => Object.fromEntries(elements.map(element => [
+    element.querySelector('.maono-filter-group__toggle strong')!.textContent!,
+    getComputedStyle(element.querySelector('.maono-filter-group__accent')!).backgroundColor,
+  ])))).toEqual(before);
   await groups.first().locator('.maono-filter-group__toggle').click();
   await groups.first().locator('.maono-filter-row__open').click();
   const filterEye = filterEditor(page).locator('.maono-detail-view__visibility');
