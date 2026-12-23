@@ -2,8 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareTerritory, SelectionError} from '../src/pages/Kepler/components/maono-map-shell/territory-selection.ts';
 import {territoryFocus} from '../src/pages/Kepler/components/maono-map-shell/ibge-id.ts';
-import {IBGE_PILOT as entry} from '../functions/_lib/lab-tiles-catalog.js';
-
+import {IBGE_PILOT as entry} from './fixtures/ibge-pilot.mjs';
 const {revision}=entry;
 const prefix='/api/projects/map/lab-tiles/';
 const bounds=[-37.4,-11.2,-37,-10.8];

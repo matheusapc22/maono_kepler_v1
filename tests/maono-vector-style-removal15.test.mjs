@@ -6,7 +6,7 @@ import { compileFunction } from "node:vm";
 import React from "react";
 import renderer from "react-test-renderer";
 import ts from "typescript";
-import { IBGE_PILOT as entry } from "../functions/_lib/lab-tiles-catalog.js";
+import { IBGE_PILOT as entry } from "./fixtures/ibge-pilot.mjs";
 import { blocksProjectSave, composeProject } from "../src/pages/Kepler/components/maono-map-shell/project-composition.ts";
 import { encodeReference, decodeReference } from "../src/pages/Kepler/components/maono-map-shell/project-reference.ts";
 import { SECTOR_BREAKS } from "../src/pages/Kepler/components/maono-map-shell/sector-breaks.ts";
@@ -18,9 +18,9 @@ const require = createRequire(import.meta.url);
 const actions = require("@kepler.gl/actions");
 const { visStateUpdaters: up } = require("@kepler.gl/reducers");
 const root = new URL("../src/pages/Kepler/components/maono-map-shell/", import.meta.url);
-const real = {};
+const real = {"./national.ts": await import(new URL("national.ts", root))};
 for (const name of ["ibge-id", "project-restore-view", "project-presentation", "territory-selection",
-  "sector-filters", "sector-area", "territory-filters", "project-selection", "bind-readings"]) {
+  "sector-filters", "sector-area", "territory-filters", "project-selection", "bind-readings", "national", "maono-catalog"]) {
   real["./"+name] = await import(new URL(name+".ts", root));
 }
 const metadata = {

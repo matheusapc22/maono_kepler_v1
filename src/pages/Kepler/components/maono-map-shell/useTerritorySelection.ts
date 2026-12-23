@@ -7,6 +7,7 @@ import { bindReadings } from "./bind-readings";
 import { activeRules, editRules, ruleKey, sectorField, sectorRule, type SectorRule } from "./sector-filters";
 import { copySectorArea, type SectorArea } from "./sector-area";
 import { copySelectedIds } from "./territory-filters";
+import { NATIONAL } from "./national.ts";
 import { confirmedProject, interruptedProject, pendingProject, reopenDefinition, type ProjectSelection } from "./project-selection";
 
 type View =
@@ -14,7 +15,18 @@ type View =
   | { status: "pending"; progressStep: Stage | "drawing" }
   | { status: "error"; issue: Issue }
   | { status: "updating" | "interrupted" }
-  | { status: "ready"; value: Territory; mount: string; generation: string; readings: ReturnType<typeof bindReadings> | null };
+  | { status: "ready"; value: Territory; mount: string; generation: string; readings: ReturnType<typeof bindReadings> | null;
+      focusRequest: number | null };
+
+// Compare the effective queries, not the order of the controls or the server
+// state IDs. City, category and sector lists are canonicalized by compileSelection.
+function focusKey(a: Territory["analysis"]) {
+  return JSON.stringify([
+    a.mode, a.mode === "territory" ? null : a.geometry, a.region, a.regions,
+    a.selected_ids ?? [], a.categories?.situacao, a.categories?.uf,
+    Object.entries(a.filters ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+  ]);
+}
 
 type Layer = {
   entry: CatalogEntry;
@@ -26,7 +38,8 @@ type Layer = {
 };
 type Restored = { savedConfig: unknown; mount: string; key: string };
 type Resume = { generation: string; definition: ReturnType<typeof reopenDefinition>; presentation: unknown };
-export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.slug, savedConfig?: unknown) {
+export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.slug, savedConfig?: unknown,
+  onBeforeFilter?: () => void) {
   const store = useRef(useStore()).current;
   const [restored, setRestored] = useState<Restored | null>(null);
   const opened = useRef(false);
@@ -55,6 +68,8 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
   const generation = useRef<string | undefined>(undefined);
   const latest = useRef<Layer | null>(null);
   const confirmedAnalysis = useRef<Territory["analysis"] | null>(null);
+  // Keep increasing through resets, reauthorizations and changes of project.
+  const focusSerial = useRef(0);
   const completed = useRef(false);
   const dispose = useCallback(() => {
     const owner = mount.current;
@@ -146,7 +161,8 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
     };
   }, [scope?.generation, projectSlug, savedConfig, reset, dispose, publish, readProject, remember, visit]);
 
-  async function request(entry: CatalogEntry | null, existing: Layer | null, renewal = { used: false }) {
+  async function request(entry: CatalogEntry | null, existing: Layer | null,
+    { renewal = { used: false }, focusOnChange = false }: { renewal?: { used: boolean }; focusOnChange?: boolean } = {}) {
     if (currentVisit.current !== visit || !scope || scope.slug !== projectSlug || generation.current !== scope.generation || original.current !== savedConfig || document.hidden) return;
     if (existing && (!mount.current || !completed.current)) return;
     if (!existing && mount.current) return;
@@ -198,7 +214,7 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
       if (!prior) reset();
       // During a reopen the catalog entry was obtained from the saved
       // reference, so the original request did not receive one as input.
-      void request(prior?.entry ?? entry, prior, renewal);
+      void request(prior?.entry ?? entry, prior, { renewal });
     }
     try {
       const value = await prepareTerritory(scope, entry, controller.signal, progressStep => {
@@ -229,14 +245,20 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
           fail(new SelectionError("invalid"));
           return;
         }
+        // Only an explicit edit may move the camera. A superseded change can
+        // return to the last confirmed query without requiring another flight.
+        const previous = confirmedAnalysis.current;
+        const focusRequest = NATIONAL && focusOnChange && !renewal.used && previous &&
+          value.analysis.mode !== "viewport" && value.summary.count > 0 &&
+          focusKey(previous) !== focusKey(value.analysis) ? ++focusSerial.current : null;
         completed.current = true;
         confirmedAnalysis.current = value.analysis;
         latest.current = confirmed;
         setLayer(confirmed);
-        setView({ status: "ready", value, mount: attached.binding.mount, generation: key, readings });
+        setView({ status: "ready", value, mount: attached.binding.mount, generation: key, readings, focusRequest });
       }
       if (existing) {
-        existing.binding.replace(value, controller.signal, drawn, tileError, viewport);
+        existing.binding.replace(value, controller.signal, drawn, tileError, viewport, focusOnChange && !renewal.used);
       } else {
         setView({ status: "pending", progressStep: "drawing" });
         const binding = attachTerritory(store, value, owner.signal, drawn, tileError,
@@ -267,7 +289,9 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
       setLayer(next);
       return;
     }
-    void request(target.entry, next);
+    const focusOnChange = NATIONAL && area.mode !== "viewport";
+    if (focusOnChange) onBeforeFilter?.();
+    void request(target.entry, next, { focusOnChange });
   }
   function edit(index: number, change: Parameters<typeof editRules>[3]) {
     const target = currentLayer();
@@ -316,9 +340,12 @@ export function useTerritorySelection(scope: Scope | null, projectSlug = scope?.
   } : null;
   const readings = view.status === "ready" && view.generation === scope?.generation &&
     scope.canFilter ? view.readings : null;
+  const focusRequest = view.status === "ready" && view.generation === scope?.generation &&
+    scope.canFilter && project.status === "ready" && project.mount === view.mount &&
+    currentVisit.current === visit ? view.focusRequest : null;
   const reopening = savedConfig !== undefined && project.status !== "removed" &&
     !(project.status === "pending" && project.afterRemoval);
-  return { enabled: !!scope, view, controls, readings, blank, mounted: !!layer, project, readProject, remove,
+  return { enabled: !!scope, view, controls, readings, focusRequest, blank, mounted: !!layer, project, readProject, remove,
     restored, reopening,
     canReopen: !opened.current || !!paused.current,
     add: (entry: CatalogEntry) => request(savedConfig !== undefined && readProject().status !== "removed" ? null : entry, null),

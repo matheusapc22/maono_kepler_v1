@@ -1,6 +1,8 @@
 .maono-analysis-tool-menu {
   width: min(292px, calc(100vw - 32px));
-  overflow: hidden;
+  max-height: calc(100dvh - 336px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid #26344a;
   border-radius: 17px;
   color: #f1f5f9;
@@ -187,5 +189,6 @@
 @media (max-width: 820px) {
   .maono-analysis-tool-menu {
     width: min(292px, calc(100vw - 24px));
+    max-height: calc(100dvh - 160px);
   }
 }

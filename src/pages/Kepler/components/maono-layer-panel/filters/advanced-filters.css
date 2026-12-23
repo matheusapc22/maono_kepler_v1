@@ -34,7 +34,7 @@
 .maono-filter-histogram__meta, .maono-filter-histogram__axis { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #78869a; font-size: 8px; line-height: 1.2; }
 .maono-filter-histogram__meta span:first-child { color: #b9c4d4; }
 .maono-filter-histogram__plot { position: relative; height: 82px; overflow: visible; border-bottom: 1px solid rgb(197 160 89 / 48%); touch-action: none; user-select: none; }
-.maono-filter-histogram__bars { position: absolute; inset: 3px 2px 0; display: flex; align-items: end; gap: 2px; pointer-events: none; }
+.maono-filter-histogram__bars { position: absolute; inset: 3px 0 0; display: flex; align-items: end; pointer-events: none; }
 .maono-filter-histogram__bars > span { flex: 1 1 0; min-width: 1px; border-radius: 2px 2px 0 0; background: rgb(64 77 97 / 52%); transition: height 140ms ease, background 140ms ease, opacity 140ms ease; }
 .maono-filter-histogram__bars > span.is-selected { background: linear-gradient(to top, #ad843d, var(--maono-filter-accent, var(--maono-layer-gold, #c5a059))); box-shadow: 0 0 7px rgb(197 160 89 / 18%); }
 .maono-filter-histogram__bars > em { align-self: center; width: 100%; color: #758399; font-size: 9px; font-style: normal; text-align: center; }
@@ -54,6 +54,65 @@
 .maono-filter-editor input[type="number"], .maono-filter-editor input[type="datetime-local"], .maono-filter-editor input[type="search"] { width: 100%; min-height: 34px; padding: 7px 8px; border: 1px solid #2a3950; border-radius: 8px; color: #e7edf6; background: #101827; }
 .maono-filter-editor__reset, .maono-filter-category__summary button { justify-self: start; padding: 6px 8px; border: 0; border-radius: 7px; color: var(--maono-layer-gold-bright); background: rgb(197 160 89 / 9%); cursor: pointer; font-size: 9px; }
 .maono-filter-category__summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #8b98aa; font-size: 9px; }
+.maono-municipality .maono-filter-category__summary strong { color: var(--maono-layer-text, #dbe3ef); font-size: var(--maono-panel-font-10, 12px); }
+.maono-municipality .maono-filter-category__summary button { flex-shrink: 0; }
+.maono-municipality .maono-filter-category__summary button:disabled { opacity: .35; cursor: default; }
+.maono-municipality { grid-template-columns: minmax(0, 1fr); }
+.maono-municipality__outside {
+  display: grid; gap: 6px; padding: 8px;
+  border-left: 2px solid var(--maono-layer-gold, #c5a059); border-radius: 4px;
+  background: rgb(197 160 89 / 7%);
+}
+.maono-municipality__outside .maono-filter-category__summary { flex-wrap: wrap; }
+.maono-municipality__outside .maono-filter-category__summary strong { color: var(--maono-layer-gold-bright, #e8c77b); }
+.maono-municipality__chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.maono-municipality__chips > button {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 27px; padding: 4px 7px;
+  border: 1px solid var(--maono-layer-border, #49546a); border-radius: 6px; cursor: pointer;
+  font-size: var(--maono-panel-font-9, 11px); line-height: 1.3; text-align: left;
+  color: var(--maono-layer-text, #dbe3ef); background: var(--maono-layer-raised, #192432);
+}
+.maono-municipality__chips > button span { min-width: 0; overflow-wrap: anywhere; }
+.maono-municipality__chips b { font-size: 17px; line-height: 1; font-weight: 400; }
+.maono-municipality__chips > button:hover, .maono-municipality__chips > .maono-municipality__more {
+  color: var(--maono-layer-gold-bright, #e8c77b); border-color: var(--maono-layer-gold, #c5a059);
+}
+.maono-municipality__results { display: grid; max-height: 225px; overflow-y: auto; overscroll-behavior: contain; }
+.maono-layer-panel .maono-detail-view .maono-municipality__results > label {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 36px;
+  padding: 7px 5px; border-bottom: 1px solid var(--maono-detail-divider, #29384d);
+  background: transparent; color: var(--maono-layer-text, #dbe3ef); cursor: pointer;
+  text-align: left; font-size: var(--maono-panel-font-10, 12px); line-height: 1.35;
+}
+.maono-municipality__results input[type="checkbox"] {
+  width: 15px; height: 15px; margin: 0; cursor: pointer; color-scheme: dark; accent-color: var(--maono-layer-gold, #c5a059);
+}
+.maono-layer-panel .maono-detail-view .maono-municipality__results > label:is(:hover, :has(input:checked)) {
+  background: var(--maono-accent-surface-strong, rgb(197 160 89 / 15%)); color: var(--maono-layer-gold-bright, #e8c77b);
+}
+.maono-municipality__results > label:focus-within { outline: 2px solid var(--maono-layer-gold, #c5a059); outline-offset: -2px; }
+.maono-municipality__results span { overflow-wrap: anywhere; }
+.maono-municipality__results small { font-variant-numeric: tabular-nums; color: var(--maono-layer-text-soft, #9ba8ba); }
+.maono-state-filter { grid-template-columns: minmax(0, 1fr); }
+.maono-state-filter .maono-filter-category__summary { flex-wrap: wrap; }
+.maono-state-filter .maono-filter-category__summary strong {
+  color: var(--maono-layer-text, #dbe3ef); font-size: var(--maono-panel-font-10, 12px);
+}
+.maono-state-filter__options { display: grid; grid-template-columns: repeat(auto-fit, minmax(51px, 1fr)); gap: 5px; }
+.maono-layer-panel .maono-detail-view .maono-state-filter__options > label {
+  display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 4px;
+  border: 1px solid var(--maono-detail-divider, #29384d); border-radius: 6px; cursor: pointer;
+  color: var(--maono-layer-text, #dbe3ef); background: var(--maono-layer-raised, #192432);
+  font-size: var(--maono-panel-font-10, 12px); line-height: 1.25; font-weight: 600;
+}
+.maono-state-filter__options input[type="checkbox"] {
+  width: 14px; height: 14px; margin: 0; color-scheme: dark; cursor: pointer; accent-color: var(--maono-layer-gold, #c5a059);
+}
+.maono-layer-panel .maono-detail-view .maono-state-filter__options > label:is(:hover, :has(input:checked)) {
+  color: var(--maono-layer-gold-bright, #e8c77b); border-color: var(--maono-layer-gold, #c5a059);
+  background: var(--maono-accent-surface-strong, rgb(197 160 89 / 15%));
+}
+.maono-state-filter__options > label:focus-within { outline: 2px solid var(--maono-layer-gold, #c5a059); }
 .maono-filter-category__options { display: grid; max-height: 240px; overflow-y: auto; gap: 2px; padding: 5px; border: 1px solid #29384d; border-radius: 8px; }
 .maono-filter-category__options label { display: grid; grid-template-columns: 13px minmax(0, 1fr); align-items: center; gap: 7px; padding: 6px; border-radius: 6px; cursor: pointer; }
 .maono-filter-category__options label:hover { background: rgb(255 255 255 / 4%); }
@@ -69,34 +128,24 @@
 .maono-filter-focus-results svg { width: 14px; height: 14px; }
 @media (max-width: 560px) { .maono-filter-range__numbers, .maono-filter-time__inputs { grid-template-columns: 1fr; } }
 
-.maono-sector-summary {
+.maono-sector-notice {
   display: grid;
   gap: 5px 10px;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  background: rgb(31 171 157 / 10%);
-  border-left: 3px solid #22ada4;
-  padding: 10px 12px;
   margin: 0 0 10px;
-  border-radius: 8px;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
   color: #f1f8fc;
 }
-.maono-sector-summary small {grid-column: 1 / -1; color: #f0d397; font-size: 12px;}
+.maono-sector-notice small {grid-column: 1 / -1; color: #f0d397; font-size: 12px;}
 .maono-filter-panel .maono-reset-sectors {
   margin-right: auto; border: 0; border-radius: 5px; background: transparent;
   color: #f1cf88; padding: 7px 3px; cursor: pointer; font-size: 12px;
 }
 .maono-filter-panel .maono-reset-sectors:hover {text-decoration: underline;}
 .maono-filter-panel .maono-reset-sectors:focus-visible {outline: 2px solid #f1cf88;}
-.maono-sector-summary b {color: #85e2d6}
-.maono-sector-summary .maono-sector-focus {grid-column: 1 / -1; margin-top: 3px; cursor: pointer;}
-.maono-sector-summary .maono-sector-focus:hover {border-color: #edd08a;}
-.maono-sector-summary .maono-sector-focus:focus-visible {outline: 2px solid #edd08a; outline-offset: 2px;}
-.maono-sector-summary span {grid-column: 1 / -1; color: #c6d8e8; font-size: 11px;}
 .maono-population-actions {display: flex; flex-wrap: wrap; gap: 8px;}
-.maono-population-actions button,.maono-sector-summary button {
+.maono-population-actions button,.maono-sector-notice button {
   cursor: pointer;
   color: var(--maono-layer-gold-bright);
   background: rgb(197 160 89 / 10%);
@@ -109,9 +158,13 @@
 .maono-population-actions button:first-child {color: #111722; background: #edc671;}
 .maono-population-actions button:disabled {opacity: .58; cursor: default;}
 .maono-population-actions small {color: #c1d0df; font-size: 11px; flex-basis: 100%;}
-.maono-population-actions button:focus-visible {outline: 2px solid white; outline-offset: 2px;}
+.maono-population-actions button:focus-visible,.maono-sector-notice button:focus-visible {outline: 2px solid white; outline-offset: 2px;}
 
 .maono-filter-histogram[data-field] {padding-inline: 7px;}
+.maono-filter-histogram[data-field]:is([data-state="waiting"], [data-state="loading"]) {
+  min-height: 156px;
+  align-content: start;
+}
 .maono-filter-histogram[data-field] .maono-filter-histogram__meta {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -143,14 +196,14 @@
   text-decoration: underline;
 }
 .maono-filter-histogram[data-field] .maono-filter-histogram__meta button:focus-visible {outline: 2px solid #f1cf88;}
-.maono-filter-histogram[data-field] .maono-filter-histogram__bars {inset-inline: 0;}
-.maono-filter-histogram[data-field] .maono-filter-histogram__bars > span {
-  position: absolute;
-  bottom: 0;
+/* Both data paths return equal intervals in display space. Give each interval
+   exactly the same share of the axis that the handles traverse. */
+.maono-filter-histogram__bars > span {
   box-sizing: border-box;
-  border-right: 1px solid #101924;
+  border-inline: 1px solid #101924;
   transition: background 140ms ease;
 }
+.maono-filter-histogram__axis > :only-child {margin-inline: auto;}
 .maono-filter-histogram[data-field] .maono-filter-histogram__bars > span:not(.is-selected) {background: #45556a;}
 .maono-filter-histogram[data-field] .maono-filter-histogram__handle {width: 18px; height: 18px; bottom: -9px;}
 .maono-filter-histogram[data-field] .maono-filter-histogram__axis {padding-top: 8px;}

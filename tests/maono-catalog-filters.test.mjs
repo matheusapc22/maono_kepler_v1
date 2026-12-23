@@ -2,11 +2,18 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {compileSelection} from "../src/pages/Kepler/components/maono-map-shell/territory-filters.ts";
 import {IBGE_ID} from "../src/pages/Kepler/components/maono-map-shell/ibge-id.ts";
-import {IBGE_PILOT as entry} from "../functions/_lib/lab-tiles-catalog.js";
+import {sectorField} from "../src/pages/Kepler/components/maono-map-shell/sector-filters.ts";
+import {IBGE_PILOT as entry} from "./fixtures/ibge-pilot.mjs";
 const base={dataset:"setores",revision:entry.revision,mode:"territory"};
 const compile=(...rules)=>compileSelection(entry,rules);
 const rule=(field,value,enabled=true)=>({dataIds:[IBGE_ID],fieldNames:[field],type:["situacao","cd_mun"].includes(field)?"multiSelect":"range",enabled,value});
 const pop=rule("populacao",[500,600]),rural=rule("situacao",["Rural"]);
+test("no piloto não há UF no editor nem na consulta",()=>{
+  assert.equal(sectorField("uf"),null);
+  for (const enabled of [false,true]) {
+    assert.throws(()=>compile({...rule("uf",["SE"],enabled),type:"multiSelect"}),TypeError);
+  }
+});
 test("zero, frações, igualdade e os quatro intervalos inclusivos",()=>{
   const keys=["populacao","domicilios","area_km2","densidade"];
   const vals=[[0,0],[1,100],[0.05,0.1],[45.1,45.2]];

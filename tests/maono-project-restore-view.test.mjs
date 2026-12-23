@@ -5,6 +5,9 @@ import { compileFunction } from "node:vm";
 import { createRequire } from "node:module";
 import { prepareTerritoryView } from "../src/pages/Kepler/components/maono-map-shell/project-restore-view.ts";
 import * as ids from "../src/pages/Kepler/components/maono-map-shell/ibge-id.ts";
+import * as catalog from "../src/pages/Kepler/components/maono-map-shell/maono-catalog.ts";
+import * as national from "../src/pages/Kepler/components/maono-map-shell/national.ts";
+import * as navigation from "../src/pages/Kepler/engine-adapter/map-navigation.ts";
 import * as presentation from "../src/pages/Kepler/components/maono-map-shell/project-presentation.ts";
 const id = ids.IBGE_ID;
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -91,6 +94,7 @@ function mount(saved, count = 239) {
     "./ibge-id":ids,"./project-restore-view":{prepareTerritoryView},"./project-presentation":presentation,
     "./MaonoVectorTileLayer":{connectSource:(_m,_v,_s,callback)=>{drawing=callback;}},
     "./territory-selection":{SelectionError:Error},
+    "./maono-catalog":catalog,"./national":national,"../../engine-adapter/map-navigation":navigation,
   };
   const exports = {};
   compileFunction(outputText,["exports","require","window"])(exports,k=>imports[k],{setTimeout(){}});

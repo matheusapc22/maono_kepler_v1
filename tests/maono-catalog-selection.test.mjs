@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {selectionScope,prepareTerritory,SelectionError} from '../src/pages/Kepler/components/maono-map-shell/territory-selection.ts';
-import {IBGE_PILOT as entry} from '../functions/_lib/lab-tiles-catalog.js';
+import {IBGE_PILOT as entry} from './fixtures/ibge-pilot.mjs';
 const scope={status:'ready',slug:'map',generation:'qa'};
 const {revision}=entry;
 const base='/api/projects/map/lab-tiles/';
@@ -40,6 +40,13 @@ function fixture(t,alter=()=>{},filtered=false){
 }
 const run=(ctrl=new AbortController())=>prepareTerritory(scope,entry,ctrl.signal,()=>{});
 const fail=issue=>e=>e instanceof SelectionError&&e.issue===issue;
+test('o piloto não aceita metadados com a categoria nacional de UF', async t=>{
+  const calls=fixture(t,(key,data)=>{
+    if(key==='metadata') data.categories.uf=['SE'];
+  });
+  await assert.rejects(run(),fail('invalid'));
+  assert.deepEqual(calls,['catalog','metadata']);
+});
 test('só prepara a edição atual, hidratada e autorizada',()=>{
   const ctx={mode:'editor',allowed:true,capabilities:{importData:true,createLayer:true},version:3,project:{id:1,slug:'map',configRevision:3}};
   const load={slug:'map',projectId:1,revision:3};

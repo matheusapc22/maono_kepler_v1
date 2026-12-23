@@ -1,10 +1,12 @@
 import { IBGE_REVISION, readCatalog, type CatalogEntry, type CatalogScope } from "./maono-catalog.ts";
 import { decodeReference } from "./project-reference.ts";
 import { activeRules } from "./sector-filters.ts";
+import { NATIONAL } from "./national.ts";
+import type { SelectionBreaks } from "./sector-breaks.ts";
 import type { MapPanelContextValue } from "../../map-panel/types";
 import type { CatalogMapLoad } from "./catalog-return";
 
-import { compileSelection, municipalities, situations, units, type Analysis, type PanelRule } from "./territory-filters.ts";
+import { compileSelection, isStateDomain, municipalities, situations, units, type Analysis, type PanelRule } from "./territory-filters.ts";
 import type { SectorArea } from "./sector-area.ts";
 
 export type Scope = Extract<CatalogScope, { status: "ready" }> & { canFilter: boolean };
@@ -26,12 +28,12 @@ type Bounds = [number, number, number, number];
 type Indicator = { name: keyof typeof units; label: string; unit: string; type: "number"; min: number; max: number };
 type Region = { code: keyof typeof municipalities; name: string; bounds: Bounds };
 type Metadata = {
-  bounds: Bounds; fields: Indicator[]; regions: Region[]; categories: { situacao: string[] };
+  bounds: Bounds; fields: Indicator[]; regions: Region[]; categories: { situacao: string[]; uf?: string[] };
   dataset: "setores"; revision: string; source_layer: "setores"; minzoom: 0; maxzoom: 18;
   spatial_rule: "intersects"; state_ttl_seconds: number; notice: string;
   source: { organization: "IBGE"; year: 2022; catalog: string };
 };
-type Summary = { count: number; bounds?: Bounds | null; populacao: number | null; domicilios: number | null; area_km2: number | null;
+type Summary = { count: number; bounds?: Bounds | null; classes?: SelectionBreaks | null; populacao: number | null; domicilios: number | null; area_km2: number | null;
   densidade: number | null; missing: {populacao: number}; area_rule: string; revision: string; state_id: string };
 type TileJSON = { tilejson: "3.0.0"; name: "setores"; scheme: "xyz"; attribution: string; bounds: Bounds;
   minzoom: 0; maxzoom: 18; tiles: [string]; state_id: string; revision: string };
@@ -72,17 +74,48 @@ function metadata(m: Record<string, unknown>): asserts m is Metadata {
     fields.some(f => exact(f, "name label type unit min max") && f.name === name && f.unit === unit && f.type === "number" &&
       typeof f.label === "string" && !!f.label.trim() && typeof f.min === "number" && typeof f.max === "number" &&
       Number.isFinite(f.min) && Number.isFinite(f.max) && f.min <= f.max)));
-  ensure(Array.isArray(regions) && regions.length === 2 && Object.entries(municipalities).every(([code, name]) =>
-    regions.some(r => exact(r, "code name bounds") && r.code === code && r.name === name && bounds(r.bounds))));
-  const values = exact(categories, "situacao") && categories.situacao;
+  // One pass also detects duplicate codes, without scanning 5,570 entries for each name.
+  ensure(Array.isArray(regions) && regions.length === Object.keys(municipalities).length);
+  const seen = new Set<string>();
+  for (const r of regions) {
+    ensure(exact(r, "code name bounds") && typeof r.code === "string" && !seen.has(r.code) &&
+      Object.hasOwn(municipalities, r.code) && municipalities[r.code] === r.name && bounds(r.bounds));
+    seen.add(r.code);
+  }
+  ensure(exact(categories, NATIONAL ? "situacao uf" : "situacao"));
+  if (NATIONAL) ensure(isStateDomain(categories.uf));
+  const values = categories.situacao;
   ensure(Array.isArray(values) && values.length === 3 && situations.every(v => values.includes(v)));
 }
-function summary(s: Record<string, unknown>, total: number, a: Analysis, domain: Bounds): asserts s is Summary {
-  const fields = "state_id revision count populacao domicilios area_km2 densidade missing area_rule";
+function needsClasses(a: Analysis) {
+  return NATIONAL && (a.mode!=="territory" || !!a.region || !!a.regions?.length || a.selected_ids!==undefined ||
+    !!a.categories?.situacao?.length || !!a.categories?.uf?.length || Object.keys(a.filters ?? {}).length>0);
+}
+function validateClasses(value: unknown, count: number, fields: Indicator[]) {
+  if (!count) { ensure(value===null); return; }
+  ensure(exact(value,"populacao domicilios area_km2 densidade"));
+  for (const field of fields) {
+    const stats = value[field.name];
+    ensure(exact(stats,"min max cuts counts"));
+    const {min,max,cuts,counts}=stats;
+    const integer = field.name==="populacao" || field.name==="domicilios";
+    const valid = (v:unknown): v is number => typeof v==="number" && Number.isFinite(v) && (!integer || Number.isSafeInteger(v));
+    ensure(valid(min) && valid(max) && min>=field.min && min<=max && max<=field.max);
+    ensure(Array.isArray(cuts) && cuts.length<=4 &&
+      cuts.every((v,i)=>valid(v) && v>(i ? cuts[i-1] : min) && v<=max));
+    ensure(Array.isArray(counts) && counts.length===cuts.length+1 &&
+      counts.every(n=>Number.isSafeInteger(n) && n>0) && counts.reduce((t,n)=>t+n,0)===count);
+  }
+}
+function summary(s: Record<string, unknown>, total: number, a: Analysis, meta: Metadata): asserts s is Summary {
+  const domain=meta.bounds;
+  const fields = "state_id revision count populacao domicilios area_km2 densidade missing area_rule" + (needsClasses(a) ? " classes" : "");
   const hasBounds = Object.hasOwn(s, "bounds");
+  if (a.categories?.uf?.length) ensure(hasBounds);
   ensure(exact(s, hasBounds ? fields + " bounds" : fields));
   const { count } = s;
   ensure(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= total);
+  if (needsClasses(a)) validateClasses(s.classes,count,meta.fields);
   if (hasBounds) {
     const box = s.bounds;
     const epsilon = 1e-6;
@@ -91,7 +124,7 @@ function summary(s: Record<string, unknown>, total: number, a: Analysis, domain:
       box[2] <= domain[2] + epsilon && box[3] <= domain[3] + epsilon);
   }
   if (a.selected_ids?.length) ensure(count <= a.selected_ids.length);
-  else if (a.mode === "territory" && !a.filters && !a.categories && !a.region) ensure(count === total);
+  else if (a.mode === "territory" && !a.filters && !a.categories && !a.region && !a.regions) ensure(count === total);
   ensure(typeof s.area_rule === "string" && exact(s.missing, "populacao") &&
     typeof s.missing.populacao === "number" && Number.isInteger(s.missing.populacao) &&
     s.missing.populacao >= 0 && s.missing.populacao <= count);
@@ -128,7 +161,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
   } catch {
     throw new SelectionError("invalid");
   }
-  if (analysis.mode !== "territory" || analysis.filters || analysis.categories || analysis.region ||
+  if (analysis.mode !== "territory" || analysis.filters || analysis.categories || analysis.region || analysis.regions ||
       analysis.selected_ids !== undefined) ensure(scope.canFilter, "denied");
   async function request(path: string, reading?: AbortSignal) {
     const requestSignal = reading ?? signal;
@@ -208,7 +241,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
       }
     }
     const results = await Promise.all([
-      read("summary?state_id=" + id),
+      read("summary?state_id=" + id + (needsClasses(analysis) ? "&classes=1" : "")),
       read("tilejson?state_id=" + id + "&revision=" + revision),
     ]).finally(() => signal.removeEventListener("abort", abortPair));
     signal.throwIfAborted();
@@ -222,7 +255,7 @@ export async function prepareTerritory(scope: Scope, entry: CatalogEntry | null,
     const [{ data: totals }, { data: tiles }] = results;
     ensure(totals && tiles);
     ensure(totals.state_id === id && tiles.state_id === id);
-    summary(totals, catalog.entry.count, analysis, meta.bounds);
+    summary(totals, catalog.entry.count, analysis, meta);
     source(tiles, meta, base + "tiles/setores/{z}/{x}/{y}.mvt?revision=" + revision + "&state_id=" + id);
     if (expiresAt <= Date.now() && !renewal.used) { renewal.used = true; continue; }
     ensure(expiresAt > Date.now(), "stale");

@@ -1,4 +1,5 @@
 import type { Territory } from "./territory-selection";
+import { NATIONAL } from "./national.ts";
 
 // Stable reference from the 2.5 contract. No session, URL or server state ID.
 export const IBGE_ID = "ibge-se-01";
@@ -12,9 +13,18 @@ export function territoryFocus(value: Territory | null): {
 } {
   if (!value) return { focusBounds: null, filtered: false };
   const { analysis: a, summary: s, metadata: meta } = value;
-  const filtered = a.mode !== "territory" || !!a.region || !!a.selected_ids?.length ||
-    !!a.categories?.situacao.length || Object.keys(a.filters ?? {}).length > 0;
-  const area = s.count === 0 ? null : s.bounds === undefined && !filtered ? meta.bounds : s.bounds;
+  const otherFilters = a.mode !== "territory" || !!a.selected_ids?.length ||
+    !!a.categories?.situacao?.length || !!a.categories?.uf?.length || Object.keys(a.filters ?? {}).length > 0;
+  const filtered = otherFilters || !!a.region || !!a.regions?.length;
+  let area = s.count === 0 ? null : s.bounds ?? (!filtered ? meta.bounds : null);
+  if (NATIONAL && !area && s.count > 0 && !otherFilters && filtered) {
+    const codes = new Set(a.region ? [a.region] : a.regions);
+    for (const { code, bounds } of meta.regions) {
+      if (!codes.has(code)) continue;
+      area = area ? [Math.min(area[0], bounds[0]), Math.min(area[1], bounds[1]),
+        Math.max(area[2], bounds[2]), Math.max(area[3], bounds[3])] : bounds;
+    }
+  }
   return { focusBounds: area ? [...area] : null, filtered };
 }
 export function ibgeRef(dataset: unknown) {

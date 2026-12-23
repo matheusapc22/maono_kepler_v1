@@ -58,7 +58,7 @@ const MaonoSaveButton: React.FC = () => {
   const navigate = useNavigate();
   const { authenticated, user, activeOrganization } = useSession();
   const { context } = useMapPanel();
-  const { commands, state: engineState } = useKeplerEngineAdapter();
+  const { commands, state: engineState, finishFlight } = useKeplerEngineAdapter();
   const reduxStore = useStore<any>();
   const mapState = useSelector((state: any) => state?.demo?.keplerGl?.map);
   const organizationId = String(activeOrganization?.id ?? activeOrganizationId(user) ?? context?.organization?.id ?? "");
@@ -273,6 +273,7 @@ const MaonoSaveButton: React.FC = () => {
   function captureClickedConfig() {
     // Recheck the current binding at click time, before preparing a durable operation.
     if (blockedNow()) throw new Error(SAVE_BLOCKED);
+    finishFlight();
     return captureProjectComposition();
   }
   function prepareClickedPreview(clicked: ReturnType<typeof captureClickedConfig>, saveOperationId: string, route: string) {

@@ -38,19 +38,27 @@ export function createDatasetTableReader(dataset: unknown): DatasetTableReader {
   const rowCount = Number.isFinite(Number(rawNumRows))
     ? Math.max(0, Number(rawNumRows))
     : fallbackRowCount;
-  const explicitAllIndexes = normalizedIndexes(readValue(dataset, "allIndexes"));
-  const allIndexes = explicitAllIndexes.length
-    ? explicitAllIndexes
-    : Array.from({ length: rowCount }, (_, index) => index);
-  const filteredIndexSource = readValue(dataset, "filteredIndex");
-  const filteredIndexes =
-    filteredIndexSource == null ? null : normalizedIndexes(filteredIndexSource);
+  // Histogram cache hits, including a live brush move, need only the schema.
+  let allIndexes: number[] | undefined;
+  let filteredIndexes: number[] | null | undefined;
 
   return {
     fieldNames,
     rowCount,
-    allIndexes,
-    filteredIndexes,
+    get allIndexes() {
+      if (!allIndexes) {
+        const explicit = normalizedIndexes(readValue(dataset, "allIndexes"));
+        allIndexes = explicit.length ? explicit : Array.from({ length: rowCount }, (_, index) => index);
+      }
+      return allIndexes;
+    },
+    get filteredIndexes() {
+      if (filteredIndexes === undefined) {
+        const filtered = readValue(dataset, "filteredIndex");
+        filteredIndexes = filtered == null ? null : normalizedIndexes(filtered);
+      }
+      return filteredIndexes;
+    },
     fieldIndex(name: string) {
       return fieldNames.indexOf(name);
     },

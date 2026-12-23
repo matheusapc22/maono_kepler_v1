@@ -5,7 +5,7 @@ import { compileFunction } from 'node:vm';
 import React from 'react';
 import renderer from 'react-test-renderer';
 import ts from 'typescript';
-import { IBGE_PILOT as entry } from '../functions/_lib/lab-tiles-catalog.js';
+import { IBGE_PILOT as entry } from './fixtures/ibge-pilot.mjs';
 import { encodeReference } from '../src/pages/Kepler/components/maono-map-shell/project-reference.ts';
 import { prepareTerritory } from '../src/pages/Kepler/components/maono-map-shell/territory-selection.ts';
 import { sectorRule } from '../src/pages/Kepler/components/maono-map-shell/sector-filters.ts';
@@ -14,7 +14,7 @@ const folder = new URL('../src/pages/Kepler/components/maono-map-shell/', import
 const { outputText } = ts.transpileModule(readFileSync(new URL('useTerritorySelection.ts', folder), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });
-const modules = { react: React };
+const modules = { react: React, './national.ts': await import(new URL('national.ts', folder)) };
 for (const file of ['territory-selection','sector-filters','sector-area','territory-filters','project-selection','bind-readings']) {
   modules['./'+file] = await import(new URL(file+'.ts',folder));
 }

@@ -1,4 +1,4 @@
-import { WebMercatorViewport } from "@deck.gl/core";
+import { FlyToInterpolator, WebMercatorViewport } from "@deck.gl/core";
 import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { IBGE_REVISION } from "../components/maono-map-shell/maono-catalog.ts";
 
@@ -18,6 +18,7 @@ export const MAP_FLIGHT_DEFAULTS = Object.freeze({
   paddingPx: 100,
   zoomContext: 0.35,
   innerMarginRatio: 0.15,
+  maxCenterOffsetPx: 64,
   zoomDifferenceThreshold: 0.8,
   maximumCoordinates: 50_000,
 });
@@ -95,6 +96,22 @@ export function interpolateViewport(
     width: start.width,
     height: start.height,
   };
+}
+
+const flightPath = new FlyToInterpolator({ curve: 1.15 });
+
+// Pan and zoom together in projected space. Smoothstep halves the peak
+// speed of the cubic easing while keeping both endpoints stationary.
+export function interpolateMapFlight(start: MapViewportSummary, target: MapViewportSummary, progress: number): MapViewportSummary {
+  if (progress <= 0) return { ...start };
+  if (progress >= 1) return { ...target };
+  const t = progress * progress * (3 - 2 * progress);
+  const end = { ...target, longitude: start.longitude + shortestLongitudeDelta(start.longitude, target.longitude) };
+  const { longitude, latitude, zoom, pitch, bearing } = flightPath.interpolateProps(start, end, t);
+  if (![longitude, latitude, zoom, pitch, bearing].every(Number.isFinite)) {
+    return interpolateViewport(start, target, progress);
+  }
+  return { ...start, longitude: normalizeLongitude(longitude), latitude, zoom, pitch, bearing };
 }
 
 function arrayValueIsEffective(value: unknown) {
@@ -581,6 +598,35 @@ export function calculateNavigationBounds(
   };
 }
 
+// The panel and map share the same workspace origin. Its width is stable
+// during the slide animation, while its right edge moves on every frame.
+function openPanel(host: Element | null) {
+  return host?.getAttribute("data-panel-open") === "true"
+    ? host.querySelector(".maono-map-panel-host__panel") : null;
+}
+
+export function layerPanelInset() {
+  if (typeof document === "undefined") return 0;
+  return openPanel(document.querySelector(".maono-map-panel-host"))?.getBoundingClientRect().width ?? 0;
+}
+
+export function observeLayerPanelInset(host: Element | null, update: (width: number) => void) {
+  const panel = openPanel(host);
+  if (!panel) {
+    update(0);
+    return;
+  }
+  const measure = () => update(panel.getBoundingClientRect().width);
+  measure();
+  if (typeof ResizeObserver === "undefined") {
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }
+  const observer = new ResizeObserver(measure);
+  observer.observe(panel, { box: "border-box" });
+  return () => observer.disconnect();
+}
+
 export function fitNavigationTarget(
   viewportState: MapViewportSummary | null | undefined,
   bounds: MapBounds | null,
@@ -636,7 +682,7 @@ export function viewportNeedsFocus(
   options: Partial<
     Pick<
       typeof MAP_FLIGHT_DEFAULTS,
-      "innerMarginRatio" | "zoomDifferenceThreshold"
+      "innerMarginRatio" | "zoomDifferenceThreshold" | "maxCenterOffsetPx"
     >
   > = {},
 ) {
@@ -659,13 +705,14 @@ export function viewportNeedsFocus(
     nearestLongitude,
     target.latitude,
   ]);
-  const marginX = viewportState.width * marginRatio;
-  const marginY = viewportState.height * marginRatio;
+  // The target camera already includes the dock offset. Compare its projected
+  // center with the camera center, keeping small manual adjustments quiet.
+  const limit = options.maxCenterOffsetPx ?? MAP_FLIGHT_DEFAULTS.maxCenterOffsetPx;
+  const toleranceX = Math.min(viewportState.width * (0.5 - marginRatio), limit);
+  const toleranceY = Math.min(viewportState.height * (0.5 - marginRatio), limit);
   const outside =
-    x < marginX ||
-    x > viewportState.width - marginX ||
-    y < marginY ||
-    y > viewportState.height - marginY;
+    Math.abs(x - viewportState.width / 2) > toleranceX ||
+    Math.abs(y - viewportState.height / 2) > toleranceY;
   const zoomDifference = Math.abs(
     viewportState.zoom - target.zoom,
   );

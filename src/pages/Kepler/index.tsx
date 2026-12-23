@@ -46,8 +46,7 @@ import { replaceExportHtmlMap, replaceExportJsonMap } from "./factories/export-m
 import { replaceLoadDataModal } from "./factories/load-data-modal";
 import { replaceMapControl } from "./factories/map-control.ts";
 import { replaceCaptureMapContainer } from "./factories/capture-render-generation";
-import { replaceMapLegendPanel } from "./factories/maono-map-legend-panel.ts";
-import { replaceSectorLegend } from "./factories/sector-legend";
+import { replaceMapLegendPanel, replaceSectorLegend } from "./factories/maono-map-legend-panel.ts";
 import { replaceLegendRow } from "./factories/maono-legend-row.ts";
 import { replaceMapPopover } from "./factories/maono-map-popover.ts";
 import { replacePanelHeader } from "./factories/panel-header.ts";
@@ -71,6 +70,8 @@ import { CLOUD_PROVIDERS } from "./cloud-providers";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 
 import { injectComponents } from "@kepler.gl/components";
+import { StyledContainer as KeplerLoadingBox } from "@kepler.gl/components/dist/loading-indicator.js";
+import { NATIONAL } from "./components/maono-map-shell/national.ts";
 import { replaceDatasetSection } from "./factories/dataset-section";
 import { useParams, useSearchParams } from "react-router";
 import MapUrlLoader from "./map-url-loader";
@@ -272,6 +273,12 @@ const GlobalStyle = styled.div`
     display: none;
   }
 
+  /* Only the national editor owns a separate loading status. Leave Kepler's
+     counters and the Deck rendering callbacks intact. */
+  &[data-maono-brasil] ${KeplerLoadingBox} {
+    display: none;
+  }
+
   *,
   *:before,
   *:after {
@@ -402,7 +409,7 @@ const CONTAINER_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  backgroundColor: "#333",
+  backgroundColor: NATIONAL ? "#182029" : "#333",
 };
 
 function MeasuredKeplerViewport({ fallbackSize, renderMap }: { fallbackSize: MapSize; renderMap: (size: MapSize) => ReactNode }) {
@@ -642,6 +649,7 @@ const App = (props: RootState) => {
           <GlobalStyle
             ref={mapRootRef}
             className="maono-kepler-root"
+            data-maono-brasil={NATIONAL ? "true" : undefined}
             style={{
               width: mapRootSize.width > 0 ? `${mapRootSize.width}px` : "100%",
               height: mapRootSize.height > 0 ? `${mapRootSize.height}px` : "100%",

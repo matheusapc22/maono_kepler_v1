@@ -12,6 +12,8 @@ import { orderedPalette, palettesForScale } from "../src/pages/Kepler/components
 const root = new URL("../src/pages/Kepler/components/maono-map-shell/",import.meta.url);
 const require = createRequire(import.meta.url);
 const modules = {};
+const colors = await import(new URL("../../engine-adapter/color-classes.ts", root));
+modules["../../engine-adapter/color-classes.ts"] = colors;
 for (const name of ["ibge-id","png-scene","png-proof","png-export","png-cancellation","sector-classes","territory-selection"]) {
   modules["./"+name] = await import(new URL(name+".ts",root));
 }
@@ -151,6 +153,20 @@ test("Extra 1.6 • rejeita tema inválido antes de desenhar com e sem legenda",
   assert.deepEqual(draw(data,true).slice(1),["Legenda","Pontos"]);
 });
 
+test("A legenda do PNG exclui a camada IBGE oculta e desaparece sem camadas",()=>{
+  const data=scene();
+  const {draw}=surfaces({width:1280,height:720});
+  const [csv,ibge]=data.visState.layers;
+  ibge.config.isVisible=false;
+  assert.deepEqual(draw(data,true).slice(1),["Legenda","Pontos"]);
+  csv.config.isVisible=false;
+  assert.deepEqual(draw(data,true),draw(data,false));
+  ibge.config.isVisible=true;
+  assert(draw(data,true).includes(IBGE_LABEL));
+  ibge.config.hidden=true;
+  assert.deepEqual(draw(data,true),draw(data,false));
+});
+
 test("Extra 1.6 • paleta personalizada válida e camada escondida nos dois painéis",()=>{
   const data=scene("domicilios",{id:"custom",colors:["#074C89","#FFC766","#634765"]},false,false);
   const {draw,pixel}=surfaces({width:1280,height:720});
@@ -160,6 +176,75 @@ test("Extra 1.6 • paleta personalizada válida e camada escondida nos dois pai
   assert.deepEqual(pixel(38,163),rgb("#FFC766"));
   data.visState.splitMaps[1].layers.t=false;
   assert.deepEqual(draw(data,true).slice(1),["Legenda","Pontos"]);
+});
+
+function mixedScene() {
+  const data=scene();
+  const original=data.visState.layers[0];
+  const field=name=>({name,valueAccessor:row=>row[name]});
+  Object.assign(original.config,{
+    colorField:field("Saldo"), colorScale:"quantize", colorDomain:[-7,5],
+    strokeColorField:field("Renda"), strokeColorScale:"quantile", strokeColorDomain:[2,5,9],
+    sizeField:field("Área"), textLabel:[{field:field("Município")}],
+    visConfig:{filled:true,stroked:true},
+  });
+  const fill=colors.buildColorClasses({field:"Saldo",title:"Saldo",integer:true,method:"equal",
+    colors:["#297CA4","#72E88A"],stats:{min:-7,max:5,cuts:[],counts:[6]}});
+  const stroke=colors.buildColorClasses({field:"Renda",title:"Contorno · Renda",unit:"R$",method:"quintile",
+    integer:true,colors:["#CD5615","#6BFD28"],stats:{min:2,max:9,cuts:[5],counts:[2,4]}});
+  colors.bindColorView(original.config.colorDomain,{legend:fill});
+  colors.bindColorView(original.config.strokeColorDomain,{legend:stroke});
+  const copy=forkLayer(forkLayer(original));
+  data.visState.layers[0]=copy;
+  return {data,original:original.config,config:copy.config,fill,stroke};
+}
+
+test("PNG misto preserva os acessores e ambas as legendas por identidade em cada cópia",()=>{
+  const {data,original,config,fill,stroke}=mixedScene();
+  for(const key of ["colorField","strokeColorField","sizeField"]) {
+    assert.notEqual(config[key],original[key]);
+    assert.equal(config[key].valueAccessor,original[key].valueAccessor);
+  }
+  assert.equal(config.textLabel[0].field.valueAccessor({"Município":"Aracaju"}),"Aracaju");
+  for (const key of ["colorDomain","strokeColorDomain"]) {
+    assert.notEqual(config[key],original[key]);
+    assert.equal(colors.colorView(config[key]),colors.colorView(original[key]));
+    assert.equal(colors.colorView([...config[key]]),undefined);
+  }
+  const {draw,pixel}=surfaces({width:1024,height:768});
+  assert.equal(draw(data,false).length,1);
+  const text=draw(data,true);
+  assert.deepEqual(text.slice(1,text.indexOf(IBGE_LABEL)+1),[
+    "Legenda","Pontos","Saldo","Intervalos iguais · 6 registros no recorte",
+    ...fill.bins.map(b=>b.label),"Sem informação",
+    "Contorno · Renda · R$","Quintis · 6 registros no recorte",
+    ...stroke.bins.flatMap(b=>[b.label,String(b.count)]),"Sem informação",IBGE_LABEL,
+  ]);
+  assert.deepEqual(pixel(38,118),rgb(fill.bins[0].color));
+  assert.deepEqual(pixel(38,231),rgb(stroke.bins[0].color));
+  assert.deepEqual(pixel(38,370),rgb(classesForLayer(data.visState.layers[1].config).bins[0].color));
+});
+
+test("PNG misto respeita canais desativados, recorte vazio e máscara da tela dividida",()=>{
+  const {data,config}=mixedScene();
+  const {draw}=surfaces({width:960,height:540});
+  config.visConfig.filled=false;
+  assert(!draw(data,true).includes("Saldo"));
+  assert(draw(data,true).includes("Contorno · Renda · R$"));
+  config.visConfig.stroked=false;
+  config.visConfig.filled=true;
+  assert(!draw(data,true).includes("Contorno · Renda · R$"));
+  config.visConfig.outline=true;
+  const message="Nenhum valor válido para Renda no recorte.";
+  config.strokeColorDomain=[];
+  colors.bindColorView(config.strokeColorDomain,{message});
+  data.visState.layers[0]=forkLayer(data.visState.layers[0]);
+  const labels=draw(data,true);
+  assert(labels.includes(message) && labels.includes("Saldo") && labels.includes(IBGE_LABEL));
+  data.mapState.isSplit=true;
+  data.visState.splitMaps=[{layers:{p:false,t:true}},{layers:{p:false,t:true}}];
+  const hidden=draw(data,true);
+  assert(!hidden.includes("Saldo") && !hidden.includes(message) && hidden.includes(IBGE_LABEL));
 });
 
 // PngPreview renders the real theme and encodes a fresh PNG before the second

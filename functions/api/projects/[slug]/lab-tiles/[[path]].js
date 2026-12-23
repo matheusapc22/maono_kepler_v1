@@ -2,9 +2,10 @@ import { labRequest } from "../../../../_lib/lab-tiles-environment.js";
 import { jsonResponse } from "../../../../_lib/http.js";
 import { authorizeLabProject, IBGE_PILOT } from "../../../../_lib/lab-tiles-catalog.js";
 import { canonical, signLabRequest } from "../../../../_lib/lab-tiles-sign.js";
+import { validMunicipalities } from "../../../../_lib/lab-tiles-regions.js";
 
 const routes=new Map([
-  ["metadata",[]],["states",[]],["summary",["state_id"]],
+  ["metadata",[]],["states",[]],["summary",["state_id","classes"]],
   ["table",["state_id","offset","limit"]],["histogram",["state_id","field","bins","contextual"]],
   ["tilejson",["state_id","revision"]],["tile",["state_id","revision"]],
 ]);
@@ -52,6 +53,7 @@ export async function onRequest({env,request,params}) {
     return denied(415);
   if (request.headers.has("content-encoding") || (!post && request.body)) return denied(400);
   const q=u.searchParams, names=[...q.keys()];
+  if (q.has("classes") && q.get("classes")!=="1") return denied(422);
   if (u.search.length>2048 || names.length!==new Set(names).size ||
       names.some(n=>!routes.get(action).includes(n))) return denied(422);
   if (routes.get(action).includes("state_id") && !/^[a-f0-9]{32}$/.test(q.get("state_id")||"")) return denied(422);
@@ -65,6 +67,13 @@ export async function onRequest({env,request,params}) {
     if (decision.status!==200) return denied(decision.status);
     if (!decision.scope || decision.datasets.length!==1 ||
         decision.scope.dataset!==IBGE_PILOT.dataset || decision.scope.revision!==IBGE_PILOT.revision) return denied(404);
+    if (post) {
+      // Validate without reserializing. Sign and forward the original bytes.
+      try {
+        const analysis=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+        if (!validMunicipalities(analysis)) return denied(422);
+      } catch { return denied(422); }
+    }
     const origin=mode.api;
     if (!origin) return denied(503);
     const path="/api/v1/"+resource, query=canonical(q);

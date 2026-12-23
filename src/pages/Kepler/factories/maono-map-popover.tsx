@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useContext, useMemo, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { SectorFocusContext } from "../components/maono-map-shell/sector-focus";
 import { createPortal } from "react-dom";
 
 import {
@@ -94,6 +95,10 @@ export function MaonoMapPopoverFactory(MapPopoverContent: Parameters<typeof MapP
     const [filterMenuOpen, setFilterMenuOpen] = useState(false);
     const content = useRef<HTMLDivElement>(null);
     const restricted = layerHoverProp?.layer?.config?.dataId === IBGE_ID;
+    const tableOpen = useContext(SectorFocusContext)?.tableOpen;
+    useLayoutEffect(() => {
+      if (restricted && tableOpen && frozen) onClose();
+    }, [restricted, tableOpen, frozen, onClose]);
     const [copyBlocked, setCopyBlocked] = useState(false);
     useLayoutEffect(() => {
       const node = content.current;

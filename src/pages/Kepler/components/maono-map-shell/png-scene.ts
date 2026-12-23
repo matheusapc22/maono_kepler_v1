@@ -1,4 +1,5 @@
 import type { KeplerGlState } from "@kepler.gl/reducers";
+import { bindColorView, colorView } from "../../engine-adapter/color-classes.ts";
 import { captureViews } from "../../thumbnail/capture-render-generation.ts";
 import type { Subject } from "./png-export";
 import type { Territory } from "./territory-selection";
@@ -34,18 +35,32 @@ export type Panel = Frame["views"][number];
 // Kepler layers are class instances. Keep their native accessors and immutable
 // data columns. Each panel gets its own instance fields and style configuration.
 export function forkLayer<T extends {config:object}>(layer:T):T {
-  const config = layer.config as {dataId?: string; colorField?: {valueAccessor?: unknown}};
-  const field = config.colorField;
-  // KeplerTable adds a function to each field at runtime. Clone its data and
-  // keep the read accessor in memory only, including on the second panel fork.
-  if (config.dataId === IBGE_ID && typeof field?.valueAccessor === "function") {
-    const {valueAccessor, ...description} = field;
-    const copy = structuredClone({...config, colorField:description});
-    return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{
-      config:{...copy,colorField:{...copy.colorField,valueAccessor}}
-    });
+  // Keep only the field readers in memory. structuredClone must still
+  // reject any other executable property on a captured configuration.
+  const input = {...layer.config} as Record<string, unknown>;
+  const readers = new Map<object, unknown>();
+  function descriptor(field: unknown) {
+    if (!field || typeof field !== "object" || typeof Reflect.get(field, "valueAccessor") !== "function") return field;
+    const plain = {...field};
+    Reflect.deleteProperty(plain, "valueAccessor");
+    readers.set(plain, Reflect.get(field, "valueAccessor"));
+    return plain;
   }
-  return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{config:structuredClone(layer.config)});
+  for (const name of ["colorField","strokeColorField","sizeField","heightField","coverageField","radiusField","weightField"]) {
+    if (Object.hasOwn(input, name)) input[name] = descriptor(input[name]);
+  }
+  if (Array.isArray(input.textLabel)) input.textLabel = input.textLabel.map(label =>
+    label?.field ? {...label, field:descriptor(label.field)} : label);
+  const accessors = [...readers.values()];
+  const {config, fields} = structuredClone({config:input, fields:[...readers.keys()]});
+  fields.forEach((field, i) => Reflect.set(field, "valueAccessor", accessors[i]));
+  for (const key of ["colorDomain", "strokeColorDomain"]) {
+    const view = colorView(Reflect.get(layer.config, key));
+    // Each fork has fresh arrays, so rebind the same confirmed legend for
+    // both the export snapshot and the independent panels of a split map.
+    if (view) bindColorView(Reflect.get(config, key) as object, view);
+  }
+  return Object.assign(Object.create(Object.getPrototypeOf(layer)),layer,{config});
 }
 
 export function currentMap(root:unknown) {

@@ -1,5 +1,6 @@
 import type { SessionState } from "../../../../auth/session-types";
 import type { MapPanelContextValue } from "../../map-panel/types";
+import { NATIONAL } from "./national.ts";
 
 export type CatalogScope =
   | { status: "off" | "draft" | "blocked" }
@@ -31,8 +32,36 @@ export function catalogScope(
   };
 }
 
-export const IBGE_REVISION = "ibge2022-59b893faf81e3951";
-const fields = ["cd_setor", "cd_mun", "nm_mun", "situacao", "populacao", "domicilios", "area_km2", "densidade"];
+const brasil = {
+  revision: "ibge2022-0b2eb67dddcce10b",
+  count: 468097,
+  label: "IBGE · Censo 2022 · Setores censitários do Brasil",
+  coverage: "Brasil · 5.570 municípios",
+  status: "Em validação",
+  url: "http://127.0.0.1:4196/projects/map/edit",
+};
+const piloto = {
+  revision: "ibge2022-59b893faf81e3951",
+  count: 1363,
+  label: "IBGE · Censo 2022 · Setores censitários de Aracaju e São Cristóvão (SE)",
+  coverage: "Aracaju e São Cristóvão (SE)",
+  status: "Piloto",
+  url: "http://127.0.0.1:4194/projects/map/edit",
+};
+export const activeCoverage = NATIONAL ? brasil : piloto;
+export const IBGE_REVISION = activeCoverage.revision;
+export const IBGE_COUNT = activeCoverage.count;
+
+// This shortcut does not grant access. Each local editor opens its own session.
+export function otherLocalProject(slug: string) {
+  if (typeof window === "undefined" || slug !== "map") return null;
+  const { protocol, hostname, port, pathname } = window.location;
+  if (protocol !== "http:" || hostname !== "127.0.0.1" || pathname !== "/projects/map/edit" ||
+      !(NATIONAL ? ["4196", "4197"] : ["4194", "4195"]).includes(port)) return null;
+  return NATIONAL ? piloto : brasil;
+}
+export const sectorTextFields = ["cd_setor", "cd_mun", "nm_mun", ...(NATIONAL ? ["uf"] : []), "situacao"];
+const fields = [...sectorTextFields, "populacao", "domicilios", "area_km2", "densidade"];
 export type CatalogEntry = {
   dataset: "setores"; revision: string; source: string; year: number; count: number; label: string; fields: string[];
 };
@@ -46,7 +75,8 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function isEntry(value: unknown): value is CatalogEntry {
   return record(value) && Object.keys(value).length === 7 && value.dataset === "setores" &&
-    value.revision === IBGE_REVISION && value.source === "IBGE" && value.year === 2022 && value.count === 1363 &&
+    value.revision === IBGE_REVISION && value.source === "IBGE" && value.year === 2022 && value.count === IBGE_COUNT &&
+    (!NATIONAL || value.label === brasil.label) &&
     typeof value.label === "string" && value.label.trim().length > 0 && value.label.length <= 180 &&
     Array.isArray(value.fields) && value.fields.length === fields.length &&
     new Set(value.fields).size === fields.length && value.fields.every((f) => fields.includes(f));

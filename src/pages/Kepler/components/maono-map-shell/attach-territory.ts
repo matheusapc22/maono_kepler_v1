@@ -9,12 +9,15 @@ import type { KeplerGlState } from "@kepler.gl/reducers";
 import type { Store } from "redux";
 import { IBGE_CREDIT, IBGE_ID, IBGE_LABEL, ibgeRef, territoryFocus } from "./ibge-id";
 import { connectSource } from "./MaonoVectorTileLayer";
+import { sectorTextFields } from "./maono-catalog";
+import { NATIONAL } from "./national";
+import { fitNavigationTarget, layerPanelInset } from "../../engine-adapter/map-navigation";
 import { SelectionError, type Territory } from "./territory-selection";
 
 function dataset(value: Territory, mount: string) {
   const { analysis, summary, metadata: meta } = value;
   const fields = [
-    ...["cd_setor", "cd_mun", "nm_mun", "situacao"].map(name => ({
+    ...sectorTextFields.map(name => ({
       name, type: ALL_FIELD_TYPES.string, analyzerType: "STRING",
     })),
     ...meta.fields.map(({ name, min, max }) => ({
@@ -109,7 +112,13 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
     store.dispatch(wrapTo("map", reorderLayer(view.order)));
     if (view.tooltip !== undefined) {
       const tooltip = current.interactionConfig.tooltip;
-      const fieldsToShow = { ...tooltip.config.fieldsToShow, [IBGE_ID]: view.tooltip } as typeof tooltip.config.fieldsToShow;
+      // Enrich only the previous default. Custom tooltip selections are kept.
+      const names = view.tooltip.map(field => (field as { name?: string } | null)?.name);
+      const fields = [...view.tooltip];
+      if (NATIONAL && names.join(",") === "cd_setor,cd_mun,nm_mun,situacao,populacao") {
+        fields.splice(3, 0, { name: "uf", format: null });
+      }
+      const fieldsToShow = { ...tooltip.config.fieldsToShow, [IBGE_ID]: fields } as typeof tooltip.config.fieldsToShow;
       store.dispatch(wrapTo("map", interactionConfigChange({ ...tooltip, config: { ...tooltip.config, fieldsToShow } })));
     }
     view.split.forEach((visible, index) => {
@@ -192,7 +201,8 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
       if (layer?.isLayerHovered(vis?.clicked)) store.dispatch(wrapTo("map", onLayerClick(null)));
       publish(null);
     },
-    replace(next: Territory, lifetime: AbortSignal, done: () => void, fail: (error: unknown) => void, onViewport: (empty: boolean) => void) {
+    replace(next: Territory, lifetime: AbortSignal, done: () => void, fail: (error: unknown) => void, onViewport: (empty: boolean) => void,
+      focusOnChange = false) {
       const layer = map()?.visState.layers.find(item => item.config.dataId === IBGE_ID);
       if (signal.aborted || !owns() || !layer) throw new SelectionError("invalid");
       let pending = true;
@@ -203,7 +213,13 @@ export function attachTerritory(store: Store, value: Territory, signal: AbortSig
         publish(next);
         done();
       }
-      connectSource(mount, next, lifetime, finish, fail, onViewport);
+      const bounds = territoryFocus(next).focusBounds;
+      const camera = map()?.mapState;
+      const target = NATIONAL && focusOnChange && layer.config.isVisible && camera && !camera.isSplit && bounds
+        ? fitNavigationTarget(camera, {minLongitude: bounds[0], minLatitude: bounds[1],
+          maxLongitude: bounds[2], maxLatitude: bounds[3], sampled: false}, {leftInsetPx: layerPanelInset()})
+        : null;
+      connectSource(mount, next, lifetime, finish, fail, onViewport, target);
       onHidden = () => queueMicrotask(finish);
       publish(null);
       const views = map()?.visState.splitMaps;

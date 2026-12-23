@@ -93,7 +93,7 @@ test("mínimo e máximo dos filtros reutilizam edição segura sem mudar o contr
   assert.match(source, /minimum=\{currentDraft\[0\]\}/);
   // Local values still commit immediately. An IBGE edit must stay in the
   // draft until both ends can be applied in a single request.
-  assert.match(source, /const remote = filter\.index < 0;/);
+  assert.match(source, /const remote = histogram.source === "library";/);
   assert.match(source, /onCommit=\{\(next\) => remote \? setDraft\(\[endpoint\(next\), currentDraft\[1\]\]\) : commit\(\[next, currentDraft\[1\]\]\)\}/);
   assert.match(source, /onCommit=\{\(next\) => remote \? setDraft\(\[currentDraft\[0\], endpoint\(next\)\]\) : commit\(\[currentDraft\[0\], next\]\)\}/);
   assert.match(source, /onClick=\{\(\) => commit\(\[endpoint\(currentDraft\[0\]\), endpoint\(currentDraft\[1\]\)\]\)\}>Aplicar faixa/);

@@ -1,4 +1,5 @@
 import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { libraryColorSelection } from "./library-color-source.ts";
 import type {
   MapColorScale,
   MapDatasetField,
@@ -54,7 +55,7 @@ export function layerStyleCompatibilityForType(
 ): MapLayerStyleCompatibility {
   // A generic vector tile (or a saved label alone) cannot opt in. The
   // authorized live dataset must have been reattached by the IBGE bridge.
-  if (value === "vectorTile" && dataId === IBGE_ID && ibgeRef(dataset)) {
+  if (value === "vectorTile" && (dataId === IBGE_ID ? ibgeRef(dataset) : libraryColorSelection(dataset, dataId))) {
     return {
       supported: true,
       fixedColor: true,

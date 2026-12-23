@@ -1,5 +1,6 @@
 import { IBGE_ID } from "./ibge-id.ts";
 import { IBGE_REVISION } from "./maono-catalog.ts";
+import { NATIONAL } from "./national.ts";
 import { copySectorArea, isSectorArea, type SectorArea } from "./sector-area.ts";
 import { hasSectorValue, sectorField, sectorRule, type SectorRule } from "./sector-filters.ts";
 import { compileSelection, copySelectedIds, units, type CompiledSelection } from "./territory-filters.ts";
@@ -20,11 +21,12 @@ type Stored = {
   // The 2.5 v1 schema does not include disabled municipalities, neutral
   // controls or their order. Never send this sibling to the query service.
   labTilesPanel?: { version: 1; nativeDatasetId: typeof IBGE_ID; fields: Row[];
-    inactiveRegion?: CompiledSelection["inactiveRegion"] };
+    inactiveRegion?: CompiledSelection["inactiveRegion"]; inactiveRegions?: CompiledSelection["inactiveRegions"] };
 };
 type Available = { status: "ready"; rules: SectorRule[]; area: SectorArea; selectedIds?: string[] };
 type Read = Available | { status: "absent" } | { status: "unavailable"; reason: Problem };
 const fields: Field[] = [...Object.keys(units) as (keyof typeof units)[], "situacao", "cd_mun"];
+if (NATIONAL) fields.push("uf");
 
 class ReferenceError extends TypeError {
   readonly reason: Problem;
@@ -71,15 +73,16 @@ export function encodeReference({ metadata, rules, area, selectedIds }: Referenc
   }
   // The order of object keys is stable even when panel rows move.
   effective.sort((a, b) => fields.indexOf(a.fieldName) - fields.indexOf(b.fieldName));
-  const { analysis, disabled, inactiveRegion } = compileSelection(metadata, effective, area, selectedIds);
+  const { analysis, disabled, inactiveRegion, inactiveRegions } = compileSelection(metadata, effective, area, selectedIds);
   checkSize(analysis);
   const item: Definition = { nativeDatasetId: IBGE_ID, analysis };
   if (Object.keys(disabled).length) item.disabled = disabled;
   const stored: Stored = { labTiles: { version: 1, datasets: [item] } };
-  if (inactiveRegion || panel.length !== effective.length ||
+  if (inactiveRegion || inactiveRegions || panel.length !== effective.length ||
       panel.some((v, i) => v.field !== effective[i].fieldName)) {
     stored.labTilesPanel = { version: 1, nativeDatasetId: IBGE_ID, fields: panel };
     if (inactiveRegion) stored.labTilesPanel.inactiveRegion = inactiveRegion;
+    if (inactiveRegions) stored.labTilesPanel.inactiveRegions = inactiveRegions;
   }
   return stored;
 }
@@ -96,7 +99,7 @@ function unpack(maono: JsonObject, metadata: Meta): Available {
   object(item, ["nativeDatasetId", "analysis", "disabled"]);
   check(item.nativeDatasetId === IBGE_ID, "binding");
   const a = item.analysis;
-  object(a, ["dataset", "revision", "mode", "geometry", "spatial_rule", "filters", "categories", "region", "selected_ids"]);
+  object(a, ["dataset", "revision", "mode", "geometry", "spatial_rule", "filters", "categories", "region", "regions", "selected_ids"]);
   check(a.dataset === metadata.dataset, "binding");
   check(a.revision === metadata.revision, "revision");
   checkSize(a);
@@ -126,12 +129,17 @@ function unpack(maono: JsonObject, metadata: Meta): Available {
     }
     if (Object.hasOwn(source, "categories")) {
       const categories = source.categories;
-      object(categories, ["situacao"]);
+      object(categories, NATIONAL ? ["situacao", "uf"] : ["situacao"]);
       if (Object.hasOwn(categories, "situacao")) add("situacao", categories.situacao, enabled);
+      if (Object.hasOwn(categories, "uf")) add("uf", categories.uf, enabled);
     }
   }
   predicates(a, true);
   if (Object.hasOwn(a, "region")) add("cd_mun", [a.region], true);
+  if (Object.hasOwn(a, "regions")) {
+    check(Array.isArray(a.regions) && a.regions.length >= 2);
+    add("cd_mun", a.regions, true);
+  }
   if (Object.hasOwn(item, "disabled")) {
     const disabled = item.disabled;
     object(disabled, ["filters", "categories"]);
@@ -140,10 +148,14 @@ function unpack(maono: JsonObject, metadata: Meta): Available {
   const rules: SectorRule[] = [];
   if (Object.hasOwn(maono, "labTilesPanel")) {
     const panel = maono.labTilesPanel;
-    object(panel, ["version", "nativeDatasetId", "fields", "inactiveRegion"]);
+    object(panel, ["version", "nativeDatasetId", "fields", "inactiveRegion", "inactiveRegions"]);
     check(panel.version === 1, "version");
     check(panel.nativeDatasetId === item.nativeDatasetId, "binding");
     if (Object.hasOwn(panel, "inactiveRegion")) add("cd_mun", [panel.inactiveRegion], false);
+    if (Object.hasOwn(panel, "inactiveRegions")) {
+      check(Array.isArray(panel.inactiveRegions) && panel.inactiveRegions.length >= 2);
+      add("cd_mun", panel.inactiveRegions, false);
+    }
     check(Array.isArray(panel.fields) && panel.fields.length > 0 && panel.fields.length <= fields.length);
     const seen = new Set<string>();
     for (const row of panel.fields) {

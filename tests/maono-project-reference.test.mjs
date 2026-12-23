@@ -65,6 +65,17 @@ function roundTrip(input){
   return saved;
 }
 
+test('o piloto recusa UF ativa, desativada ou neutra sem descartar a referência original',()=>{
+  const active=legacy();
+  active.labTiles.datasets[0].analysis.categories.uf=['SE'];
+  unavailable(active);
+  const paused=legacy();
+  paused.labTiles.datasets[0].disabled.categories.uf=['SE'];
+  unavailable(paused);
+  const neutral=encodeReference(data());
+  neutral.labTilesPanel={version:1,nativeDatasetId,fields:[{field:'uf',enabled:true}]};
+  unavailable(neutral);
+});
 test('projeto local sem referência permanece ausente',()=>{
   for(const maono of [undefined,{}, {outraExtensao:{version:2}}]){
     assert.deepEqual(decodeReference(maono,metadata),{status:'absent'});

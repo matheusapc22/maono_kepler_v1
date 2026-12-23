@@ -1,23 +1,26 @@
+import { NATIONAL } from "../../src/pages/Kepler/components/maono-map-shell/national.ts";
 import { IBGE_ID } from "../../src/pages/Kepler/components/maono-map-shell/ibge-id.ts";
+import { BR_BREAKS } from "../../src/pages/Kepler/components/maono-map-shell/br-breaks.ts";
 import { decodeReference } from "../../src/pages/Kepler/components/maono-map-shell/project-reference.ts";
 import { restoreProjectPresentation } from "../../src/pages/Kepler/components/maono-map-shell/project-presentation.ts";
-import { municipalities, situations } from "../../src/pages/Kepler/components/maono-map-shell/territory-filters.ts";
+import { municipalities, situations, stateCodes } from "../../src/pages/Kepler/components/maono-map-shell/territory-filters.ts";
+import { validMunicipalities } from "./lab-tiles-regions.js";
 
 // The bounds belong to this immutable publication, never to client-supplied
 // metadata. The shared editor decoder also rejects a different revision.
 const publication = {
-  dataset: "setores", revision: "ibge2022-59b893faf81e3951",
-  fields: [
+  dataset: "setores", revision: NATIONAL ? "ibge2022-0b2eb67dddcce10b" : "ibge2022-59b893faf81e3951",
+  fields: NATIONAL ? Object.entries(BR_BREAKS).map(([name,{min,max}]) => ({name,min,max})) : [
     { name: "populacao", min: 0, max: 1624 },
     { name: "domicilios", min: 0, max: 805 },
     { name: "area_km2", min: 0.003243955057503, max: 66.6931716098723 },
     { name: "densidade", min: 0, max: 77838.3807122173 },
   ],
   regions: Object.keys(municipalities).map(code => ({ code })),
-  categories: { situacao: situations },
+  categories: NATIONAL ? { situacao: situations, uf: stateCodes } : { situacao: situations },
 };
 const fieldTypes = new Map([
-  ["cd_setor", "string"], ["cd_mun", "string"], ["nm_mun", "string"], ["situacao", "string"],
+  ["cd_setor", "string"], ["cd_mun", "string"], ["nm_mun", "string"], ...(NATIONAL ? [["uf", "string"]] : []), ["situacao", "string"],
   ["populacao", "integer"], ["domicilios", "integer"], ["area_km2", "real"], ["densidade", "real"],
 ]);
 const extensionKeys = ["labTiles", "labTilesPanel", "labTilesPresentation"];
@@ -217,6 +220,7 @@ export function validateLabTilesProject(project) {
   check(project.version === "v1" && Array.isArray(project.datasets) && isObject(config));
   if ("config" in config) check(config.version === "v1" && isObject(config.config) && !("visState" in config));
   if ("version" in config) check(config.version === "v1");
+  check(validMunicipalities(maono.labTiles?.datasets?.[0]?.analysis, maono.labTilesPanel));
   const decoded = decodeReference(maono, publication);
   check(decoded.status === "ready");
   presentation(project, config.config ?? config, maono.labTilesPresentation);

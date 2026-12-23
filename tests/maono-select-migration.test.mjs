@@ -16,6 +16,15 @@ const read = path => readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, 
 // it still has to pass the original consumer and JSX fingerprints.
 const ibgePanel = JSON.parse(read("tests/fixtures/maono-ibge-panel-preservation.json"));
 assert.equal(ibgePanel.base, "839b8acd948344d5951e8d7c62e25232fdaa12f4");
+const nationalPanel = JSON.parse(read("tests/fixtures/maono-biblioteca-national-preservation.json"));
+assert.equal(nationalPanel.base,"b486b56672241f091c7225e3bd09279255f40388");
+function restoreNationalPanel(path, source) {
+  for(const {before,after} of [...(nationalPanel.changes[path]??[])].reverse()) {
+    assert.equal(source.split(after).length,2,"exact national panel delta: "+path);
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
 function restoreIbgePanel(path, source) {
   for (const { before, after } of [...(ibgePanel.changes[path] ?? [])].reverse()) {
     assert.equal(source.split(after).length, 2, "exact IBGE panel change in " + path + " · " + after.trim().slice(0, 60));
@@ -181,7 +190,7 @@ for (const [path, contract] of Object.entries(consumers)) {
   test(`shared selector preserves all consumer logic: ${path}`, () => {
     const actual = read(path);
     assert.equal((actual.match(/<MaonoSelect\b/g) || []).length, contract.controls);
-    const source = restoreAdminProjectsProgressiveLoading(path, restoreTicketDocumentsProgressiveLoading(path, restoreTicketOptionalProgressiveLoading(path, restoreLintModuleExtraction(path, restoreIbgePanel(path, actual)))));
+    const source = restoreAdminProjectsProgressiveLoading(path, restoreTicketDocumentsProgressiveLoading(path, restoreTicketOptionalProgressiveLoading(path, restoreLintModuleExtraction(path, restoreIbgePanel(path, restoreNationalPanel(path, actual))))));
     if (contract.selectorsSha256) assert.equal(createHash("sha256").update(maonoSelectDeclarations(source)).digest("hex"), contract.selectorsSha256);
     if (contract.preserve) contract.preserve(source);
     else assert.equal(createHash("sha256").update(restoreMaonoSelect(contract.restore ? contract.restore(source) : source)).digest("hex"), contract.sha256);

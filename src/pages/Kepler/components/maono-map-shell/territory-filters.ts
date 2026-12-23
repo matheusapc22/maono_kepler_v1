@@ -1,19 +1,42 @@
 import { IBGE_ID } from "./ibge-id.ts";
+import { NATIONAL } from "./national.ts";
+import { nationalNames, statesByPrefix } from "./municipalities-br.ts";
 import { copySectorArea, type SectorArea } from "./sector-area.ts";
 import type { MapFilterSummary } from "../../engine-adapter/types";
 import type { CatalogEntry } from "./maono-catalog";
 
 export const units = { populacao: "pessoas", domicilios: "domicílios", area_km2: "km²", densidade: "pessoas/km²" };
-export const municipalities = { "2800308": "Aracaju", "2806701": "São Cristóvão" };
+export const municipalities: Readonly<Record<string, string>> = NATIONAL
+  ? nationalNames : { "2800308": "Aracaju", "2806701": "São Cristóvão" };
+export function municipalityLabel(code: unknown) {
+  if (typeof code !== "string" || !Object.hasOwn(municipalities, code)) return "Todos os municípios";
+  return NATIONAL ? municipalities[code] + " · " + statesByPrefix[code.slice(0, 2)] : municipalities[code];
+}
 export const situations = ["Urbana", "Rural", "Sem informação"];
+// Use the same UF codes as municipality search. Order is independent of
+// the database collation and of the order in which the user checks states.
+export const stateCodes = Object.freeze(Object.values(statesByPrefix).sort());
+export function isStateDomain(values: unknown): values is string[] {
+  return NATIONAL && Array.isArray(values) && values.length === 27 &&
+    stateCodes.length === 27 && stateCodes.every(code => values.includes(code));
+}
 type Numeric = keyof typeof units;
 type Municipality = keyof typeof municipalities;
 type Limits = { min: number; max: number };
-type Predicates = { filters?: Partial<Record<Numeric, Limits>>; categories?: { situacao: string[] } };
+type Predicates = { filters?: Partial<Record<Numeric, Limits>>; categories?: { situacao?: string[]; uf?: string[] } };
 export type Analysis = Predicates & SectorArea & {
-  dataset: "setores"; revision: string; region?: Municipality; spatial_rule?: "intersects";
+  dataset: "setores"; revision: string; region?: Municipality; regions?: Municipality[]; spatial_rule?: "intersects";
   selected_ids?: string[];
 };
+
+// Only explain an empty intersection. Never prune the user's municipality
+// selection to match another filter, including when reopening a project.
+export function municipalitiesOutsideStates(analysis: Analysis) {
+  const states = analysis.categories?.uf;
+  const cities = analysis.region ? [analysis.region] : analysis.regions;
+  return !!states?.length && !!cities?.length &&
+    !cities.some(code => states.includes(statesByPrefix[code.slice(0, 2)]));
+}
 
 // The native snapshot is owned by the editor. Never mutate its values or send the
 // snapshot, local rules, disabled predicates or UI identifiers to the service.
@@ -21,9 +44,9 @@ export type PanelRule = Pick<MapFilterSummary, "dataIds" | "fieldNames" | "enabl
 export type CompiledSelection = {
   analysis: Analysis;
   disabled: Predicates;
-  // v1 only accepts numeric and categorical rules in disabled. Keep the
-  // inactive municipality in the runtime until the persistence contract evolves.
+  // Disabled municipalities are saved only in the editor panel.
   inactiveRegion?: Municipality;
+  inactiveRegions?: Municipality[];
 };
 function requireRule(ok: unknown): asserts ok {
   if (!ok) throw new TypeError("Regra incompatível com a base do IBGE");
@@ -65,18 +88,23 @@ export function compileSelection(entry: Pick<CatalogEntry, "dataset" | "revision
       (target.filters ??= {})[field] = { min, max };
     } else {
       requireRule(rule.type === "multiSelect" && Array.isArray(value));
-      if (field === "situacao") {
+      if (field === "situacao" || (NATIONAL && field === "uf")) {
+        const domain = field === "uf" ? stateCodes : situations;
         const chosen = new Set(value);
-        requireRule(chosen.size === value.length && [...chosen].every(v => situations.includes(v)));
+        requireRule(chosen.size === value.length && [...chosen].every(v => domain.includes(v)));
         // [] means "all" in the native editor, but "none" in SQL.
-        if (chosen.size) target.categories = { situacao: situations.filter(v => chosen.has(v)) };
+        if (chosen.size) (target.categories ??= {})[field] = domain.filter(v => chosen.has(v));
       } else {
-        requireRule(field === "cd_mun" && value.length <= 1);
-        if (value.length) {
-          const [code] = value;
-          requireRule(municipality(code));
-          if (rule.enabled) output.analysis.region = code;
-          else output.inactiveRegion = code;
+        requireRule(field === "cd_mun" && value.length <= (NATIONAL ? 5570 : 1));
+        const codes = [...new Set(value)];
+        requireRule(codes.length === value.length && codes.every(municipality));
+        if (codes.length === 1) {
+          if (rule.enabled) output.analysis.region = codes[0];
+          else output.inactiveRegion = codes[0];
+        } else if (codes.length > 1) {
+          // Stable keys for equivalent selections regardless of click order.
+          if (rule.enabled) output.analysis.regions = codes.sort();
+          else output.inactiveRegions = codes.sort();
         }
       }
     }

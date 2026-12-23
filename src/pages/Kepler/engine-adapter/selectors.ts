@@ -1,5 +1,7 @@
 import { IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
 import { QUINTILE_CATEGORY } from "../components/maono-map-shell/sector-classes.ts";
+import { colorView } from "./color-classes.ts";
+import { libraryColorSelection } from "./library-color-source.ts";
 import { EMPTY_MAP_CAPABILITIES } from "../map-panel/types.ts";
 import { layerStructureForType } from "./layer-management.ts";
 import { isIbgeColorField, layerStyleCompatibilityForType } from "./layer-style-management.ts";
@@ -207,7 +209,7 @@ function layerCompatibility(type: string, sectors: boolean): MapLayerCompatibili
 export function layerStyleCompatibility(layer: unknown, datasets: unknown) {
   const type = String(readValue(layer, "type") ?? "");
   const dataId = readValue(readValue(layer, "config"), "dataId");
-  const dataset = dataId === IBGE_ID ? readValue(datasets, IBGE_ID) : undefined;
+  const dataset = typeof dataId === "string" ? readValue(datasets, dataId) : undefined;
   return layerStyleCompatibilityForType(type, dataId, dataset);
 }
 
@@ -231,8 +233,15 @@ function layerStyle(layer: any, datasets: unknown): MapLayerStyle {
   const layerType = String(readValue(layer, "type") ?? "");
   const sectors = layerType === "vectorTile" && config.dataId === IBGE_ID;
   const colorField = normalizedFieldName(config.colorField ?? readValue(layer, "colorField"));
+  const library = layerType === "vectorTile" && !sectors ? libraryColorSelection(readValue(datasets, config.dataId), config.dataId) : undefined;
+  const classified = (v: unknown) => v === "quantile" || v === "quantize";
+  const fill = colorField && classified(config.colorScale) && colorView(config.colorDomain);
+  const stroke = config.strokeColorField && classified(config.strokeColorScale) && colorView(config.strokeColorDomain);
 
   return {
+    ...(fill ? {colorView: fill} : {}),
+    ...(stroke ? {strokeColorView: stroke} : {}),
+    ...(library ? {libraryColorFields: Array.from(library.fields.keys())} : {}),
     fillEnabled: sectors || visConfig.filled !== false,
     opacity: finiteNumber(visConfig.opacity, 0.8, 0, 1),
     color: normalizedColor(config.color),

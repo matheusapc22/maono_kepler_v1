@@ -1,13 +1,12 @@
-import { MISSING_SECTOR, type SectorClasses } from "../maono-map-shell/sector-classes.ts";
+import { MISSING_COLOR, type ColorLegend } from "../../engine-adapter/color-classes.ts";
 import "./sector-legend.css";
 
-export function SectorLegend({spec}: {spec:SectorClasses}) {
-  const grouped = spec.method === "quintile";
+export function SectorLegend({spec}: {spec:ColorLegend}) {
   return (
     <section className="maono-sector-legend" aria-label={"Legenda de " + spec.title}>
-      <div className="maono-sector-legend__title">{spec.title} · {spec.unit}</div>
+      <div className="maono-sector-legend__title">{spec.title}{spec.unit && " · " + spec.unit}</div>
       <div className="maono-sector-legend__subtitle">
-        {spec.methodLabel} · {grouped ? "Setores na base completa" : "Base completa"}
+        {spec.methodLabel} · {spec.scopeLabel}
       </div>
       <ul>
         {spec.bins.map(({color,label,count,lo,hi},i) => (
@@ -18,11 +17,11 @@ export function SectorLegend({spec}: {spec:SectorClasses}) {
           </li>
         ))}
         <li className="maono-sector-legend__missing">
-          <i aria-hidden="true" style={{backgroundColor:MISSING_SECTOR}} />
+          <i aria-hidden="true" style={{backgroundColor:MISSING_COLOR}} />
           <span>Sem informação</span>
         </li>
       </ul>
-      {spec.field === "area_km2" || spec.field === "densidade"
+      {!spec.integer && spec.bins.length > 1
         ? <div className="maono-sector-legend__note">“&lt;” exclui o limite superior. Valores arredondados.</div>
         : null}
     </section>

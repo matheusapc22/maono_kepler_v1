@@ -1,6 +1,6 @@
 import type { Territory } from "./territory-selection.ts";
 import { SelectionError } from "./territory-selection.ts";
-import { readSectorHistogram, readSectorPage, type SectorHistogram } from "./sector-readings.ts";
+import { readSectorBounds, readSectorHistogram, readSectorPage, type SectorBounds, type SectorHistogram } from "./sector-readings.ts";
 
 // Only one live selection owns these reads. The token never becomes a React key,
 // dataset property or part of a persistent cache. A component may cancel its own
@@ -8,7 +8,11 @@ import { readSectorHistogram, readSectorPage, type SectorHistogram } from "./sec
 export function bindReadings(slug: string, value: Territory, owner: AbortSignal,
   invalidate: (error: SelectionError) => void) {
   const histograms = new Map<string, SectorHistogram>();
-  owner.addEventListener("abort", () => histograms.clear(), { once: true });
+  const envelopes = new Map<string, SectorBounds>();
+  owner.addEventListener("abort", () => {
+    histograms.clear();
+    envelopes.clear();
+  }, { once: true });
   async function read<T>(component: AbortSignal, run: (signal: AbortSignal) => Promise<T>) {
     owner.throwIfAborted();
     component.throwIfAborted();
@@ -34,6 +38,16 @@ export function bindReadings(slug: string, value: Territory, owner: AbortSignal,
     }
   }
   return {
+    unitNames: ["setor", "setores"] as const,
+    total: value.summary.count,
+    async bounds(code: string, signal: AbortSignal): Promise<SectorBounds> {
+      const box = await read(signal, async live =>
+        envelopes.get(code) ?? await readSectorBounds(slug, value, code, live));
+      owner.throwIfAborted();
+      signal.throwIfAborted();
+      envelopes.set(code, box);
+      return [...box];
+    },
     page: (offset: number, signal: AbortSignal) =>
       read(signal, live => readSectorPage(slug, value, offset, live)),
     async histogram(field: string, signal: AbortSignal) {

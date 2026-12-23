@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readSectorPage, readSectorHistogram } from "../src/pages/Kepler/components/maono-map-shell/sector-readings.ts";
 import { SelectionError } from "../src/pages/Kepler/components/maono-map-shell/territory-selection.ts";
-import { IBGE_PILOT } from "../functions/_lib/lab-tiles-catalog.js";
+import { IBGE_PILOT } from "./fixtures/ibge-pilot.mjs";
 
 const { revision } = IBGE_PILOT;
 const slug = "mapa-teste";

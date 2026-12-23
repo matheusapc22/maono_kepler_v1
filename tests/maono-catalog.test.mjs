@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {catalogScope, readCatalog, matchesQuery} from '../src/pages/Kepler/components/maono-map-shell/maono-catalog.ts';
-import {IBGE_PILOT as base} from '../functions/_lib/lab-tiles-catalog.js';
+import {IBGE_PILOT as base} from './fixtures/ibge-pilot.mjs';
 
 const session={authenticated:true,user:{id:1},health:'healthy',activeOrganization:{id:3},loading:false,switchingOrganization:false};
 const map={mode:'editor',capabilities:{importData:true},project:{id:5,slug:'qa'},organization:{id:'3'},allowed:true,version:4};

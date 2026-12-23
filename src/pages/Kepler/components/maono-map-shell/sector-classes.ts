@@ -1,10 +1,11 @@
+import { buildColorClasses, MISSING_COLOR } from "../../engine-adapter/color-classes.ts";
 import { IBGE_ID } from "./ibge-id.ts";
 import { IBGE_REVISION } from "./maono-catalog.ts";
-import { BREAKS_REVISION, SECTOR_BREAKS } from "./sector-breaks.ts";
+import { BREAKS_REVISION, SECTOR_BREAKS, type SelectionBreaks } from "./sector-breaks.ts";
 import { units } from "./territory-filters.ts";
 
 export type SectorMethod = "equal" | "quintile";
-export const MISSING_SECTOR = "#9199A8";
+export const MISSING_SECTOR = MISSING_COLOR;
 // The palette category travels through existing Kepler schemas. Keep the full
 // original palette so switching off quintiles never loses intermediate colors.
 export const QUINTILE_CATEGORY = "Maõno · Quintis · " + BREAKS_REVISION;
@@ -26,44 +27,25 @@ export function supportsQuintiles(name: string, domain?: readonly number[]) {
 
 const number = new Intl.NumberFormat("pt-BR", {maximumFractionDigits: 5});
 const hex = /^#[0-9a-f]{6}$/i;
-type Input = {field: string; domain: readonly number[]; colors: readonly string[]; reversed: boolean; method: SectorMethod};
+type Input = {field: string; domain: readonly number[]; colors: readonly string[]; reversed: boolean; method: SectorMethod;
+  classes?: SelectionBreaks};
 
-export function classifySectors({field,domain,colors,reversed,method}: Input) {
-  const [min,max] = domain;
-  if (!sectorIndicator(field) || domain.length!==2 || !Number.isFinite(min) || !Number.isFinite(max) ||
-    max <= min || min < 0 || !["equal","quintile"].includes(method) ||
+export function classifySectors({field,domain,colors,reversed,method,classes}: Input) {
+  if (!sectorIndicator(field) || domain.length!==2 || !domain.every(Number.isFinite) ||
+    domain[1] <= domain[0] || domain[0] < 0 || !["equal","quintile"].includes(method) ||
     colors.length < 2 || colors.length > 20 || !colors.every(c=>hex.test(c))) throw new Error("IBGE_SCALE");
-  const stats = SECTOR_BREAKS[field];
+  const stats = (classes ?? SECTOR_BREAKS)[field];
+  // The metadata domain authorizes the indicator. Only the confirmed
+  // selection determines its displayed scale. Filter controls keep the full domain.
+  const [min,max] = classes ? [stats.min,stats.max] : domain;
   const quintile = method === "quintile";
   if (quintile && (!supportsQuintiles(field,domain) || colors.length < 5)) throw new Error("IBGE_QUINTILES");
-  const n = quintile ? 5 : colors.length;
   const integer = field==="populacao" || field==="domicilios";
-  // Same threshold arithmetic and right bias as d3.scaleQuantize. Exact
-  // thresholds enter the next bin. A tied observation is never split.
-  const cuts = quintile ? [...stats.cuts] : Array.from({length:n-1},
-    (_,i)=>((n-i-1)*min + (i+1)*max)/n);
-  const bins = Array.from({length:n}, (_,i) => {
-    const lo = i===0 ? min : cuts[i-1];
-    const hi = i===n-1 ? max : cuts[i];
-    const end = i===n-1;
-    const label = integer
-      ? number.format(Math.ceil(lo))+" – "+number.format(end ? Math.floor(hi) : Math.ceil(hi)-1)
-      : number.format(lo)+(end ? " a " : " a < ")+number.format(hi);
-    // Sample the forward palette first, then invert these same swatches.
-    // Rounding the reversed array directly biases even-length palettes.
-    const j = Math.round((reversed ? n-1-i : i)*(colors.length-1)/(n-1));
-    const color = colors[reversed ? colors.length-1-j : j].toUpperCase();
-    return {lo,hi,label,color,count:quintile ? stats.counts[i] : undefined};
-  });
-  function index(value: unknown) {
-    if (typeof value !== "number" || !Number.isFinite(value)) return -1;
-    let a=0, b=cuts.length;
-    while (a<b) { const m=(a+b)>>>1; if (value<cuts[m]) b=m; else a=m+1; }
-    return a;
-  }
-  return {field,method,reversed,bins,index,unit:units[field],title:sectorTitles[field],
-    methodLabel:quintile ? "Quintis" : "Intervalos iguais",
-    color:(value:unknown)=>bins[index(value)]?.color ?? MISSING_SECTOR};
+  const count = stats.counts.reduce((total, value)=>total+value,0);
+  const scopeLabel = classes ? number.format(count)+(count===1 ? " setor no recorte" : " setores no recorte")
+    : quintile ? "Setores na base completa" : "Base completa";
+  return buildColorClasses({stats:{...stats, min, max}, field, method, reversed, colors, integer,
+    scopeLabel, unit:units[field], title:sectorTitles[field]});
 }
 export type SectorClasses = ReturnType<typeof classifySectors>;
 
@@ -76,7 +58,8 @@ function toHex(c:unknown) {
   return typeof c==="string" ? c : "";
 }
 
-export function classesForLayer(config:Config) {
+export function classesForLayer(config:Config, classes?:SelectionBreaks | null) {
+  if (classes===null) return null;
   const field=config.colorField?.name;
   const range=config.visConfig?.colorRange;
   if (config.dataId!==IBGE_ID || config.colorScale!=="quantize" || typeof field!=="string" ||
@@ -85,7 +68,7 @@ export function classesForLayer(config:Config) {
   const method=range.category===QUINTILE_CATEGORY ? "quintile" : "equal";
   if (colors.length<(method==="quintile"?5:2) || colors.length>20 || !colors.every(c=>hex.test(c))) return null;
   const {min,max}=SECTOR_BREAKS[field];
-  return classifySectors({field, domain:[min,max], colors, reversed:range.reversed===true, method});
+  return classifySectors({field, domain:[min,max], colors, reversed:range.reversed===true, method,classes});
 }
 
 function rgb(hexColor:string):[number,number,number] {
@@ -96,8 +79,8 @@ const missing=rgb(MISSING_SECTOR);
 
 // Used by both interactive MVT and the isolated export render. Do not
 // replace layer IDs, transport, picking, stroke or filter triggers.
-export function sectorFillProps(config:Config) {
-  const spec=classesForLayer(config);
+export function sectorFillProps(config:Config, classes?:SelectionBreaks | null) {
+  const spec=classesForLayer(config,classes);
   if (!spec) return {};
   const {field,bins,index}=spec;
   const swatches=bins.map(bin=>rgb(bin.color));

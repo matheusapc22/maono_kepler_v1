@@ -54,6 +54,8 @@ function legacy() {
 const { outputText } = ts.transpileModule(read("../src/pages/Kepler/components/maono-map-shell/attach-territory.ts"),
   {compilerOptions:{target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.CommonJS}});
 const attachment = compileFunction(outputText, ["exports", "require"]);
+const catalog = await import("../src/pages/Kepler/components/maono-map-shell/maono-catalog.ts");
+const national = await import("../src/pages/Kepler/components/maono-map-shell/national.ts");
 
 // Recreate a store and authorized table on each open. Simulate only the
 // asynchronous hand-off of the table, count and MVT completion callback.
@@ -88,6 +90,7 @@ async function open(doc, count) {
     "@kepler.gl/constants": require("@kepler.gl/constants"),
     "@kepler.gl/schemas": {KeplerGlSchema},
     "./ibge-id": ids, "./project-presentation": presentation, "./project-restore-view": view,
+    "./maono-catalog": catalog, "./national": national,
     "./MaonoVectorTileLayer": {connectSource(_mount, _territory, _query, ready) { draw = ready; }},
     "./territory-selection": {SelectionError:Error},
   };

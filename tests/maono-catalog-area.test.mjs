@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { IBGE_PILOT as entry } from "../functions/_lib/lab-tiles-catalog.js";
+// Estes dados de teste simulam a revisão com dois municípios. A API do
+// projeto Brasil publica outra revisão, validada em testar-poligono.mjs.
+const entry = Object.freeze({
+  dataset: "setores", revision: "ibge2022-59b893faf81e3951",
+  label: "IBGE · Censo 2022 · Setores censitários de Aracaju e São Cristóvão (SE)",
+  source: "IBGE", year: 2022, count: 1363,
+  fields: ["cd_setor","cd_mun","nm_mun","situacao","populacao","domicilios","area_km2","densidade"],
+});
 import { isSectorArea, copySectorArea } from "../src/pages/Kepler/components/maono-map-shell/sector-area.ts";
 import { compileSelection } from "../src/pages/Kepler/components/maono-map-shell/territory-filters.ts";
 import { ruleKey, sectorRule } from "../src/pages/Kepler/components/maono-map-shell/sector-filters.ts";

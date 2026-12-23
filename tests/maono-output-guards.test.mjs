@@ -96,7 +96,7 @@ for(const type of ["copy","cut","dragstart"])test(type+" bloqueia inclusive sele
 });
 test("a barreira antecede o primeiro reducer do Maps com efeitos de saída",()=>{
   const src=readFileSync(new URL("../src/pages/Kepler/reducers/index.ts",import.meta.url),"utf8");
-  assert.match(src,/const composedReducer =[\s\S]+?if \(state && blockedNativeAction\([\s\S]+?return state;[\s\S]+?return demoReducer\(state, action\)/);
+  assert.match(src,/const composedReducer =[\s\S]+?if \(state && blockedNativeAction\([\s\S]+?return state;[\s\S]+?const next = updater \? updater\(state!, action\) : demoReducer\(state, action\)/);
 });
 
 test("a ficha do setor e a tabela são protegidas independentemente no mesmo documento",()=>{

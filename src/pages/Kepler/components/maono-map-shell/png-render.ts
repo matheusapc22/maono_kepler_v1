@@ -12,6 +12,7 @@ import { WebMercatorViewport } from "@deck.gl/core/typed";
 import { captureCameraMatches, type CaptureDeckRuntime } from "../../thumbnail/capture-render-generation";
 import { tilePlan, type Coverage } from "./png-proof";
 import { classesForLayer, MISSING_SECTOR, sectorFillProps } from "./sector-classes";
+import { colorView, type ColorView } from "../../engine-adapter/color-classes.ts";
 
 export function surface(width:number,height:number) {
   const canvas=document.createElement("canvas");
@@ -87,7 +88,7 @@ async function drawLayers(ctx:CanvasRenderingContext2D,scene:Scene,p:Panel,signa
     layer.onViewportLoad=tiles=>{
       try {plan.select(tiles);} catch(error) {fail(error);}
     };
-    layerData[i]={...layerData[i], ...sectorFillProps(layer.config), ...options, maxRequests:4,
+    layerData[i]={...layerData[i], ...sectorFillProps(layer.config,territory.summary.classes), ...options, maxRequests:4,
       onTileError:(error:unknown)=>{if (!signal.aborted) fail(error);},
       tilesetDataUrl:"maono://"+crypto.randomUUID()+"/{z}/{x}/{y}.mvt",
       tileSource:{async getTileData(tile:Parameters<typeof loadSectorTile>[1]){
@@ -187,17 +188,36 @@ function credits(scene:Scene) {
   return [...names].join("   |   ");
 }
 
+function legendChannels(config:Scene["visState"]["layers"][number]["config"], scene:Scene):ColorView[] {
+  if (config.dataId === IBGE_ID) {
+    const legend = classesForLayer(config,scene.territory.summary.classes);
+    if (scene.territory.summary.count && config.colorField && !legend) throw new Error("PNG_THEME");
+    return legend && config.visConfig?.filled !== false ? [{legend}] : [];
+  }
+  // The live reducer binds the result to the domain of this exact channel.
+  // A hidden channel can retain a domain when its checkbox is turned off.
+  const channels:ColorView[] = [];
+  const style = config.visConfig;
+  function add(key:"color"|"strokeColor") {
+    const scale = Reflect.get(config,key+"Scale");
+    if ((scale !== "quantile" && scale !== "quantize") || !Reflect.get(config,key+"Field")) return;
+    const view = colorView(Reflect.get(config,key+"Domain"));
+    if (view) channels.push(view);
+  }
+  if (style?.filled !== false) add("color");
+  if (style?.stroked === true || style?.outline === true) add("strokeColor");
+  return channels;
+}
+
 export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Scene,legend:boolean) {
   const ctx=output.getContext("2d");
   if (!ctx) throw new Error("PNG_OUTPUT");
   const vis=scene.visState;
   // The base and the optional legend describe the same visible layers. Reject
   // an unresolved theme before drawing, even for a preview without a legend.
-  const items=vis.layerOrder.flatMap(id=>vis.layers.filter(layer=>layer.id===id && layer.config.isVisible &&
+  const items=vis.layerOrder.flatMap(id=>vis.layers.filter(layer=>layer.id===id && layer.config.isVisible && !layer.config.hidden &&
     (!scene.mapState.isSplit || vis.splitMaps.some(map=>map.layers[layer.id]))));
-  const ramps=items.map(({config})=>classesForLayer(config));
-  if (items.some(({config},i)=>config.dataId===IBGE_ID && config.colorField && !ramps[i]))
-    throw new Error("PNG_THEME");
+  const channels=items.map(({config})=>legendChannels(config,scene));
   const {width,height}=base;
   ctx.drawImage(base,0,0);
   ctx.font="13px system-ui,sans-serif";
@@ -208,49 +228,68 @@ export function compose(output:HTMLCanvasElement,base:HTMLCanvasElement,scene:Sc
   if (!legend || !items.length) return;
   // Draw the same bins as the native floating legend, never rebuild them
   // from the visible tiles. Reserve the bottom strip for attribution.
-  const longest=Math.max(0,...ramps.map(spec=>spec?.bins.length ?? 0));
-  const columns=longest>10 && width>=730 && height<605 ? 2 : 1;
-  const w=columns===2 ? 444 : 284;
   const rowHeight=19;
-  const extra=ramps.map(spec=>spec ? 56+rowHeight*(Math.ceil(spec.bins.length/columns)+1) : 0);
-  const boxHeight=45+items.length*26+extra.reduce((n,v)=>n+v,0);
+  const all=channels.flat();
+  const channelHeight=(view:ColorView,cols:number)=>"message" in view ? 22 :
+    56+rowHeight*(Math.ceil(view.legend.bins.length/cols)+1);
+  const panelHeight=(cols:number)=>45+items.length*26+
+    all.reduce((n,view)=>n+channelHeight(view,cols),0);
+  const longest=Math.max(0,...all.map(view=>"legend" in view ? view.legend.bins.length : 0));
+  const columns=width>=730 && ((longest>10 && height<605) || panelHeight(1)>height-58) ? 2 : 1;
+  const w=columns===2 ? 444 : 284;
+  const boxHeight=panelHeight(columns);
   const fit=Math.min(1,Math.max(0,height-58)/boxHeight,Math.max(0,width-32)/w);
   ctx.save();
   ctx.translate(16,16);ctx.scale(fit,fit);ctx.translate(-16,-16);
   ctx.fillStyle="rgba(7,15,25,.94)";ctx.beginPath();ctx.roundRect(16,16,w,boxHeight,10);ctx.fill();
   ctx.fillStyle="#fff";ctx.font="600 14px system-ui,sans-serif";ctx.fillText("Legenda",32,42);
   ctx.font="13px system-ui,sans-serif";
+  const drawChannel=(view:ColorView,y:number)=>{
+    ctx.fillStyle="#cedde1";
+    if ("message" in view) {
+      ctx.fillText(view.message,32,y+18,w-32);
+      return;
+    }
+    const spec=view.legend;
+    ctx.fillText(spec.unit ? spec.title+" · "+spec.unit : spec.title,32,y+18,w-32);
+    ctx.fillStyle="#ddc088";
+    ctx.fillText(spec.methodLabel+" · "+spec.scopeLabel,32,y+36,w-32);
+    const rows=Math.ceil(spec.bins.length/columns);
+    const cell=(w-32)/columns;
+    spec.bins.forEach(({label,color,count},j)=>{
+      const x=32+Math.floor(j/rows)*cell;
+      const baseline=y+58+j%rows*rowHeight;
+      ctx.fillStyle=color;ctx.fillRect(x,baseline-10,16,11);
+      ctx.fillStyle="#f5f7fa";ctx.fillText(label,x+24,baseline,cell-(count===undefined?32:64));
+      if(count!==undefined){
+        ctx.textAlign="right";ctx.fillStyle="#ddc088";ctx.fillText(String(count),x+cell,baseline);
+        ctx.textAlign="left";
+      }
+    });
+    const last=y+61+rows*rowHeight;
+    ctx.fillStyle=MISSING_SECTOR;ctx.fillRect(32,last-10,16,11);
+    ctx.fillStyle="#cedde1";ctx.fillText("Sem informação",56,last,w-56);
+  };
+
   let offset=0;
   items.forEach(({config,type},i)=>{
-    const y=65+i*26+offset;
-    const spec=ramps[i];
-    if(spec) {
+    let y=65+i*26+offset;
+    if (channels[i].length) {
       ctx.fillStyle="#f5f7fa";ctx.fillText(config.label,32,y,w-32);
       ctx.save();
       ctx.font="12px system-ui,sans-serif";
-      ctx.fillStyle="#cedde1";ctx.fillText(spec.title+" · "+spec.unit,32,y+18,w-32);
-      ctx.fillStyle="#ddc088";
-      ctx.fillText(spec.methodLabel+(spec.method==="quintile" ? " · Setores na base completa" : " · Base completa"),32,y+36,w-32);
-      const rows=Math.ceil(spec.bins.length/columns);
-      const cell=(w-32)/columns;
-      spec.bins.forEach(({label,color,count},j)=>{
-        const x=32+Math.floor(j/rows)*cell;
-        const baseline=y+58+j%rows*rowHeight;
-        ctx.fillStyle=color;ctx.fillRect(x,baseline-10,16,11);
-        ctx.fillStyle="#f5f7fa";ctx.fillText(label,x+24,baseline,cell-(count===undefined?32:64));
-        if(count!==undefined){
-          ctx.textAlign="right";ctx.fillStyle="#ddc088";ctx.fillText(String(count),x+cell,baseline);
-          ctx.textAlign="left";
-        }
-      });
-      const last=y+61+rows*rowHeight;
-      ctx.fillStyle=MISSING_SECTOR;ctx.fillRect(32,last-10,16,11);
-      ctx.fillStyle="#cedde1";ctx.fillText("Sem informação",56,last,w-56);
+      for (const view of channels[i]) {
+        drawChannel(view,y);
+        const delta=channelHeight(view,columns);
+        offset+=delta;
+        y+=delta;
+      }
       ctx.restore();
-      offset+=extra[i];
       return;
     }
-    ctx.fillStyle="rgb("+config.color.slice(0,3).join(",")+")";
+    const color=config.visConfig?.filled===false && Array.isArray(config.visConfig.strokeColor)
+      ? config.visConfig.strokeColor : config.color;
+    ctx.fillStyle="rgb("+color.slice(0,3).join(",")+")";
     if (type==="point") {ctx.beginPath();ctx.arc(38,y,5,0,Math.PI*2);ctx.fill();}
     else ctx.fillRect(32,y-5,12,10);
     ctx.fillStyle="#f5f7fa";ctx.fillText(config.label,54,y+4,w-52);

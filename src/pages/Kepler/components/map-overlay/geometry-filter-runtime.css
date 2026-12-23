@@ -90,6 +90,17 @@
   pointer-events: auto;
 }
 
+.maono-drawn-filter-panel .maono-map-tooltip__filter-footer,
+.maono-geometry-runtime-manager .maono-map-tooltip__filter-footer {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.maono-drawn-filter-panel .maono-map-tooltip__filter-actions,
+.maono-geometry-runtime-manager .maono-map-tooltip__filter-actions {
+  max-width: 100%;
+  margin-left: auto;
+}
+
 .maono-geometry-runtime-controls > button {
   min-height: 39px;
   padding: 8px 12px;

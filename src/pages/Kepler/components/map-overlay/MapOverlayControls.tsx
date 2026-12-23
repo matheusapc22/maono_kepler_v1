@@ -1,5 +1,11 @@
 import { IBGE_ID, IBGE_CREDIT } from "../maono-map-shell/ibge-id";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import SectorTable from "../maono-layer-panel/SectorTable";
+import { SectorAreaActions } from "../maono-layer-panel/SectorAreaEditor";
+import { extendSectorArea } from "../maono-layer-panel/sector-area-union";
+import type { SectorArea } from "../maono-map-shell/sector-area";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { sectorAreaForFeature, sectorLayerId } from "./sector-geometry-filter";
 import { createPortal } from "react-dom";
 
 import type { Feature } from "@kepler.gl/types";
@@ -13,6 +19,7 @@ import AnalysisToolMenu from "./analysis-tools/AnalysisToolMenu";
 import { useMapToolController } from "./analysis-tools/useMapToolController";
 import BufferDialog from "./BufferDialog";
 import GeometryFilterMenu from "./GeometryFilterMenu";
+import MaonoGeometryFilterRuntime from "./MaonoGeometryFilterRuntime";
 import IsochroneDialog from "./IsochroneDialog";
 import MarkerContextMenu from "./MarkerContextMenu";
 import { useBufferPreview } from "./useBufferPreview";
@@ -117,15 +124,21 @@ function placementPrompt(tool: "marker" | "buffer" | "isochrone" | null) {
 }
 
 export default function MapOverlayControls() {
-  const { context, customMapOverlayEnabled } = useMapPanel();
+  const { context, customMapOverlayEnabled, customLayerPanelEnabled } = useMapPanel();
   const { commands, state } = useKeplerEngineAdapter();
   const capabilities = context?.capabilities;
   const [tooltipsOpen, setTooltipsOpen] = useState(false);
   const [tooltipDraft, setTooltipDraft] = useState<Record<string, string[]>>({});
   const [commandMessage, setCommandMessage] = useState<OverlayMessage | null>(null);
   const [drawnFilterFeature, setDrawnFilterFeature] = useState<Feature | null>(null);
+  const [extendingArea, setExtendingArea] = useState<SectorArea | null>(null);
   const handledBufferPreviewRef = useRef<string | null>(null);
   const ibge = state.datasets.find(dataset => dataset.id === IBGE_ID);
+  const dock = useContext(AddDataDockContext);
+  const territory = dock?.selection;
+  const tableHost = customLayerPanelEnabled && capabilities?.openLayerPanel &&
+    capabilities.viewFilters && territory?.mounted && territory.controls ? dock?.panelHost : null;
+  const sectorId = territory?.controls ? sectorLayerId(state.layers) : null;
   const marker = useMapMarker(state.viewport);
   const geometryDraw = useGeometryFilterDrawing(state.viewport, marker.canvasRect);
   const toolController = useMapToolController({
@@ -151,6 +164,9 @@ export default function MapOverlayControls() {
   const bufferCapabilityEnabled = capabilities?.previewBuffer === true;
   const analysisMarkerCapabilityEnabled = capabilities?.placeAnalysisMarker === true;
   const geometryFilterCapabilityEnabled = capabilities?.editFilters === true;
+  const sectorControls = geometryFilterCapabilityEnabled && sectorId &&
+    state.layers.some(layer => layer.id === sectorId && layer.isVisible)
+    ? territory?.controls : null;
   const analysisLauncherEnabled = Boolean(
     analysisMarkerCapabilityEnabled ||
       bufferCapabilityEnabled ||
@@ -363,21 +379,45 @@ export default function MapOverlayControls() {
     if (isochrone.discard()) toolController.finishAnalysis();
   }
 
-  function startGeometryFilterDraw() {
+  function changeSectorArea(area: SectorArea) {
+    clearMessage();
+    toolController.cancelTool();
+    if (!sectorControls?.setArea(area)) {
+      setCommandMessage({ tone: "error", text: "Não foi possível alterar o recorte do IBGE." });
+    }
+  }
+
+  function startGeometryFilterDraw(extend: SectorArea | null = null) {
     if (!geometryFilterCapabilityEnabled) return;
     clearMessage();
     setDrawnFilterFeature(null);
+    setExtendingArea(extend);
     toolController.cancelTool();
     marker.reset();
     geometryDraw.start();
   }
 
   function finishGeometryFilterDraw() {
-    const feature = geometryDraw.finish();
+    if (extendingArea) {
+      if (sectorControls?.area !== extendingArea) {
+        exitGeometryFilterFlow();
+        setCommandMessage({ tone: "error", text: "O recorte mudou. Inicie o desenho novamente." });
+        return;
+      }
+      const accepted = geometryDraw.finish(feature => {
+        const part = sectorAreaForFeature(feature);
+        const merged = part && extendSectorArea(extendingArea, part);
+        return !!merged && sectorControls.setArea(merged);
+      });
+      if (accepted) exitGeometryFilterFlow();
+      else setCommandMessage({ tone: "error", text: "Não foi possível unir as áreas. Confira os pontos do desenho." });
+      return;
+    }
+    const feature = geometryDraw.finish(sectorId ? f => !!sectorAreaForFeature(f) : undefined);
     if (!feature) {
       setCommandMessage({
         tone: "error",
-        text: "Defina pelo menos três pontos para concluir o polígono de filtragem.",
+        text: "Use pelo menos três pontos distintos e até 1.999 vértices, sem cruzar as linhas. Use Desfazer para ajustar.",
       });
       return;
     }
@@ -388,12 +428,14 @@ export default function MapOverlayControls() {
 
   function exitGeometryFilterFlow() {
     geometryDraw.cancel();
+    setExtendingArea(null);
     setDrawnFilterFeature(null);
     setCommandMessage(null);
   }
 
   return createPortal(
     <>
+      <MaonoGeometryFilterRuntime drawing={geometryFilterFlowActive} />
       <div className="maono-map-attribution" data-maono-no-preview="true">
         <span>© maõno</span>
         <span aria-hidden="true">|</span>
@@ -422,7 +464,7 @@ export default function MapOverlayControls() {
         />
       ) : null}
 
-      {geometryDraw.active && marker.canvasRect ? (
+      {geometryFilterFlowActive && marker.canvasRect ? (
         <svg
           className="maono-geometry-draw-canvas"
           style={{
@@ -481,7 +523,7 @@ export default function MapOverlayControls() {
         </div>
       ) : null}
 
-      <div className="maono-map-overlay" data-maono-no-preview="true">
+      <div className="maono-map-overlay" data-maono-no-preview="true" data-sector-table={tableHost ? "true" : undefined}>
         {message ? (
           <div
             className={`maono-map-overlay__message is-${message.tone}`}
@@ -501,7 +543,7 @@ export default function MapOverlayControls() {
           >
             <div className="maono-geometry-draw-mode__copy">
               <small>Filtro por geometria</small>
-              <strong>Desenhe o polígono no mapa</strong>
+              <strong>{extendingArea ? "Desenhe outra parte do recorte do IBGE" : "Desenhe o polígono no mapa"}</strong>
               <span>
                 Clique para adicionar vértices. Arraste o mapa normalmente para navegar.
                 Use Backspace para desfazer ou Esc para sair.
@@ -524,7 +566,7 @@ export default function MapOverlayControls() {
                 onClick={finishGeometryFilterDraw}
                 disabled={!geometryDraw.canFinish}
               >
-                Concluir polígono
+                {extendingArea ? "Adicionar parte" : "Concluir polígono"}
               </button>
             </div>
           </section>
@@ -551,6 +593,7 @@ export default function MapOverlayControls() {
             <div className="maono-drawn-filter-panel__body">
               <GeometryFilterMenu
                 feature={drawnFilterFeature}
+                sectorLayerId={sectorId}
                 title="Escolha as camadas filtradas"
                 description="O polígono desenhado será aplicado somente às camadas selecionadas abaixo."
                 onExit={exitGeometryFilterFlow}
@@ -585,7 +628,15 @@ export default function MapOverlayControls() {
             onSelectBufferMode={toolController.selectBufferMode}
             onStartPlacement={toolController.startSelectedPlacement}
             onStartMarkerPlacement={toolController.startMarkerPlacement}
-            onStartGeometryFilterDraw={startGeometryFilterDraw}
+            onStartGeometryFilterDraw={() => startGeometryFilterDraw()}
+            sectorActions={sectorControls && (
+              <SectorAreaActions
+                area={sectorControls.area}
+                viewport={state.viewport}
+                onChange={changeSectorArea}
+                onExtend={() => startGeometryFilterDraw(sectorControls.area)}
+              />
+            )}
             onCancel={toolController.cancelTool}
           />
         ) : null}
@@ -637,7 +688,7 @@ export default function MapOverlayControls() {
                           checked={Boolean(tooltipDraft[dataset.id]?.includes(field.name))}
                           onChange={() => toggleTooltipField(dataset.id, field.name)}
                         />
-                        <span>{field.name}</span>
+                        <span>{dataset.id === IBGE_ID && field.name === "uf" ? "UF" : field.name}</span>
                       </label>
                     ))}
                   </fieldset>
@@ -778,6 +829,10 @@ export default function MapOverlayControls() {
               <OverlayIcon name={geometryFilterFlowActive ? "geometry" : "marker"} />
             </button>
           ) : null}
+          {tableHost && territory && (
+            <SectorTable host={tableHost} readings={territory.readings}
+              interrupted={territory.view.status === "interrupted"} />
+          )}
         </div>
       </div>
 

@@ -16,6 +16,7 @@ import PanelActionMenu, { type PanelActionMenuItem } from "./PanelActionMenu.tsx
 
 type Props = {
   inline?: boolean;
+  activeUFs?: readonly string[];
   filter: MaonoFilterSnapshot;
   datasets: MaonoDatasetSnapshot[];
   editable: boolean;
@@ -37,6 +38,7 @@ function firstFilterableField(dataset: MaonoDatasetSnapshot | undefined) {
 
 export default function FilterDetailView({
   inline = false,
+  activeUFs,
   filter,
   datasets,
   editable,
@@ -49,9 +51,12 @@ export default function FilterDetailView({
   onFocusResults,
   onExportCsv,
 }: Props) {
-  const datasetId = filter.dataIds[0] ?? "";
+  // A synchronized filter may list a hidden dataset first. Use only a
+  // visible binding for its details and CSV export.
+  const binding = filter.dataIds.findIndex(id => datasets.some(item => item.id === id));
+  const datasetId = filter.dataIds[binding] ?? "";
   const dataset = datasets.find((item) => item.id === datasetId) ?? null;
-  const fieldName = filter.fieldNames[0] ?? "";
+  const fieldName = filter.fieldNames[binding] ?? filter.fieldNames[0] ?? "";
   const fields = dataset ? filterableDatasetFields(dataset.fields) : [];
   const filterableDatasets = datasets.filter(
     (candidate) => firstFilterableField(candidate) !== null,
@@ -181,6 +186,7 @@ export default function FilterDetailView({
           </header>
           <FilterValueEditor
             filter={filter}
+            activeUFs={activeUFs}
             editable={editable}
             onChange={(value) => onChangeValue(filter.index, value)}
           />

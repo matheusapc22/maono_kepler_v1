@@ -1,7 +1,5 @@
-import {
-  createDatasetTableReader,
-  deterministicSampleIndexes,
-} from "./dataset-table-reader.ts";
+import { timeToUnixMilli } from "@kepler.gl/utils";
+import { createDatasetTableReader } from "./dataset-table-reader.ts";
 import {
   compileOtherDatasetFilters,
   rowPassesHistogramRules,
@@ -17,7 +15,6 @@ import {
   selectKeplerVisState,
 } from "./selectors.ts";
 
-export const MAX_SMART_HISTOGRAM_ROWS = 50_000;
 const MAX_CACHE_ENTRIES_PER_DATASET = 32;
 
 const datasetCache = new WeakMap<object, Map<string, MapSmartHistogram>>();
@@ -37,7 +34,7 @@ function numericDomain(value: unknown): [number, number] | null {
   const pair = values(value).slice(0, 2).map(Number);
   return pair.length === 2 &&
     pair.every(Number.isFinite) &&
-    pair[1] > pair[0]
+    pair[1] >= pair[0]
     ? [pair[0], pair[1]]
     : null;
 }
@@ -160,43 +157,44 @@ export function buildSmartFilterHistogram(
     datasetId,
     filterIndex,
     reader,
+    { dataset, layers: readValue(visState, "layers") },
   );
-  if (compiled.unsupported) {
-    return fallbackHistogram(
-      rawFilters,
-      filterIndex,
-      domain,
-      temporal,
-      "Há outro filtro ativo do mesmo dataset que não pode ser reproduzido pelo motor inteligente.",
-    );
-  }
+  const incompatible = () => fallbackHistogram(rawFilters, filterIndex, domain, temporal,
+    "Um filtro desta base exige o histograma nativo. A escala pode abranger a base inteira.");
+  if (compiled.unsupported) return incompatible();
 
-  const cacheKey = [
+  // Kepler may have normalized the original text column (including local
+  // date formats) to milliseconds already. Use the same instants as the map.
+  const field = temporal ? collectionToArray(readValue(dataset, "fields"))[columnIndex] : null;
+  const mapped = readValue(readValue(field, "filterProps"), "mappedValue");
+  const format = readValue(field, "format");
+  const cacheKey = JSON.stringify([
+    datasetId,
     fieldName,
+    columnIndex,
     type,
-    domain?.join(":") ?? "domain:auto",
+    format,
+    domain,
     reader.rowCount,
-    reader.allIndexes.length,
+    readValue(dataset, "allIndexes")?.length,
     compiled.signature,
-  ].join("|");
-  const owner = cacheIdentity(dataset);
-  const cached = cacheForDataset(owner).get(cacheKey);
+  ]);
+  const owner = mapped && typeof mapped === "object" ? mapped : cacheIdentity(dataset);
+  const cached = compiled.cacheable && cacheForDataset(owner).get(cacheKey);
   if (cached) return cached;
 
-  const sample = deterministicSampleIndexes(
-    reader.allIndexes,
-    MAX_SMART_HISTOGRAM_ROWS,
-  );
+  // A small category can fall entirely between sample positions. Scan every
+  // eligible row and exclude only the rule being edited, even for large files.
   const histogramValues: number[] = [];
-
-  for (const rowIndex of sample.indexes) {
+  const indexes = reader.allIndexes;
+  for (const rowIndex of indexes) {
     if (!rowPassesHistogramRules(reader, rowIndex, compiled.rules)) continue;
-    const numeric = toFiniteHistogramValue(
-      reader.valueAt(rowIndex, columnIndex),
-      temporal,
-    );
-    if (numeric !== null) histogramValues.push(numeric);
+    const raw = mapped ? mapped[rowIndex] : reader.valueAt(rowIndex, columnIndex);
+    const numeric = !mapped && format && (typeof raw === "string" || typeof raw === "number")
+      ? timeToUnixMilli(raw, format) : toFiniteHistogramValue(raw, temporal);
+    if (numeric !== null && Number.isFinite(numeric)) histogramValues.push(numeric);
   }
+  if (compiled.unsupported) return incompatible();
 
   const adaptive = buildAdaptiveHistogram(histogramValues, domain, temporal);
   const histogram: MapSmartHistogram = {
@@ -205,14 +203,14 @@ export function buildSmartFilterHistogram(
     displayDomain: adaptive.displayDomain,
     observedDomain: adaptive.observedDomain,
     observedCount: histogramValues.length,
-    scannedRowCount: sample.indexes.length,
-    sampleSize: sample.sampled ? sample.indexes.length : null,
+    scannedRowCount: indexes.length,
+    sampleSize: null,
     strategy: adaptive.strategy,
-    quality: sample.sampled ? "sampled" : "exact",
+    quality: "exact",
     source: adaptive.bins.length ? "smart" : "empty",
     axisScale: adaptive.axisScale,
     fallbackReason: null,
   };
 
-  return remember(owner, cacheKey, histogram);
+  return compiled.cacheable ? remember(owner, cacheKey, histogram) : histogram;
 }

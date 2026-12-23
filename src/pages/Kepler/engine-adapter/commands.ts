@@ -1,4 +1,5 @@
 import { hasIbge, IBGE_ID, ibgeRef } from "../components/maono-map-shell/ibge-id.ts";
+import { libraryColorSelection } from "./library-color-source.ts";
 import { QUINTILE_CATEGORY, supportsQuintiles } from "../components/maono-map-shell/sector-classes.ts";
 import { BREAKS_REVISION } from "../components/maono-map-shell/sector-breaks.ts";
 import { WebMercatorViewport } from "@deck.gl/core";
@@ -861,7 +862,7 @@ export function createKeplerEngineCommands(
       channel === "stroke" ? "strokeColorRange" : "colorRange";
     const selection = paletteSelection(value);
     const currentRange = readValue(layerVisConfigRecord(layer), property);
-    const sectors = channel === "fill" && readValue(layer, "type") === "vectorTile";
+    const sectors = channel === "fill" && readValue(layer, "type") === "vectorTile" && dataIdsFromLayer(layer)[0] === IBGE_ID;
     const wasQuintile = sectors && readValue(currentRange,"category") === QUINTILE_CATEGORY;
     const quintile = selection.sectorMethod === undefined ? wasQuintile : selection.sectorMethod === "quintile";
     if (selection.sectorMethod !== undefined && !sectors) {
@@ -1275,7 +1276,11 @@ export function createKeplerEngineCommands(
             `O campo ${fieldName} não existe no dataset da camada.`,
           );
         }
-        const sectors = readValue(layer, "type") === "vectorTile";
+        const sectors = readValue(layer, "type") === "vectorTile" && datasetId === IBGE_ID;
+        if (!sectors && readValue(layer, "type") === "vectorTile" &&
+            !libraryColorSelection(dataset, datasetId)?.fields.has(normalizedFieldName)) {
+          fail("FIELD_NOT_FOUND", "Escolha um indicador com estatísticas do recorte.");
+        }
         if (sectors && !isIbgeColorField(datasetFieldSummary(field))) {
           fail("COMMAND_INVALID", "Escolha um indicador numérico dos setores do IBGE.");
         }
@@ -1309,7 +1314,11 @@ export function createKeplerEngineCommands(
         if (!field) {
           fail("COMMAND_INVALID", "Selecione um campo de cor antes de alterar a escala.");
         }
-        if (readValue(layer, "type") === "vectorTile" &&
+        if (readValue(layer, "type") === "vectorTile" && dataIdsFromLayer(layer)[0] !== IBGE_ID &&
+            nextScale !== "quantize" && nextScale !== "quantile") {
+          fail("COMMAND_INVALID", "Escolha intervalos iguais ou quintis.");
+        }
+        if (readValue(layer, "type") === "vectorTile" && dataIdsFromLayer(layer)[0] === IBGE_ID &&
             (nextScale !== "quantize" || !isIbgeColorField(datasetFieldSummary(field)))) {
           fail("COMMAND_INVALID", "Use intervalos iguais para o indicador dos setores do IBGE.");
         }

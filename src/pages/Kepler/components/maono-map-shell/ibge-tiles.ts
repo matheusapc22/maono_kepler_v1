@@ -1,4 +1,6 @@
 import { MVTLoader } from "@loaders.gl/mvt";
+import { NATIONAL } from "./national.ts";
+import { matchesSectorState } from "./sector-state.ts";
 import { SelectionError, type Territory } from "./territory-selection.ts";
 type Index = { x: number; y: number; z: number };
 type Tile = { index: Index; signal?: AbortSignal };
@@ -48,6 +50,8 @@ export async function loadSectorTile(value: Territory, tile: Tile, lifetime: Abo
       table.features.length !== Number(count) || table.features.some(f =>
         !["Polygon", "MultiPolygon"].includes(f.geometry?.type) ||
         typeof f.properties?.cd_setor !== "string" || !/^\d{15}$/.test(f.properties.cd_setor) ||
+        (NATIONAL && (!matchesSectorState(f.properties.cd_mun, f.properties.uf, value.analysis.categories?.uf) ||
+          !f.properties.cd_setor.startsWith(f.properties.cd_mun))) ||
         (selected && !selected.has(f.properties.cd_setor)))) {
     throw new SelectionError("invalid");
   }

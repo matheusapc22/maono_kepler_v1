@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
-import { IBGE_ID, territoryFocus } from "../maono-map-shell/ibge-id";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
 import { toMaonoFilterSnapshot } from "../../integration/keplerBridge";
 
@@ -43,15 +43,15 @@ type PanelView =
   | { kind: "layer"; layerId: string };
 
 export default function MaonoLayerPanel() {
-  const { context } = useMapPanel();
+  const { context, customMapOverlayEnabled } = useMapPanel();
   const {
     basemap,
     datasets,
     error,
     filters,
-    viewport,
     isLoading,
     layers,
+    visibleDatasetIds,
     selectedLayerId,
   } = useKeplerState();
   const { sidebarAccents, registerLayer } = useLayerSidebarAccents(
@@ -79,8 +79,16 @@ export default function MaonoLayerPanel() {
   }, [removal, removalTarget]);
   const remoteId = territory?.mounted || territory?.view.status === "pending" ? IBGE_ID : undefined;
   const controls = canViewFilters && capabilities?.editFilters ? territory?.controls : null;
-  const displayed = controls ? [...filters, ...controls.rules.map(toMaonoFilterSnapshot)] : filters;
-  const filterDatasets = datasets.map(d => d.id !== remoteId ? d : {
+  // Preserve native filter indexes and selections. A shared dataset stays in
+  // the panel as long as at least one of its layers is visible.
+  const visibleIds = new Set(visibleDatasetIds);
+  const allFilters = controls ? [...filters, ...controls.rules.map(toMaonoFilterSnapshot)] : filters;
+  // Spatial filters stay in the engine, but are managed from the map tools.
+  const displayed = allFilters.filter(filter =>
+    !(customMapOverlayEnabled && filter.type === "polygon") &&
+    filter.dataIds.some(id => visibleIds.has(id)),
+  );
+  const filterDatasets = datasets.filter(d => visibleIds.has(d.id)).map(d => d.id !== remoteId ? d : {
     ...d, fields: controls ? d.fields.flatMap(field => {
       const spec = sectorField(field.name);
       if (!spec || controls.rules.some(rule => rule.index === spec.index)) return [];
@@ -608,7 +616,6 @@ export default function MaonoLayerPanel() {
             sidebarAccents={sidebarAccents}
             datasets={filterDatasets}
             remoteId={remoteId}
-            viewport={viewport}
             editable={Boolean(capabilities?.editFilters)}
             onAdd={addFilter}
             onBindField={(index, dataId, fieldName) =>
@@ -627,9 +634,6 @@ export default function MaonoLayerPanel() {
               index < 0 ? controls?.toggle(index, enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
             }
             onFocusResults={() => applyCommand(controller.fitFilteredData())}
-            onFocusSectors={capabilities?.focusMapData && territory?.view.status === "ready" &&
-              territoryFocus(territory.view.value).focusBounds
-              ? () => applyCommand(controller.fitFilteredData("sectors")) : undefined}
             onExportCsv={exportCsv}
           />
         </div>

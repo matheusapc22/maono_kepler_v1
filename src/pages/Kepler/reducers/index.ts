@@ -45,6 +45,8 @@ import {
 } from "../clustering/point-cluster-adaptive-layer.ts";
 import { generateHashId } from "../utils/strings";
 import { reconcileFilterEnabledState } from "./filter-enabled-compatibility.ts";
+import { reconcileFilteredColors } from "./filtered-color-domains.ts";
+import { aggregationLayerClasses } from "../clustering/filtered-aggregation.ts";
 
 // initialize kepler demo-app with DuckDB plugin
 /*
@@ -170,6 +172,7 @@ const demoReducer = combineReducers({
     visState: {
       layerClasses: {
         ...LayerClasses,
+        ...aggregationLayerClasses,
         vectorTile: MaonoVectorTileLayer,
         point: MaonoAdaptivePointLayer,
         geojson: MaonoAdaptiveGeoJsonLayer,
@@ -382,11 +385,13 @@ const composedReducer = (state: DemoState | undefined, action: AnyAction): DemoS
     return state;
   }
   const updater = composedUpdaters[action.type];
-  if (updater) {
-    // Redux initializes the state before dispatching these application actions.
-    return updater(state!, action);
-  }
-  return demoReducer(state, action);
+  // Run after the native updater and filter reconciliation, including
+  // restoration and the direct remote import path. No extra Redux dispatch.
+  const next = updater ? updater(state!, action) : demoReducer(state, action);
+  const current = next.keplerGl.map;
+  if (!current) return next;
+  const map = reconcileFilteredColors(current, state?.keplerGl.map);
+  return map === current ? next : {...next, keplerGl: {...next.keplerGl, map}};
 };
 
 // export demoReducer to be combined in website app

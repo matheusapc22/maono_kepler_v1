@@ -87,12 +87,14 @@ test("legenda Maõno preserva o fluxo nativo de abertura, drag e resize", () => 
   visit(parsed);
   assert.equal(nativeElements.length, 1);
   const attributes = nativeElements[0].attributes.properties;
-  assert.equal(attributes.length, 2, 'native panel receives only the original spread and controls override');
+  assert.equal(attributes.length, 3, 'native panel receives the original spread, filtered layers and controls override');
   assert.ok(ts.isJsxSpreadAttribute(attributes[0]));
   assert.equal(attributes[0].expression.getText(parsed), 'props');
   assert.ok(ts.isJsxAttribute(attributes[1]));
-  assert.equal(attributes[1].name.getText(parsed), 'mapControls');
-  assert.equal(attributes[1].initializer.expression.getText(parsed), 'mapControls');
+  assert.equal(attributes[1].name.getText(parsed), 'layers');
+  assert.equal(attributes[1].initializer.expression.getText(parsed), 'layers');
+  assert.equal(attributes[2].name.getText(parsed), 'mapControls');
+  assert.equal(attributes[2].initializer.expression.getText(parsed), 'mapControls');
 });
 
 test("posição inicial da legenda é projetada sem disparar Redux ao abrir", () => {
@@ -148,7 +150,7 @@ test("wrapper real delega props e callback nativo sem persistir a projeção ini
   const nativeBoundary = (...deps) => { factoryCalls.push(deps); return NativePanel; };
   const {MaonoMapLegendPanelFactory} = evaluateModule(functions.map(node => node.getText(parsed)).join('\n'), {
     React: {createElement}, MapLegendPanelFactory: nativeBoundary, MaonoLegendFrame: 'frame',
-    ThemeProvider: 'theme', maonoLegendTheme: {}, ...position,
+    ThemeProvider: 'theme', LegendHeightLimit: {Provider: 'height-limit'}, classesForLayer: () => null, maonoLegendTheme: {}, ...position,
   }, 'legend.tsx');
   const Panel = MaonoMapLegendPanelFactory(Tooltip, Controls, Legend);
   assert.equal(factoryCalls.length, 1);
@@ -157,18 +159,19 @@ test("wrapper real delega props e callback nativo sem persistir a projeção ini
   const setMapControlSettings = (...args) => settingsCalls.push(args);
   const storedPosition = {x: 55, y: 77, anchorX: 'right', anchorY: 'top'};
   const mapControls = {mapLegend: {active: true, settings: {position: storedPosition}}, scale: {active: true}};
-  const props = {mapControls, mapState: {width: 1000, height: 800}, setMapControlSettings, layers: [{id: 'layer'}]};
-  const native = Panel(props).props.children;
+  const props = {mapControls, mapState: {width: 1000, height: 800}, setMapControlSettings, layers: [{id: 'layer', config:{isVisible:true}, isValidToSave:()=>true}]};
+  const native = Panel(props).props.children.props.children;
   assert.equal(native.type, NativePanel);
   assert.equal(native.props.mapControls, mapControls, 'stored drag/resize coordinates retain the original controls');
   assert.equal(native.props.setMapControlSettings, setMapControlSettings);
-  assert.equal(native.props.layers, props.layers);
+  assert.deepEqual(Array.from(native.props.layers), props.layers);
+  assert.equal(Panel({...props,layersToRender:{layer:false}}),null);
   const fresh = {...mapControls, mapLegend: {active: true}};
-  const projected = Panel({...props, mapControls: fresh}).props.children;
+  const projected = Panel({...props, mapControls: fresh}).props.children.props.children;
   const expected = position.calculateMaonoLegendInitialPosition(props.mapState);
   for (const key of ['x', 'y', 'anchorX', 'anchorY']) assert.equal(projected.props.mapControls.mapLegend.settings.position[key], expected[key]);
   assert.equal(projected.props.mapControls.scale, fresh.scale);
-  assert.equal(Panel({...props, mapControls: fresh, isExport: true}).props.children.props.mapControls, fresh);
+  assert.equal(Panel({...props, mapControls: fresh, isExport: true}).props.children.props.children.props.mapControls, fresh);
   assert.equal(settingsCalls.length, 0, 'rendering does not dispatch persistence');
   const settings = {position: {x: 20, y: 30, anchorX: 'right', anchorY: 'top'}};
   native.props.setMapControlSettings('mapLegend', settings);

@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
 import type { MapPaletteSelection, MapRgbColor } from "../../engine-adapter/types.ts";
 import type { MaonoLayerSnapshot } from "../../integration/keplerBridge";
 import { sectorField } from "../maono-map-shell/sector-filters";
-import { units } from "../maono-map-shell/territory-filters";
+import { formatBoundary, type ColorView } from "../../engine-adapter/color-classes.ts";
 import { classifySectors, sectorIndicator, supportsQuintiles } from "../maono-map-shell/sector-classes.ts";
 import { SectorLegend } from "./SectorLegend";
 import { hexToRgb, sectorPalette } from "./palettes";
@@ -87,34 +88,41 @@ export function ThinStroke({ width, onChange }: {width: number; onChange: (v: nu
   );
 }
 
-const limit = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 4 });
-
 export function SectorRamp({style, palette}: {
   style: MaonoLayerSnapshot["style"];
   palette: MapPaletteSelection;
 }) {
+  const view = useContext(AddDataDockContext)?.selection.view;
   if (!style.colorField || style.colorScale !== "quantize") return null;
+  if (view && view.status!=="ready") return <small className="maono-style-help">Aguardando os dados do recorte…</small>;
+  if (view?.status==="ready" && !view.value.summary.count) return <small className="maono-style-help">Nenhum setor no recorte.</small>;
+  const classes = view?.status==="ready" ? view.value.summary.classes ?? undefined : undefined;
   const method = style.sectorMethod ?? "equal";
   if (!style.sectorDomain || !sectorIndicator(style.colorField) || palette.colors.length < 2 ||
     palette.colors.length > 20 || (method === "quintile" && (palette.colors.length < 5 ||
     !supportsQuintiles(style.colorField,style.sectorDomain)))) {
     return <small className="maono-style-help">Escala indisponível. Confira o indicador e a paleta.</small>;
   }
-  const [min, max] = style.sectorDomain;
   const spec = classifySectors({field:style.colorField,domain:style.sectorDomain,
-    colors:palette.colors,reversed:Boolean(palette.reversed),method});
-  const unit = units[style.colorField as keyof typeof units];
+    colors:palette.colors,reversed:Boolean(palette.reversed),method,classes});
+  return <ClassRamp view={{legend: spec}} />;
+}
+
+export function ClassRamp({view}: {view: ColorView}) {
+  if ("message" in view) return <small className="maono-style-help" role="status">{view.message}</small>;
+  const {legend: spec} = view;
+  const {min,max,unit} = spec;
   return (
     <div className="maono-sector-ramp" aria-live="polite">
       <div className="maono-sector-ramp__strip" aria-hidden="true">
         {spec.bins.map(({color}, i) => <span key={i} style={{backgroundColor: color}} />)}
       </div>
       <div className="maono-sector-ramp__bounds">
-        <b title={String(min)}>{limit.format(min)}</b>
+        <b title={String(min)}>{formatBoundary(min, max)}</b>
         <span>{unit}</span>
-        <b title={String(max)}>{limit.format(max)}</b>
+        <b title={String(max)}>{formatBoundary(max, min)}</b>
       </div>
-      <small>{spec.methodLabel} · Base completa · {palette.reversed ? "Cores invertidas" : "Ordem original"}</small>
+      <small>{spec.methodLabel} · {spec.scopeLabel}{unit && (spec.reversed ? " · Cores invertidas" : " · Ordem original")}</small>
       <details className="maono-sector-breaks">
         <summary>Ver legenda e faixas ({spec.bins.length})</summary>
         <SectorLegend spec={spec} />

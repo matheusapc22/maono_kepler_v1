@@ -1184,8 +1184,8 @@ test(
     );
 
     assert.match(
-      shellRuntime,
-      /MaonoGeometryFilterRuntime/,
+      overlayControls,
+      /<MaonoGeometryFilterRuntime drawing=\{geometryFilterFlowActive\}/,
     );
   },
 );

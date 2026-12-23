@@ -1,9 +1,11 @@
 import { AddDataDockContext } from "./AddDataDockContext";
 import { useContext, useEffect, useState } from "react";
-import { matchesQuery, readCatalog, type CatalogEntry, type CatalogResult, type CatalogScope } from "./maono-catalog";
+import { activeCoverage, matchesQuery, otherLocalProject, readCatalog, type CatalogEntry, type CatalogResult, type CatalogScope } from "./maono-catalog";
+import { NATIONAL } from "./national.ts";
 import type { TerritorySelection } from "./useTerritorySelection";
 import { LAB_SAVE_ENABLED } from "./project-save-client";
 import "./maono-catalog.css";
+import "./local-coverage.css";
 
 const messages = {
   loading: "Consultando as bases deste projeto…",
@@ -100,7 +102,7 @@ function Entry({ entry, selection }: { entry: CatalogEntry; selection?: Territor
         {entry.source} · Censo {entry.year}
       </div>
       <h4>Setores censitários</h4>
-      <p>Aracaju e São Cristóvão (SE)</p>
+      <p>{activeCoverage.coverage}{NATIONAL && " · Em validação"}</p>
       {selection?.view.status !== "ready" && (
         <div className="maono-catalog__count"><strong>{entry.count.toLocaleString("pt-BR")}</strong> setores</div>
       )}
@@ -170,8 +172,31 @@ function AuthorizedCatalog({ slug, query }: { slug: string; query: string }) {
     if (action?.status === "error" && ["denied", "empty", "expired", "incompatible"].includes(action.issue)) {
       return <p className="maono-map-data-sidebar__empty" role="status">{issues[action.issue]}</p>;
     }
-    if (action?.status !== "pending" && !matchesQuery(view.entry, query)) return <p role="status" className="maono-map-data-sidebar__empty">Nenhuma base corresponde à busca.</p>;
-    return <Entry entry={view.entry} selection={selection} />;
+    const other = otherLocalProject(slug);
+    const matches = (project: typeof activeCoverage) => matchesQuery({
+      ...view.entry, label: [project.label, project.status, project.coverage].join(" "),
+    }, query);
+    const currentMatch = action?.status === "pending" || matches(activeCoverage);
+    const otherMatch = other && matches(other);
+    if (!currentMatch && !otherMatch) return <p role="status" className="maono-map-data-sidebar__empty">Nenhuma base corresponde à busca.</p>;
+    return <>
+      {other && otherMatch && (
+        <a className="maono-local-coverage" href={other.url} target="_blank" rel="noopener noreferrer"
+          aria-label={other.label + " · Abrir projeto em nova aba"}>
+          <span className="maono-local-coverage__label">IBGE · Censo 2022 · {other.status}</span>
+          <strong>{other.coverage}</strong>
+          <span>{other.count.toLocaleString("pt-BR")} setores censitários</span>
+          <span className="maono-local-coverage__action">
+            Abrir projeto em nova aba
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" />
+            </svg>
+          </span>
+        </a>
+      )}
+      {currentMatch && <Entry entry={view.entry} selection={selection} />}
+    </>;
   }
   return (
     <div className="maono-catalog__feedback" aria-busy={view.status === "loading"}>
@@ -188,7 +213,7 @@ export default function MaonoCatalog({ scope, query }: { scope: CatalogScope; qu
   return (
     <section className="maono-map-data-sidebar__catalog">
       <h3>Dados Maõno</h3>
-      <p>Bases e dados oficiais disponibilizados pela Maõno.</p>
+      <p>Bases disponíveis para este projeto.</p>
       {scope.status === "ready" ? (
         <AuthorizedCatalog key={scope.generation} slug={scope.slug} query={query} />
       ) : (

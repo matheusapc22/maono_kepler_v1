@@ -126,6 +126,9 @@ export type MapLayerStyleCompatibility = {
 };
 
 export type MapLayerStyle = {
+  colorView?: import("./color-classes.ts").ColorView;
+  libraryColorFields?: string[];
+  strokeColorView?: import("./color-classes.ts").ColorView;
   fillEnabled: boolean;
   opacity: number;
   color: MapRgbColor;
@@ -534,7 +537,13 @@ export type KeplerEngineCommands = {
 export type KeplerEngineAdapterValue = {
   state: KeplerEngineState;
   commands: KeplerEngineCommands;
+  cancelFilterFlight: () => void;
+  finishFlight: () => boolean;
+  flightActive: boolean;
+  preparingFlight: boolean;
+  startPreparedFlight: () => boolean;
   markClean: () => void;
   territoryRevision: string | null;
   setTerritoryRevision: (key: string | null) => void;
+  setPanelInset: (width: number) => void;
 };

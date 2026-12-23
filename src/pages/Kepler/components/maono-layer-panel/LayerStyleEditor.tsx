@@ -40,12 +40,12 @@ import RangeControl from "./SliderNumberControl";
 import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
 import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import { sectorField } from "../maono-map-shell/sector-filters";
-import { SectorColor, SectorRamp, ThinStroke } from "./SectorAppearance";
+import { ClassRamp, SectorColor, SectorRamp, ThinStroke } from "./SectorAppearance";
 import { supportsQuintiles } from "../maono-map-shell/sector-classes.ts";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
-  quantile: "Quantile (distribuição)",
-  quantize: "Quantize (intervalos iguais)",
+  quantile: "Quintis",
+  quantize: "Intervalos iguais",
   linear: "Linear (contínua)",
   sqrt: "Raiz quadrada",
   log: "Logarítmica",
@@ -240,6 +240,8 @@ function FieldSelect({
 }
 
 function ColorScaleControl({
+  view,
+  remote = false,
   field,
   scale,
   paletteId,
@@ -249,6 +251,8 @@ function ColorScaleControl({
   onScaleChange,
   onPaletteChange,
 }: {
+  view?: MaonoLayerSnapshot["style"]["colorView"];
+  remote?: boolean;
   field: string | null;
   scale: MapColorScale | null;
   paletteId: string | null;
@@ -259,7 +263,7 @@ function ColorScaleControl({
   onPaletteChange: (value: MapPaletteSelection) => void;
 }) {
   const selectedField = fields.find((candidate) => candidate.name === field) ?? null;
-  const scales = scalesForField(selectedField);
+  const scales = scalesForField(selectedField).filter(s => !remote || s === "quantize" || s === "quantile");
   const effectiveScale =
     scale && scales.includes(scale) ? scale : scales[0] ?? "quantile";
   const activePalette =
@@ -292,6 +296,7 @@ function ColorScaleControl({
         </label>
       ) : null}
 
+      {!paletteOnly && field && view && <ClassRamp view={view} />}
       <PalettePicker
         paletteId={paletteId}
         colors={activePalette}
@@ -322,7 +327,8 @@ export default function LayerStyleEditor({
   const theme = sectors && style.colorField
     ? sectorPalette(style.colorPalette, style.colorPaletteReversed)
     : null;
-  const colorFields = sectors ? fields.filter(isIbgeColorField) : fields;
+  const colorFields = sectors ? fields.filter(isIbgeColorField) :
+    style.libraryColorFields ? fields.filter(f => style.libraryColorFields?.includes(f.name)) : fields;
   const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? "")
     ? (layerBlending as MapLayerBlendingMode)
     : "normal";
@@ -481,7 +487,7 @@ export default function LayerStyleEditor({
                   ) : (
                     <button type="button" className="maono-sector-action"
                       onClick={() => onChange({kind: "fillScale", value: "quantize"})}>
-                      Usar intervalos iguais da base completa
+                      Usar intervalos iguais
                     </button>
                   )}
                   <div className="maono-style-inline-heading maono-sector-direction">
@@ -499,6 +505,8 @@ export default function LayerStyleEditor({
                 </>
               ) : (
               <ColorScaleControl
+                view={style.colorView}
+                remote={Boolean(style.libraryColorFields)}
                 field={style.colorField}
                 scale={style.colorScale}
                 paletteId={style.colorPaletteId}
@@ -562,6 +570,7 @@ export default function LayerStyleEditor({
 
                   {style.strokeColorField && !sectors ? (
                     <ColorScaleControl
+                      view={style.strokeColorView}
                       field={style.strokeColorField}
                       scale={style.strokeColorScale}
                       paletteId={style.strokeColorPaletteId}

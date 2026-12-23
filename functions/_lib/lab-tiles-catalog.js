@@ -6,10 +6,16 @@ import { getMapPanelFeatures } from "./map-panel-service.js";
 import { resolveEffectiveProjectMapRoute } from "./project-map-route-policy.js";
 import { decideProjectGeoJsonAccess } from "./geojson-access.js";
 import { can } from "./permissions.js";
+import { NATIONAL } from "../../src/pages/Kepler/components/maono-map-shell/national.ts";
 
-export const IBGE_PILOT = Object.freeze({
+export const IBGE_PILOT = Object.freeze(NATIONAL ? {
   dataset: "setores",
-  revision: "ibge2022-59b893faf81e3951",
+  revision: "ibge2022-0b2eb67dddcce10b",
+  label: "IBGE · Censo 2022 · Setores censitários do Brasil",
+  source: "IBGE", year: 2022, count: 468097,
+  fields: Object.freeze(["cd_setor","cd_mun","nm_mun","uf","situacao","populacao","domicilios","area_km2","densidade"])
+} : {
+  dataset: "setores", revision: "ibge2022-59b893faf81e3951",
   label: "IBGE · Censo 2022 · Setores censitários de Aracaju e São Cristóvão (SE)",
   source: "IBGE", year: 2022, count: 1363,
   fields: Object.freeze(["cd_setor","cd_mun","nm_mun","situacao","populacao","domicilios","area_km2","densidade"])

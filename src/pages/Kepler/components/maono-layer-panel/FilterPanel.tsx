@@ -1,6 +1,6 @@
-import { WebMercatorViewport } from "@deck.gl/core";
 import { MaonoSelect } from "../../../../components/selection/MaonoSelect";
 import { sectorField } from "../maono-map-shell/sector-filters";
+import { municipalitiesOutsideStates } from "../maono-map-shell/territory-filters";
 import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
 import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -11,8 +11,6 @@ import type {
 } from "../../integration/keplerBridge.ts";
 import FilterDetailView from "./FilterDetailView.tsx";
 import FilterRow from "./FilterRow.tsx";
-import SectorAreaEditor from "./SectorAreaEditor";
-import SectorTable from "./SectorTable.tsx";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import { filterableDatasetFields } from "./filters/filter-utils.ts";
 import { buildFilterGroups } from "./filters/filter-groups.ts";
@@ -22,7 +20,6 @@ import "./filters/advanced-filters.css";
 type Props = {
   filters: MaonoFilterSnapshot[];
   remoteId?: string;
-  viewport?: ReturnType<typeof useKeplerState>["viewport"];
   datasets: MaonoDatasetSnapshot[];
   sidebarAccents: LayerSidebarAccents;
   editable: boolean;
@@ -36,7 +33,6 @@ type Props = {
   onChangeValue: (index: number, value: unknown) => void;
   onToggleEnabled: (index: number, enabled: boolean) => void;
   onFocusResults: () => void;
-  onFocusSectors?: () => void;
   onExportCsv: (datasetId: string, label: string) => void;
 };
 
@@ -49,7 +45,6 @@ function firstFilterableField(dataset: MaonoDatasetSnapshot | undefined) {
 export default function FilterPanel({
   filters,
   remoteId,
-  viewport,
   datasets,
   sidebarAccents,
   editable,
@@ -59,26 +54,17 @@ export default function FilterPanel({
   onChangeValue,
   onToggleEnabled,
   onFocusResults,
-  onFocusSectors,
   onExportCsv,
 }: Props) {
   const { layers } = useKeplerState();
   const territory = useContext(AddDataDockContext)?.selection;
+  // While a new query draws, the current controls already contain the edited UFs.
+  const stateValues = territory?.controls?.rules.find(rule => rule.enabled && rule.fieldName === "uf")?.value;
+  const activeUFs = Array.isArray(stateValues) && stateValues.length ? stateValues : undefined;
   const state = territory?.view;
-  const totals = state?.status === "ready" ? state.value.summary : null;
-  const visible = layers.some(layer => layer.isVisible && layer.dataIds.includes(remoteId ?? ""));
-  const extent = state?.status === "ready" ? state.value.metadata.bounds : null;
-  // No tile callback is guaranteed when the camera leaves the dataset extent.
-  const outside = useMemo(() => {
-    if (!extent || !viewport || !(viewport.height > 0 && viewport.width > 0)) return false;
-    const map = new WebMercatorViewport(viewport);
-    const corners = [0, viewport.width].flatMap(x =>
-      [0, viewport.height].map(y => map.unproject([x, y])));
-    const lng = corners.map(p => p[0]);
-    const lat = corners.map(p => p[1]);
-    const w = Math.min(...lng), e = Math.max(...lng), s = Math.min(...lat), n = Math.max(...lat);
-    return n < extent[1] || s > extent[3] || e < extent[0] || w > extent[2];
-  }, [extent, viewport]);
+  const showSectors = territory?.mounted && layers.some(layer =>
+    layer.isVisible && layer.dataIds.includes(remoteId ?? ""),
+  );
   const groupIdPrefix = useId();
   const previousSelectedGroupKey = useRef<string | null>(null);
   const filterableDatasets = useMemo(
@@ -161,7 +147,7 @@ export default function FilterPanel({
     <section className="maono-filter-panel">
       {!editable ? <span hidden>consulta em somente leitura</span> : null}
       <header className="maono-layer-panel__toolbar maono-filter-panel__toolbar">
-        {editable && territory?.controls && (territory.controls.rules.length || territory.controls.area.mode !== "territory") ? (
+        {editable && showSectors && territory.controls && (territory.controls.rules.length || territory.controls.selectedIds?.length) ? (
           <button type="button" className="maono-reset-sectors" onClick={territory.controls.clear}
             title="Remover todos os filtros do IBGE">Limpar filtros do IBGE</button>
         ) : null}
@@ -184,8 +170,8 @@ export default function FilterPanel({
         )}
       </header>
 
-      {territory?.enabled && state?.status === "error" && (
-        <div className="maono-sector-summary" role="alert">
+      {territory?.enabled && (!territory.mounted || showSectors) && state?.status === "error" && (
+        <div className="maono-sector-notice" role="alert">
           <strong>IBGE · Setores indisponíveis</strong>
           <button type="button" onClick={territory.reset}>Fechar aviso</button>
           <small>{state.issue === "expired" ? "Sua sessão terminou. Entre novamente para acessar a base."
@@ -194,34 +180,21 @@ export default function FilterPanel({
             : "Não foi possível consultar os setores. Reabra Dados Maõno para tentar novamente."}</small>
         </div>
       )}
-      {territory?.mounted && <div className="maono-sector-summary" role="status" aria-live="polite">
-          <strong>IBGE · Censo 2022</strong>
-          {totals ? <>
-            <b>{totals.count.toLocaleString("pt-BR")} {totals.count === 1 ? "setor" : "setores"}</b>
-            <span>{totals.count ? totals.populacao?.toLocaleString("pt-BR") + " pessoas · " +
-              totals.domicilios?.toLocaleString("pt-BR") + " domicílios" : "Nenhum setor atende aos filtros"}</span>
-            {totals.count > 0 && (!visible || outside || territory.blank) && <small>
-              {visible ? "Nenhum setor nesta área do mapa. Mova o mapa ou reduza o zoom." : "Camada oculta."}
-            </small>}
-            {visible && totals.count > 0 && onFocusSectors && (
-              <button type="button" className="maono-sector-focus" onClick={onFocusSectors}>
-                Centralizar setores do IBGE
-              </button>
-            )}
-          </> : state?.status === "interrupted" ? <>
-            <span>Falha ao consultar os setores.</span>
-            <button type="button" onClick={territory.retry}>Tentar novamente</button>
-          </> : <span>Atualizando setores…</span>}
-      </div>}
+      {showSectors && state?.status === "interrupted" && (
+        <div className="maono-sector-notice" role="alert">
+          <span>Falha ao consultar os setores.</span>
+          <button type="button" onClick={territory.retry}>Tentar novamente</button>
+        </div>
+      )}
+      {showSectors && state?.status === "ready" && state.value.summary.count === 0 && (
+        <div className="maono-sector-notice" role="status">
+          <span>Nenhum setor atende aos filtros.</span>
+          {municipalitiesOutsideStates(state.value.analysis) &&
+            <small>Nenhum município selecionado pertence às UFs marcadas. Revise o filtro de UF ou de município.</small>}
+        </div>
+      )}
       <div className="maono-filter-list-region">
-        {editable && territory?.mounted && territory.controls && (
-          <SectorAreaEditor area={territory.controls.area} viewport={viewport ?? null}
-            onChange={territory.controls.setArea} />
-        )}
-        {territory?.mounted && territory.controls && (
-          <SectorTable readings={territory.readings} interrupted={state?.status === "interrupted"} />
-        )}
-        {addOpen ? (
+        {addOpen && filterableDatasets.length > 0 ? (
           <div id={`${groupIdPrefix}-add-filter`} className="maono-filter-add-flow">
             <label className="maono-style-field">
               <span>1. Base de dados</span>
@@ -258,7 +231,7 @@ export default function FilterPanel({
             </label>
             <button
               type="button"
-              disabled={!addDatasetId || !addFieldName}
+              disabled={!addDataset || !addFields.some(field => field.name === addFieldName)}
               onClick={() => {
                 const index = onAdd(addDatasetId, addFieldName);
                 if (index !== null) {
@@ -272,7 +245,12 @@ export default function FilterPanel({
           </div>
         ) : null}
 
-        {!groups.length ? (
+        {layers.length > 0 && !layers.some(layer => layer.isVisible) ? (
+          <div className="maono-layer-panel__empty">
+            <strong>Nenhuma camada visível</strong>
+            <span>Exiba uma camada para ver os filtros da base.</span>
+          </div>
+        ) : !groups.length ? (
           <div className="maono-layer-panel__empty">
             <LayerPanelIcon
               name="filter"
@@ -329,6 +307,7 @@ export default function FilterPanel({
                           key={filter.id}
                           inline
                           filter={filter}
+                          activeUFs={activeUFs}
                           datasets={remoteId ? datasets.filter(d => (d.id === remoteId) === (filter.index < 0)) : datasets}
                           editable={editable}
                           accent={group.accent}
@@ -347,6 +326,7 @@ export default function FilterPanel({
                         <FilterRow
                           key={filter.id}
                           filter={filter}
+                          activeUFs={activeUFs}
                           accent={group.accent}
                           editable={editable}
                           onOpen={(item) => {

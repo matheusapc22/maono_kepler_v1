@@ -12,8 +12,13 @@ import { takeCatalogReturn, type CatalogMapLoad } from "./catalog-return";
 import { useLocation, useNavigate, useNavigationType, useParams } from "react-router";
 import { selectionScope } from "./territory-selection";
 import { useSectorViewport } from "./useSectorViewport";
+import { SectorFocusContext, useSectorFocus } from "./sector-focus";
 import { SectorAreaOutline } from "../maono-layer-panel/SectorAreaEditor";
 import { useTerritorySelection } from "./useTerritorySelection";
+import { NATIONAL } from "./national";
+import { IBGE_ID } from "./ibge-id";
+import { TerritoryLoading } from "./TerritoryLoading";
+import { holdTerritoryFrame, releaseTerritoryFrame } from "./territory-frame";
 import { catalogScope } from "./maono-catalog";
 import { useDispatch, useSelector } from "react-redux";
 import { toggleModal, wrapTo } from "@kepler.gl/actions";
@@ -23,18 +28,19 @@ import PointFromPinWorkflow from "../../change-requests/PointFromPinWorkflow";
 import { useMaonoBasemapController } from "../../engine-adapter/basemap-controller.ts";
 import { BasemapPendingContext, BasemapTrialContext } from "../../engine-adapter/basemap-trial-context";
 import { useKeplerEngineAdapter } from "../../engine-adapter";
+import { observeLayerPanelInset } from "../../engine-adapter/map-navigation";
 import "../../engine-adapter/map-flight.css";
 import "./project-unavailable.css";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
 import MaonoLayerPanelErrorBoundary from "../maono-layer-panel/ErrorBoundary";
 import MaonoLayerPanel from "../maono-layer-panel/MaonoLayerPanel";
-import MaonoGeometryFilterRuntime from "../map-overlay/MaonoGeometryFilterRuntime";
 import MapOverlayControls from "../map-overlay/MapOverlayControls";
 import MaonoBasemapPanel from "./MaonoBasemapPanel";
 import MaonoMapShell from "./MaonoMapShell";
 import MapPanelHost from "./MapPanelHost";
 import MapSidebar from "./MapSidebar";
 import PngAction from "./PngAction";
+import { releaseSectorGrid } from "./MaonoVectorTileLayer";
 import { can } from "../../../../access-control/can";
 import { PERMISSION } from "../../../../access-control/permissions";
 import { AddDataDockContext } from "./AddDataDockContext";
@@ -69,6 +75,7 @@ export default function MaonoMapRuntime({
     demo?: { keplerGl?: { map?: { uiState?: { currentModal?: string | null } } } };
   }) => state.demo?.keplerGl?.map?.uiState?.currentModal === "addData");
   const [dataTarget, setDataTarget] = useState<HTMLDivElement | null>(null);
+  const [panelHost, setPanelHost] = useState<HTMLDivElement | null>(null);
   const [saveTarget, setSaveTarget] = useState<HTMLDivElement | null>(null);
   const [loaded, setLoaded] = useState<CatalogMapLoad | null>(null);
   const focusCatalog = useRef(false);
@@ -87,8 +94,13 @@ export default function MaonoMapRuntime({
   } = useMapPanel();
   const {
     commands,
+    cancelFilterFlight,
+    flightActive,
+    preparingFlight,
+    startPreparedFlight,
     markClean,
     setTerritoryRevision,
+    setPanelInset,
     territoryRevision,
     state: engineState,
   } = useKeplerEngineAdapter();
@@ -343,8 +355,67 @@ export default function MaonoMapRuntime({
   const legacy = loaded?.unverifiedTerritory && loaded.slug === projectSlug &&
     String(loaded.projectId) === String(context?.project?.id) &&
     loaded.revision === (context?.project?.configRevision ?? context?.version);
+  const preview = useRef<HTMLDivElement>(null);
+  const automatic = useRef(false);
+  const handled = useRef<number | null>(null);
+  const sectorVisible = engineState.layers.some(item => item.isVisible && item.dataIds.includes(IBGE_ID));
+  const beforeFilter = useCallback(() => {
+    cancelFilterFlight();
+    automatic.current = sectorVisible;
+    if (sectorVisible) holdTerritoryFrame(preview.current);
+  }, [cancelFilterFlight, sectorVisible]);
   const selection = useTerritorySelection(!legacy && customMapShellEnabled && engineState.ready && !engineState.isLoading
-    ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug, savedConfig);
+    ? selectionScope(catalog, context, loaded, location.pathname) : null, projectSlug, savedConfig, beforeFilter);
+  const loadingSectors = NATIONAL && selection.enabled &&
+    (selection.view.status === "pending" || selection.view.status === "updating");
+  useLayoutEffect(() => {
+    if (!flightActive && !loadingSectors && !automatic.current) releaseSectorGrid();
+  }, [flightActive, loadingSectors]);
+  useLayoutEffect(() => {
+    if (loadingSectors) cancelFilterFlight();
+    if (preparingFlight && sectorVisible) holdTerritoryFrame(preview.current);
+    if ((!loadingSectors && !preparingFlight) || !sectorVisible) releaseTerritoryFrame(preview.current);
+    if (!sectorVisible || !selection.enabled || (!loadingSectors && selection.view.status !== "ready")) {
+      automatic.current = false;
+    }
+  }, [loadingSectors, preparingFlight, sectorVisible, cancelFilterFlight, selection.enabled, selection.view.status]);
+  useEffect(() => {
+    if (!NATIONAL || !customMapShellEnabled) return;
+    const map = preview.current?.parentElement;
+    if (!map) return;
+    // User navigation takes precedence even if it happens during the query.
+    const interrupt = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".maono-kepler-viewport") ||
+          event.target.closest("button,input,select,a")) return;
+      automatic.current = false;
+      releaseSectorGrid();
+      releaseTerritoryFrame(preview.current);
+    };
+    const events = ["pointerdown", "wheel", "touchstart"];
+    events.forEach(name => map.addEventListener(name, interrupt, {capture: true, passive: true}));
+    return () => events.forEach(name => map.removeEventListener(name, interrupt, true));
+  }, [customMapShellEnabled, projectSlug]);
+  // This is the only automatic trigger. It runs in a fresh frame after the
+  // spinner and backdrop are unmounted, including a fast query with no spinner.
+  const focusAfterLoading = () => {
+    const nonce = selection.focusRequest;
+    if (loadingSectors || preparingFlight || startPreparedFlight()) return;
+    if (nonce == null || handled.current === nonce) {
+      if (!flightActive) releaseSectorGrid();
+      return;
+    }
+    handled.current = nonce;
+    const shouldFocus = automatic.current;
+    automatic.current = false;
+    if (!shouldFocus || !sectorVisible || document.hidden || !context?.capabilities.focusMapData ||
+        selection.view.status !== "ready" || selection.view.value.summary.count === 0 ||
+        selection.readProject().status !== "ready") {
+      releaseSectorGrid();
+      return;
+    }
+    const result = commands.fitFilteredData("sectors");
+    if (!result.ok || !result.changed || window.matchMedia("(prefers-reduced-motion: reduce)").matches) releaseSectorGrid();
+  };
   const unavailable = legacy || (savedConfig !== undefined && selection.project.status === "unavailable");
   const problem = selection.view.status === "error" ? selection.view.issue : null;
   const pngOrganization = String(context?.organization?.id ?? "");
@@ -378,6 +449,17 @@ export default function MaonoMapRuntime({
     markClean();
   }, [selection.restored, selection.project, savedConfig, engineState.isLoading, territoryKey, territoryRevision, markClean]);
   useSectorViewport(engineState.viewport, selection.controls);
+  const sectorFocus = useSectorFocus(
+    customMapOverlayEnabled && layerPanelAvailable && sectorVisible && selection.mounted &&
+      selection.controls && context?.capabilities.viewFilters ? selection.readings : null,
+    context?.capabilities.focusMapData === true, engineState.viewport, target => {
+      automatic.current = false;
+      cancelFilterFlight();
+      releaseSectorGrid();
+      releaseTerritoryFrame(preview.current);
+      return commands.updateViewport(target).ok;
+    },
+  );
   const shown = useRef<string | null>(null);
   useEffect(() => {
     const view = selection.view;
@@ -397,15 +479,24 @@ export default function MaonoMapRuntime({
   }, [marker, context, loaded, engineState.ready, engineState.isLoading, location.pathname,
     navigation, customMapShellEnabled, catalog.status, session.user?.id, dataRequested, commands]);
 
-  if (!customMapShellEnabled || !context) {
-    return <>{children}</>;
-  }
   const effectivePanelOpen =
     panelAvailable && panelOpen &&
     (!loadInteractionBlocked || (activePanel === "data" && validDataSession));
 
+  // The sidebar slides over a fixed canvas, so toggling it never resizes Kepler.
+  useLayoutEffect(() => observeLayerPanelInset(
+    effectivePanelOpen ? panelHost : null, setPanelInset,
+  ), [effectivePanelOpen, panelHost, setPanelInset]);
+
+  if (!customMapShellEnabled || !context) {
+    return <>{children}</>;
+  }
+
   return (
-    <AddDataDockContext.Provider value={{ catalog, selection, setSaveTarget, saveTarget, focusCatalog, onMapLoaded: setLoaded, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
+    <AddDataDockContext.Provider value={{ catalog, selection, panelHost,
+      histogramReaders: new Map([[IBGE_ID, selection.readings]]),
+      setSaveTarget, saveTarget, focusCatalog, onMapLoaded: setLoaded, close: closePanel, target: dataTarget, enabled: dataAvailable && effectivePanelOpen && activePanel === "data" }}>
+    <SectorFocusContext.Provider value={sectorFocus}>
     <MaonoMapShell
       mode={context.mode}
       importOpen={activePanel === "data" && effectivePanelOpen && validDataSession}
@@ -445,7 +536,7 @@ export default function MaonoMapRuntime({
           pngAction={pngTarget ? <PngAction
             key={JSON.stringify([session.user?.id,pngTarget,loaded?.revision])}
             target={pngTarget} selection={selection} engine={engineState} closePanel={closePanel}
-            enabled={!basemapController.pendingId && (selection.project.status === "absent" ||
+            enabled={!flightActive && !basemapController.pendingId && (selection.project.status === "absent" ||
               (selection.enabled && selection.project.status === "ready" && !unavailable))}
           /> : null}
           onLogout={handleLogout}
@@ -455,6 +546,7 @@ export default function MaonoMapRuntime({
       topbar={null}
       panelHost={
         <MapPanelHost
+          hostRef={setPanelHost}
           available={panelAvailable}
           open={effectivePanelOpen}
           activePanel={activePanel}
@@ -495,6 +587,8 @@ export default function MaonoMapRuntime({
           {children}
         </BasemapTrialContext.Provider>
       </BasemapPendingContext.Provider>
+      {NATIONAL && <div ref={preview} className="maono-territory-frame" aria-hidden="true" data-maono-no-preview="true" />}
+        {NATIONAL && <TerritoryLoading busy={loadingSectors || preparingFlight} onClear={focusAfterLoading} />}
       {unavailable && !engineState.isLoading && (
         <div data-maono-project-unavailable role="alert">
           <div>
@@ -516,10 +610,10 @@ export default function MaonoMapRuntime({
         <>
           <MapOverlayControls />
           <PointFromPinWorkflow />
-          <MaonoGeometryFilterRuntime />
         </>
       ) : null}
     </MaonoMapShell>
+    </SectorFocusContext.Provider>
     </AddDataDockContext.Provider>
   );
 }

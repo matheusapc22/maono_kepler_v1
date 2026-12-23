@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { sectorLayerId, withSectorSnapshot } from "./sector-geometry-filter";
 import { createPortal } from "react-dom";
 import { useSelector, useStore } from "react-redux";
 
@@ -11,6 +13,7 @@ import {
   selectKeplerVisState,
 } from "../../engine-adapter/selectors";
 import { useKeplerEngineAdapter } from "../../engine-adapter";
+import { useFlightViewport } from "../../engine-adapter/flight-camera";
 import { useMapPanel } from "../../map-panel/MapPanelContext.ts";
 import GeometryFilterMenu from "./GeometryFilterMenu";
 import {
@@ -56,10 +59,13 @@ function interactiveTarget(target: EventTarget | null) {
  * desenha, seleciona ou recebe interação sobre ela. A Maõno projeta a mesma
  * geometria em SVG, faz apenas o hit-test de UI e abre o próprio gestor.
  */
-export default function MaonoGeometryFilterRuntime() {
+export default function MaonoGeometryFilterRuntime({drawing = false}: {drawing?:boolean}) {
   const store = useStore();
   const { state } = useKeplerEngineAdapter();
   const { context, customMapOverlayEnabled } = useMapPanel();
+  const territory = useContext(AddDataDockContext)?.selection;
+  const area = territory?.controls?.area;
+  const sectorId = territory?.controls ? sectorLayerId(state.layers) : null;
   const canvasRect = useMapCanvasRect();
   const [modeActive, setModeActive] = useState(false);
   const [managedFilterId, setManagedFilterId] = useState<string | null>(null);
@@ -68,30 +74,30 @@ export default function MaonoGeometryFilterRuntime() {
   // O isolamento fica montado durante todo o runtime, não apenas enquanto um
   // menu está aberto. Isso impede que ações internas do Kepler reativem o
   // EditableGeoJsonLayer entre duas interações Maõno.
-  useGeometryFilterManager({ enabled: customMapOverlayEnabled });
+  useGeometryFilterManager({ enabled: customMapOverlayEnabled, suppressPicking: drawing || modeActive });
 
   const rawFilters = useSelector((rootState: unknown) =>
     readValue(selectKeplerVisState(rootState), "filters"),
   );
   const snapshots = useMemo(
-    () =>
-      geometryFilterSnapshots(store.getState()).filter(
-        (filter) => filter.enabled,
-      ),
-    [rawFilters, store],
+    () => withSectorSnapshot(
+      geometryFilterSnapshots(store.getState()).filter(filter => filter.enabled),
+      sectorId, area),
+    [rawFilters, store, sectorId, area],
   );
+  const viewport = useFlightViewport(state.viewport, snapshots.length > 0);
   const projectedFilters = useMemo<ProjectedSnapshot[]>(() => {
-    if (!state.viewport || !canvasRect) return [];
+    if (!viewport || !canvasRect) return [];
 
     return snapshots.flatMap((snapshot) => {
       const geometry = projectGeometryFilter(
         snapshot.feature,
-        state.viewport,
+        viewport,
         canvasRect,
       );
       return geometry ? [{ snapshot, geometry }] : [];
     });
-  }, [canvasRect, snapshots, state.viewport]);
+  }, [canvasRect, snapshots, viewport]);
   const managedSnapshot =
     snapshots.find((filter) => filter.id === managedFilterId) ?? null;
   const canManage = context?.capabilities.editFilters === true;
@@ -100,6 +106,10 @@ export default function MaonoGeometryFilterRuntime() {
     setManagedFilterId(null);
     setModeActive(false);
   }
+
+  useEffect(() => {
+    if (drawing) exitGeometryFilterMode();
+  }, [drawing]);
 
   useEffect(() => {
     if (!managedFilterId) return;
@@ -267,7 +277,8 @@ export default function MaonoGeometryFilterRuntime() {
           aria-hidden="true"
           data-maono-no-preview="true"
         >
-          {projectedFilters.map(({ snapshot, geometry }) => (
+          {projectedFilters.map(({ snapshot, geometry }) =>
+            !modeActive && sectorId && snapshot.layerIds.includes(sectorId) ? null : (
             <path
               key={snapshot.id}
               d={geometry.path}
@@ -278,7 +289,7 @@ export default function MaonoGeometryFilterRuntime() {
         </svg>
       ) : null}
 
-      {projectedFilters.length && canManage ? (
+      {projectedFilters.length && canManage && !drawing ? (
         <div
           className="maono-geometry-runtime-controls"
           data-maono-no-preview="true"
@@ -308,7 +319,7 @@ export default function MaonoGeometryFilterRuntime() {
         </div>
       ) : null}
 
-      {modeActive && managedSnapshot ? (
+      {!drawing && modeActive && managedSnapshot ? (
         <section
           className="maono-geometry-runtime-manager"
           aria-label="Gerenciar filtro por geometria"
@@ -333,6 +344,7 @@ export default function MaonoGeometryFilterRuntime() {
           <div className="maono-geometry-runtime-manager__body">
             <GeometryFilterMenu
               feature={managedSnapshot.feature}
+              sectorLayerId={sectorId}
               sourceLayerId={managedSnapshot.sourceLayerId}
               existingFilterId={managedSnapshot.id}
               initialLayerIds={managedSnapshot.layerIds}

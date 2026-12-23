@@ -2,6 +2,8 @@ import { useLayoutEffect } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 
 import {
+  onMapClick,
+  onLayerHover,
   setEditorMode,
   setSelectedFeature,
   toggleEditorVisibility,
@@ -104,12 +106,29 @@ export function enforceGeometryFilterEngineIsolation(
  */
 export function useGeometryFilterManager({
   enabled = true,
+  suppressPicking = false,
 }: {
   enabled?: boolean;
+  suppressPicking?: boolean;
 } = {}) {
   const dispatch = useDispatch();
   const store = useStore();
   const revision = useSelector(isolationKey);
+
+  // O Deck processa o toque antes do evento click do navegador. Durante
+  // o desenho e a gestão, o mesmo gesto não pode fixar uma ficha de setor
+  // sobre os botões, nem pintar de amarelo um setor alheio à seleção.
+  const picking = useSelector((root:unknown) => {
+    if (!enabled || !suppressPicking) return 0;
+    const vis = selectKeplerVisState(root);
+    const click = readValue(vis, "clicked");
+    const hover = readValue(vis, "hoverInfo");
+    return (click ? 1 : 0) | (readValue(hover,"picked") ? 2 : 0);
+  });
+  useLayoutEffect(() => {
+    if (picking & 1) dispatch(wrapTo(KEPLER_MAP_ID, onMapClick()));
+    if (picking & 2) dispatch(wrapTo(KEPLER_MAP_ID, onLayerHover(null)));
+  }, [dispatch, picking]);
 
   useLayoutEffect(() => {
     if (!enabled) return;
