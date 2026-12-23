@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
-import { sha256Text } from '../scripts/migrations/production-migration-lib.mjs';
-import { historicalDeletionReference } from '../scripts/migrations/deletion-historical-prestate.mjs';
+import { sha256Text, listLocalMigrations, computePendingState } from '../scripts/migrations/production-migration-lib.mjs';
+import { verifiedDeletionSources, historicalDeletionReference } from '../scripts/migrations/deletion-historical-prestate.mjs';
 import { ORGANIZATION_SCHEMA_SNAPSHOT } from '../scripts/migrations/organization-schema-snapshot.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
@@ -17,6 +17,7 @@ const classifier = 'functions/_lib/project-internal-files.js';
 
 test('the original historical contract, manifest, and M44 candidates remain byte-identical', () => {
   const originalPins = {
+    [v5Path]: '7f57386e3b75bf721890b9da672cc40ceac5f37afd02f51e648dc4c4b0329346',
     [v4Path]: '395c3ebdf0c2991b16ee4accaee83ac6e49fc020436de5609c509c058e2106b2',
     [v1Path]: '47f143173c8a0610bcbb17de19f3ff4d67104ab3ddf0e03a09610912de1e0b72',
     [v2Path]: '91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83',
@@ -62,7 +63,13 @@ test('V5 distinguishes unchanged historical schema from the reviewed storage run
   });
   assert.equal(ref.contract.sourcePins['schema.sql'], undefined);
   assert.equal(ref.manifest.objects.length, 530); assert.equal(ref.planned.length, 147);
-  for (const path of ref.contract.runtimeSources) assert.equal(ref.contract.sourcePins[path], sha256Text(read(path)), path);
+  const verified = verifiedDeletionSources(read);
+  assert.equal(ref.sourceDigest, verified.sourceDigest);
+  for (const path of ref.contract.runtimeSources) {
+    const physical = ref.runtime.historicalLocations[path] ?? path;
+    assert.equal(ref.contract.sourcePins[path], sha256Text(read(physical)), path);
+    assert.equal(verified.active[path], sha256Text(read(path)), path);
+  }
   for (const path of ['functions/_lib/operation-audit.js', 'functions/_lib/organization-audit-recovery.js', 'functions/_lib/organization-storage.js', 'functions/_lib/organization-audited-mutation.js', 'functions/_lib/roadmap-governance.js']) assert.ok(ref.contract.runtimeSources.includes(path));
   assert.notEqual(ref.contract.sourcePins['functions/_lib/organization-permanent-deletion.js'], JSON.parse(read(v2Path)).sourcePins['functions/_lib/organization-permanent-deletion.js']);
   assert.equal(ref.contract.sourcePins['migrations/0046_roadmap_governance.sql'], sha256Text(read('migrations/0046_roadmap_governance.sql')));
@@ -108,22 +115,60 @@ test('V5 binds the new classifier and only the three reviewed storage changes wh
   assert.ok(current.nonClaims.includes('previous-v4-authorization-reusable'));
 });
 
-test('V5 runtime pins cover exactly the complete local import closure of the unchanged roots', () => {
-  const current = JSON.parse(read(v5Path)), previous = JSON.parse(read(v2Path));
-  assert.deepEqual(current.runtimeRoots, previous.runtimeRoots);
-  const found = new Set(), pending = [...current.runtimeRoots];
+function closure(roots, get) {
+  const found = new Set(), pending = [...roots];
   while (pending.length) {
     const path = pending.pop();
     if (found.has(path)) continue;
     found.add(path);
-    const source = read(path);
-    const imports = [...source.matchAll(/\b(?:import|export)\s*(?:[^'";]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g),
-      ...source.matchAll(/\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)];
+    const source = get(path);
+    const dynamic = [...source.matchAll(/\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)];
+    assert.equal((source.match(/\b(?:import|require)\s*\(/g) || []).length, dynamic.length, path);
+    const imports = [...source.matchAll(/\b(?:import|export)\s*(?:[^'";]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g), ...dynamic];
     for (const [, relative] of imports) pending.push(posix.normalize(posix.join(posix.dirname(path), relative)));
   }
-  assert.deepEqual([...found].sort(), current.runtimeSources);
+  return [...found].sort();
+}
+
+test('V5 runtime pins cover exactly the complete local import closure of the unchanged roots', () => {
+  const current = JSON.parse(read(v5Path)), previous = JSON.parse(read(v2Path));
+  const {historical, active, review, runtime} = verifiedDeletionSources(read);
+  assert.deepEqual(current.runtimeRoots, previous.runtimeRoots);
+  assert.deepEqual(closure(current.runtimeRoots, path => historical[path]), current.runtimeSources);
   assert.deepEqual(current.runtimeSources.filter(path => !previous.runtimeSources.includes(path)), [classifier, 'functions/_lib/roadmap-governance.js']);
-  for (const path of found) assert.equal(current.sourcePins[path], sha256Text(read(path)), path);
+  for (const path of current.runtimeSources) {
+    assert.equal(current.sourcePins[path], sha256Text(read(runtime.historicalLocations[path] ?? path)), path);
+  }
+  assert.deepEqual(Object.keys(runtime.historicalLocations).sort(), [
+    'functions/_lib/organization-audit-recovery.js', 'functions/_lib/organization-management-contract.js',
+    'functions/_lib/organization-management-service.js', 'functions/_lib/organization-permanent-deletion.js',
+    'functions/_lib/organizations.js',
+  ]);
+  const deployed = closure([...current.runtimeRoots, ...review.additionalRoots], read);
+  assert.deepEqual([...deployed, ...review.supplementaryFiles].sort(), Object.keys(active).sort());
+  for (const path of Object.keys(active)) assert.equal(active[path], sha256Text(read(path)), path);
+  for (const path of current.runtimeSources) assert.ok(deployed.includes(path), path);
+  assert.equal(deployed.length, 115);
+  assert.equal(review.supplementaryFiles.length, 11);
+  assert.equal(runtime.operationalApproval, false);
+});
+
+test('Central review rejects isolated drift in each historical and active input with the exact failing path', () => {
+  const {contract, runtime, active} = verifiedDeletionSources(read);
+  const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
+    'scripts/migrations/references/central-337-mode.txt', ...Object.keys(active),
+    ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
+  for (const source of paths) {
+    assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
+      {code:'HISTORICAL_SOURCE_DRIFT', source}, source);
+  }
+  for (const [source, frozen] of Object.entries(runtime.historicalLocations)) {
+    assert.throws(() => verifiedDeletionSources(p => read(p === source ? frozen : p)),
+      {code:'HISTORICAL_SOURCE_DRIFT', source}, source);
+  }
+  const other = runtime.mode === 'publish' ? 'suspend\n' : 'publish\n';
+  assert.throws(() => verifiedDeletionSources(p => p === 'scripts/migrations/references/central-337-mode.txt' ? other : read(p)),
+    {code:'HISTORICAL_SOURCE_DRIFT', source:'functions/_lib/organization-management-service.js'});
 });
 
 for (const path of [...storageChanges, classifier, ORGANIZATION_SCHEMA_SNAPSHOT.path, 'functions/_lib/operation-audit.js', 'functions/_lib/organization-audit-recovery.js', 'functions/_lib/organization-audited-mutation.js', 'functions/_lib/organization-storage.js', 'functions/_lib/organization-management-http.js', 'functions/_lib/organization-permanent-deletion.js', 'functions/_lib/roadmap-governance.js', 'migrations/0046_roadmap_governance.sql']) {
@@ -131,3 +176,29 @@ for (const path of [...storageChanges, classifier, ORGANIZATION_SCHEMA_SNAPSHOT.
     assert.throws(() => historicalDeletionReference(value => read(value) + (value === path ? '\n/* unreviewed change */' : '')), { code: 'HISTORICAL_SOURCE_DRIFT' });
   });
 }
+
+test('the applied intake and Central have different ledger keys and the three Central SQL files match the reviewed candidates', async () => {
+  const intake = '0050_ticket_request_intake.sql';
+  const central = [
+    '0050_central_n1_organization_preparation.sql',
+    '0051_central_n2_notification_epoch.sql',
+    '0052_central_n2_recipient_preferences.sql',
+  ];
+  const local = await listLocalMigrations();
+  const {active} = verifiedDeletionSources(read);
+  assert.ok(local.includes(intake));
+  assert.equal(active['migrations/' + intake], '0075554f5d1b475f7ef121dd71aee06781d199744eddd5b1bc1c2eaea27d6162');
+  // Synthetic ledger. Other migrations are outside this ordering assertion.
+  const applied = local.filter(name => !central.includes(name));
+  for (const [index, name] of central.entries()) {
+    const file = 'migrations/' + name;
+    const candidate = 'scripts/migrations/candidates/' + name.slice(5);
+    assert.equal(read(file), read(candidate));
+    assert.equal(active[file], sha256Text(read(candidate)));
+    const state = computePendingState(local, applied, name);
+    assert.equal(state.selectedPending, true);
+    assert.deepEqual(state.pending, central.slice(index));
+    assert.deepEqual(state.earlierPending, []);
+    applied.push(name);
+  }
+});

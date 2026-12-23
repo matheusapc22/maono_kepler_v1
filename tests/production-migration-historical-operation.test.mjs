@@ -57,7 +57,9 @@ for(const [version,contractHash] of [
  [2,'91d3fe899ea241ce37910f0595cc4603f033d0b9774420417a178176f3effb83'],
  [3,'8e300a8cb1055aac44152fe9f031782c54ebc3f48d77fcfd4da5612e4fe21cda'],
  [4,'395c3ebdf0c2991b16ee4accaee83ac6e49fc020436de5609c509c058e2106b2'],
-])test(`reviewed storage runtime rejects V${version} evidence and approval token under V5`,t=>{
+ [5,'7f57386e3b75bf721890b9da672cc40ceac5f37afd02f51e648dc4c4b0329346'],
+])test(version===5?'Central rejects a V5 approval without the active review':
+ `reviewed storage runtime rejects V${version} evidence and approval token under V5`,t=>{
  const current=evaluateHistoricalOperation(evidence(db(t)),context);
  // Reconstruct the previous binding with identical DB/Git/candidate inputs:
  // changing only reviewed contract/runtime identity must invalidate authorization.
@@ -68,6 +70,9 @@ for(const [version,contractHash] of [
  oldBinding.sourceDigest=sha256Text(JSON.stringify(JSON.parse(oldContractText).sourcePins));
  assert.equal(oldBinding.contractSha256,contractHash);
  assert.equal(current.profile,'historical-deletion-operation-v5');
+ assert.equal(current.runtime.operationalApproval,false);
+ assert.equal(current.runtime.review,'central-337-order-2');
+ assert.notEqual(oldBinding.sourceDigest,current.sourceDigest);
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
  const old=buildApproval({...args,evidenceDigest:previousDigest}),fresh=buildApproval({...args,evidenceDigest:current.digest});

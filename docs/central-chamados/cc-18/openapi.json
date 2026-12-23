@@ -1370,7 +1370,7 @@
     },
     "/api/organizations/{id}/ticket-notifications": {
       "x-source-file": "functions/api/organizations/[id]/ticket-notifications.js",
-      "x-source-sha256": "cbe87b263b06db68ce74a8bd046c1435fa15cdd3b4dcda3b4bec8fa19652dc08",
+      "x-source-sha256": "19620d8bc50f1af4016499709c642d071fcc4a383cd30fb1d2bdf9012e2349d9",
       "parameters": [
         {
           "name": "id",
@@ -1388,8 +1388,9 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Recipient-only inbox in the active organization. Membership, ticket.view, private-ticket ACL and internal-note access are rechecked for items and unread count. Active folder contains read and unread notices; deleted folder is recoverable and requires migration 0041. No read confirmation occurs on GET.",
+        "description": "Recipient-only inbox in the active organization. Membership, ticket.view, private-ticket ACL and internal-note access are rechecked for items and unread count. Active folder contains read and unread notices; deleted folder is recoverable and requires migration 0041. No read confirmation occurs on GET. When customer notifications are enabled, preference reports the signed-in member’s choice for this organization. Changing it does not alter previously delivered notices.",
         "x-domain-sources": [
+          "functions/_lib/request-schema.js",
           "functions/_lib/ticket-notification-http.js",
           "functions/_lib/ticket-notifications.js",
           "functions/_lib/organizations.js",
@@ -1468,7 +1469,7 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Explicit recipient-local read/unread/dismiss/restore. New actions require migration 0041 and an integer version. Matching desired-state replay returns success without another audit/version change. A conflicting stale intent returns 409; current membership/ACL revocation returns 403/404. Dismiss/restore preserve other recipients, events and outbox. Legacy id/read remains compatible; no permanent deletion exists.",
+        "description": "Explicit recipient-local read/unread/dismiss/restore. New actions require migration 0041 and an integer version. Matching desired-state replay returns success without another audit/version change. A conflicting stale intent returns 409; current membership/ACL revocation returns 403/404. Dismiss/restore preserve other recipients, events and outbox. Legacy id/read remains compatible; no permanent deletion exists. To change your own preference, send only receivesNotices (boolean). It cannot be combined with notice actions or another recipient. Unavailable outside the customer rollout. Disabling suppresses future delivery; re-enabling does not replay held notices.",
         "x-domain-sources": [
           "functions/_lib/ticket-notification-http.js",
           "functions/_lib/ticket-notifications.js",
@@ -1482,7 +1483,34 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "ok",
+                        "preference"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "preference": {
+                          "type": "object",
+                          "required": [
+                            "receivesNotices"
+                          ],
+                          "properties": {
+                            "receivesNotices": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             },
@@ -1746,7 +1774,7 @@
     },
     "/api/organizations/{id}/tickets/{ticketId}": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId].js",
-      "x-source-sha256": "3ff171666d813361224d1bca8f8454fe89e4ed85e3e82e42bc820bb8c6c2bf63",
+      "x-source-sha256": "f96c2a2cc37a28074e5c56ee75f790d7e5dd8393e9ac067f01071a43a953cba2",
       "parameters": [
         {
           "name": "id",
@@ -1773,10 +1801,13 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/[ticketId].js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/[ticketId].js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado. A resposta informa canManage e canUpload em capabilities. Com view=workspace, o servidor substitui as listas legadas pelo histórico autorizado e informa slaEnabled e changesEnabled. Se a primeira página não vier, consulte o GET de timeline.",
         "x-domain-sources": [
           "functions/_lib/ticket-triage.js",
           "functions/_lib/project-change-request-inbox.js",
+          "functions/_lib/project-change-request-lifecycle.js",
+          "functions/_lib/ticket-sla.js",
+          "functions/_lib/ticket-timeline.js",
           "functions/_lib/ticket-commands.js",
           "functions/_lib/permissions.js",
           "functions/_lib/request-schema.js",
@@ -1785,7 +1816,20 @@
           "functions/_lib/organizations.js",
           "functions/_lib/ticket-center.js"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Solicite workspace para incluir a primeira página do histórico. Omita para manter as listas legadas.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "workspace"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Operação concluída; verificar estado/capabilities no envelope.",
@@ -1793,6 +1837,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
                 }
               }
             }
@@ -1982,7 +2036,7 @@
     },
     "/api/organizations/{id}/tickets/{ticketId}/attachments": {
       "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/attachments.js",
-      "x-source-sha256": "a7069bf6ac87853b15b1050f8f7817fb025bffa462c11fc5d93bc2369f1412fe",
+      "x-source-sha256": "26b8f5394a4401cc0a783c093f1c3c1f60ca2f580656c3d80b5c734752f1d6ad",
       "parameters": [
         {
           "name": "id",
@@ -2048,7 +2102,7 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/[ticketId]/attachments.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/[ticketId]/attachments.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview. A reserva JSON sem draftId exige ticket.create ou ticket.manage. Se o envio for retomável, exige também ticket.comment. Com draftId, o servidor verifica a permissão de escrita no rascunho. A ACL de comentário do chamado se aplica a ambos.",
         "x-domain-sources": [
           "functions/_lib/permissions.js",
           "functions/_lib/ticket-access.js",
@@ -4163,7 +4217,7 @@
     },
     "/api/organizations/{id}/tickets/exports": {
       "x-source-file": "functions/api/organizations/[id]/tickets/exports.js",
-      "x-source-sha256": "8eb5925007f63758d6b423b8777e5476a6c8dbc4b7d087685feebe000ff5678e",
+      "x-source-sha256": "e0f24cb8e07c24f0fecc607582a519205b735746663121bbe4539278fbdc580f",
       "parameters": [
         {
           "name": "id",
@@ -4181,7 +4235,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports.js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports.js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado. Requer ticket.view e export.view na mesma sessão.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4215,7 +4269,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview. Requer ticket.view e export.create na mesma sessão.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4256,7 +4310,7 @@
     },
     "/api/organizations/{id}/tickets/exports/{exportId}": {
       "x-source-file": "functions/api/organizations/[id]/tickets/exports/[exportId].js",
-      "x-source-sha256": "1cca387a57cf2d7f096f5f87e405cd0231095adf659ca3faacbf3042f0efdb2f",
+      "x-source-sha256": "bcd7b6460f4b06e30885c9515f8f78f7be36c4640d7e884cbdcb6acbd7d8002f",
       "parameters": [
         {
           "name": "id",
@@ -4283,7 +4337,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId].js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId].js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado. Requer ticket.view e export.view na mesma sessão.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4314,7 +4368,7 @@
     },
     "/api/organizations/{id}/tickets/exports/{exportId}/cancel": {
       "x-source-file": "functions/api/organizations/[id]/tickets/exports/[exportId]/cancel.js",
-      "x-source-sha256": "7e3e7dd7d46e5d2bf69d40bc02cc20d8af2a2894e8676b27ab0ddab23dd34019",
+      "x-source-sha256": "9577033a44b7471bdfa0c2d95bcb0582778ff197010520e8cb5550dcba6ab03b",
       "parameters": [
         {
           "name": "id",
@@ -4341,7 +4395,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/cancel.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/cancel.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview. Requer ticket.view e export.create na mesma sessão.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4382,7 +4436,7 @@
     },
     "/api/organizations/{id}/tickets/exports/{exportId}/download": {
       "x-source-file": "functions/api/organizations/[id]/tickets/exports/[exportId]/download.js",
-      "x-source-sha256": "38b86bdd09f01a6695a6f00c7c4cec0b2b0add80c7eb3ea81a498939eea582d1",
+      "x-source-sha256": "e966a95bd57f9ff07db25a7234d6b0d8cd1486fcb233fcc4404455447f394cd2",
       "parameters": [
         {
           "name": "id",
@@ -4409,7 +4463,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/download.js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/download.js → functions/_lib/ticket-export-http.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado. Requer ticket.view e export.download na mesma sessão. O download revalida as duas permissões.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4441,7 +4495,7 @@
     },
     "/api/organizations/{id}/tickets/exports/{exportId}/retry": {
       "x-source-file": "functions/api/organizations/[id]/tickets/exports/[exportId]/retry.js",
-      "x-source-sha256": "9e2f44291389ab9fb3a1355b80378b93c24a79e80abea2bae5bb21ae335462f8",
+      "x-source-sha256": "063204b53286231f2d10f17cc40ab5bfc2c87b3951222993a4a6f71184578f8f",
       "parameters": [
         {
           "name": "id",
@@ -4468,7 +4522,7 @@
         "tags": [
           "Exportações"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/retry.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/exports/[exportId]/retry.js → functions/_lib/ticket-export-http.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview. Requer ticket.view e export.create na mesma sessão.",
         "x-domain-sources": [
           "functions/_lib/ticket-export-http.js"
         ],
@@ -4608,7 +4662,7 @@
     },
     "/api/organizations/{id}/tickets/metrics": {
       "x-source-file": "functions/api/organizations/[id]/tickets/metrics.js",
-      "x-source-sha256": "de8c3643549f3f1ff442948eddc0475f471e4027bb6def5e42a41d81f4347768",
+      "x-source-sha256": "a240727d2c68d4af27a72ec239cb625c9068703863460da46b2f83de12b068f5",
       "parameters": [
         {
           "name": "id",
@@ -4626,8 +4680,9 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/metrics.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/metrics.js. Leitura sujeita a associação/capacidades e ACL; não usar cache compartilhado de conteúdo privado. Requer ticket.view na organização. A inspeção do esquema é compartilhada apenas durante esta requisição.",
         "x-domain-sources": [
+          "functions/_lib/request-schema.js",
           "functions/_lib/permissions.js",
           "functions/_lib/organizations.js",
           "functions/_lib/ticket-center.js",
@@ -4675,6 +4730,16 @@
                   "$ref": "#/components/schemas/Envelope"
                 }
               }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -4695,7 +4760,7 @@
         "tags": [
           "Chamados"
         ],
-        "description": "Implementação: functions/api/organizations/[id]/tickets/metrics.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview.",
+        "description": "Implementação: functions/api/organizations/[id]/tickets/metrics.js. Mutação sujeita a capacidades, ACL, readiness, precondições e política de Preview. Requer ticket.manage na organização.",
         "x-domain-sources": [
           "functions/_lib/permissions.js",
           "functions/_lib/organizations.js",
@@ -4711,6 +4776,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
                 }
               }
             }
@@ -5508,6 +5583,113 @@
           }
         }
       }
+    },
+    "/api/organizations/{id}/tickets/{ticketId}/timeline": {
+      "x-source-file": "functions/api/organizations/[id]/tickets/[ticketId]/timeline.js",
+      "x-source-sha256": "8ab6b7b55a5d1ab18278cdb569edde123ec5c3730fc1ba88e0817f16a690f4bc",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "description": "Identificador validado no recurso/contexto; não concede acesso.",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ticketId",
+          "in": "path",
+          "description": "Identificador validado no recurso/contexto; não concede acesso.",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "get__api_organizations_id_tickets_ticketId_timeline",
+        "summary": "GET /api/organizations/{id}/tickets/{ticketId}/timeline",
+        "tags": [
+          "Chamados"
+        ],
+        "description": "Requer ticket.view e acesso ao chamado. Retorna mensagens e atividades em ordem cronológica dentro de cada página, a partir da página mais recente. A visibilidade de notas internas depende da permissão do leitor. Parâmetros desconhecidos ou repetidos são inválidos.",
+        "x-domain-sources": [
+          "functions/_lib/organizations.js",
+          "functions/_lib/request-schema.js",
+          "functions/_lib/ticket-center.js",
+          "functions/_lib/ticket-conversation-http.js",
+          "functions/_lib/ticket-timeline.js"
+        ],
+        "parameters": [
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "messages",
+                "changes"
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Use nextCursor para buscar registros anteriores do mesmo chamado, organização, leitor, filtro e permissões.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página autorizada do histórico.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketTimeline"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Erro público conforme HTTP:400 inválido,401 sessão,403/404 autorização/recurso,409 conflito,412 token antigo,413 limite,415 tipo,428 precondição,429 limite de uso,503 readiness/provedor. Nem todos se aplicam a todas as rotas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5916,6 +6098,11 @@
                 "type": "integer",
                 "minimum": 1
               }
+            },
+            "not": {
+              "required": [
+                "receivesNotices"
+              ]
             }
           },
           {
@@ -5937,7 +6124,28 @@
               "required": [
                 "action"
               ]
-            }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "receivesNotices"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "receivesNotices"
+            ],
+            "properties": {
+              "receivesNotices": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         ]
       },
@@ -6018,6 +6226,17 @@
                   "type": "integer",
                   "minimum": 1
                 }
+              }
+            }
+          },
+          "preference": {
+            "type": "object",
+            "required": [
+              "receivesNotices"
+            ],
+            "properties": {
+              "receivesNotices": {
+                "type": "boolean"
               }
             }
           }
@@ -6265,6 +6484,75 @@
                 "description": "Obrigatória para as prioridades baixa e alta."
               }
             }
+          }
+        }
+      },
+      "TicketTimeline": {
+        "type": "object",
+        "required": [
+          "ok",
+          "items",
+          "hasMore",
+          "nextCursor",
+          "conversationEnabled",
+          "canViewInternal"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "key",
+                "createdAt"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "message",
+                    "activity"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "message": {
+                  "type": "object"
+                },
+                "eventType": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "actor": {
+                  "type": "object",
+                  "nullable": true
+                }
+              }
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "conversationEnabled": {
+            "type": "boolean"
+          },
+          "canViewInternal": {
+            "type": "boolean"
           }
         }
       }

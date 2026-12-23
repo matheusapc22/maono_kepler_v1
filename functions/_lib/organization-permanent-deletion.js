@@ -1,3 +1,4 @@
+import {centralOnboardingExcluded} from './central-customer-preparation.js';
 import {classifyProtectedMetadata, protectedMetadataName} from './d1-protected-metadata.js';
 import {check, integer, object, text, ManagementError} from './organization-management-contract.js';
 import {getDropboxMetadata, listDropboxFolderAll} from './dropbox.js';
@@ -48,6 +49,63 @@ async function readStatementBatch(env, statements) {
   }
   return rows;
 }
+// A legacy reconciliation can mark an expired create as succeeded on storage
+// evidence alone. Check the original item's own terminal result even with audit
+// disabled. No Central columns or journal tables are required before 0045.
+// Create operations reserve one item (index zero). Never infer intent from flags.
+function unprovenCentralCreation(id,columns) {
+  if(centralOnboardingExcluded(id))return '0';
+  // These expressions are fixed, selected from the current inventory. The
+  // historical schema has neither column, and preparation can precede notices.
+  const prepared=columns.has('central_prepared_at')?'target.central_prepared_at':'NULL';
+  const cutoff=columns.has('central_notice_cutoff_at')?'target.central_notice_cutoff_at':'NULL';
+  return `CASE
+    WHEN o.kind<>'create' THEN 0
+    WHEN NOT json_valid(o.payload_json) THEN 1
+    WHEN json_type(o.payload_json,'$[0].centralCustomer') IS NOT 'true' THEN 0
+    WHEN i.item_index IS NOT 0 THEN 1
+    WHEN json_extract(o.payload_json,'$[0].centralSetup')='mark' THEN
+      EXISTS(SELECT 1 FROM organizations target WHERE target.management_create_key=o.id||':0'
+        AND (${prepared} IS NOT NULL OR ${cutoff} IS NOT NULL))
+    WHEN i.state IS NOT 'succeeded' OR NOT json_valid(i.result_json) OR i.result_json IS NULL THEN 1
+    WHEN json_type(i.result_json,'$.centralPrepared') IS NOT 'true'
+      OR json_type(i.result_json,'$.id') IS NOT 'integer' THEN 1
+    ELSE NOT EXISTS(SELECT 1 FROM organizations target WHERE target.id=json_extract(i.result_json,'$.id')
+      AND target.management_create_key=o.id||':0' AND julianday(${prepared})<=julianday('now')
+      AND CASE json_extract(o.payload_json,'$[0].centralSetup')
+        WHEN 'prepare' THEN ${cutoff} IS NULL AND json_type(i.result_json,'$.centralNoticesActivated') IS NOT 'true'
+        WHEN 'activate' THEN json_type(i.result_json,'$.centralNoticesActivated')='true'
+          AND julianday(${cutoff}) BETWEEN julianday(${prepared}) AND julianday('now')
+        ELSE 0 END) END`;
+}
+function centralCreationFence(id,columns,claim=false) {
+  if(centralOnboardingExcluded(id))return '1';
+  // Read the key on the same row and in the same statement as the guard.
+  // The UUID before ':0' permits a primary-key lookup. Match the full key too.
+  const key=claim?'organizations.management_create_key':'organization_deletions.creation_key';
+  const slug=claim?'organizations.slug':'organization_deletions.slug';
+  // Check 0043's reservation independently, even when the creation key
+  // disappeared. An unmanaged historical organization has no reservation.
+  return `(NOT EXISTS(SELECT 1 FROM organization_creation_identities r
+    WHERE r.slug=${slug} AND ${key} IS NOT r.operation_id||':0')
+    AND NOT EXISTS(SELECT 1 FROM organization_management_operations o
+      LEFT JOIN organization_management_operation_items i ON i.operation_id=o.id AND i.item_index=0
+      WHERE o.id=substr(${key},1,instr(${key},':')-1)
+        AND o.kind='create' AND o.id||':0'=${key} AND (${unprovenCentralCreation(id,columns)})))`;
+}
+// Preserve every predicate, its order and placeholder. Limit expression depth
+// without splitting the atomic assertion into independent database calls.
+function emptyBusinessPredicate(business) {
+  let terms = business.map(name=>`NOT EXISTS(SELECT 1 FROM ${quote(name)} WHERE organization_id=?)`);
+  while(terms.length > 1) {
+    const next=[];
+    for(let i=0; i<terms.length; i+=2) {
+      next.push(i+1<terms.length ? `(${terms[i]} AND ${terms[i+1]})` : terms[i]);
+    }
+    terms=next;
+  }
+  return terms[0] || '1';
+}
 async function inventory(env,id) {
   const objects=await all(env,"SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'");
   const classification=classifyProtectedMetadata(objects);
@@ -81,20 +139,34 @@ async function inventory(env,id) {
   const mixed=await one(env,'SELECT COUNT(*) n FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL',id);
   check(mixed&&Number.isSafeInteger(Number(mixed.n))&&Number(mixed.n)>=0,'Contagem de permissões não confirmada.',503,'ORGANIZATION_DELETE_SCHEMA_REQUIRED');
   if(Number(mixed.n)>0)blockers.push({code:'MIXED_SCOPE_PERMISSION',count:Number(mixed.n)});
-  const org=await one(env,'SELECT management_create_key FROM organizations WHERE id=?',id);
-  const ops=await all(env,`SELECT o.id,o.actor_id,o.kind,o.payload_json,i.item_index,i.state,i.attempts FROM organization_management_operations o JOIN organization_management_operation_items i ON i.operation_id=o.id WHERE i.state<>'succeeded'`);
+  const orgColumns=new Set(metadata[2*tables.findIndex(t=>t.name==='organizations')].map(c=>c.name));
+  const org=await one(env,`SELECT management_create_key,${centralCreationFence(id,orgColumns,true)} AS creation_proven
+    FROM organizations WHERE id=?`,id);
+  const ops=await all(env,`SELECT o.id,o.actor_id,o.kind,o.payload_json,i.item_index,i.state,i.attempts,
+    ${unprovenCentralCreation(id,orgColumns)} AS central_pending
+    FROM organization_management_operations o JOIN organization_management_operation_items i ON i.operation_id=o.id
+    WHERE i.state<>'succeeded' OR (o.kind='create' AND o.id||':'||i.item_index=?)`,org?.management_create_key??null);
   const reconciled=operationAuditEnabled(env)?await all(env,'SELECT operation_id,item_index,observed_attempts FROM organization_operation_reconciliations WHERE organization_id=?',id):[];
   const requests=new Map((await all(env,'SELECT id,organization_id FROM organization_limit_requests')).map(row=>[row.id,row.organization_id]));
-  for(const op of ops){let input;try{input=JSON.parse(op.payload_json)[op.item_index];}catch{
+  for(const op of ops){
+    if(op.state==='succeeded' && !op.central_pending)continue;
+    let input;try{input=JSON.parse(op.payload_json)[op.item_index];}catch{
       // Corrupt payloads have no proven target. Keep them visible as an integrity
       // condition, never pretend a request ID is an organization ID.
       blockers.push({code:'UNRESOLVED_OPERATION',count:1,...(operationAuditEnabled(env)?{operationId:op.id,itemIndex:op.item_index,originalActorId:op.actor_id,integrityUnknown:true}:{})});continue;}
     const target=op.kind==='review'?requests.get(Number(input?.id)):['change','pause','resume'].includes(op.kind)?Number(input?.id):null;
     const associated=target===id || org?.management_create_key===`${op.id}:${op.item_index}`;
-    if(associated && !reconciled.some(row=>row.operation_id===op.id&&row.item_index===op.item_index&&row.observed_attempts===op.attempts))
-      blockers.push({code:'UNRESOLVED_OPERATION',count:1,...(operationAuditEnabled(env)?{operationId:op.id,itemIndex:op.item_index,originalActorId:op.actor_id}:{})});
+    if(!associated)continue;
+    const receipt=reconciled.some(row=>row.operation_id===op.id&&row.item_index===op.item_index&&row.observed_attempts===op.attempts);
+    if(receipt && !op.central_pending)continue;
+    const review=op.central_pending && (op.state==='succeeded'||receipt);
+    blockers.push({code:'UNRESOLVED_OPERATION',count:1,...(operationAuditEnabled(env)?{
+      operationId:op.id,itemIndex:op.item_index,originalActorId:op.actor_id,...(review?{integrityUnknown:true}:{})
+    }:{})});
   }
-  return {blockers,business,removableTables:[...removable].filter(name=>tables.some(table=>table.name===name))};
+  if(org?.creation_proven!==1&&!blockers.some(b=>b.code==='UNRESOLVED_OPERATION'))
+    blockers.push({code:'UNRESOLVED_OPERATION',count:1,...(operationAuditEnabled(env)?{integrityUnknown:true}:{})});
+  return {blockers,business,orgColumns,removableTables:[...removable].filter(name=>tables.some(table=>table.name===name))};
 }
 function safePath(org) {
   const path=org.dropbox_root_path;
@@ -113,7 +185,7 @@ async function inspectDeletionPreview(env,id,actor) {
   await ready(env);id=integer(id);
   const org=await one(env,'SELECT * FROM organizations WHERE id=?',id);check(org,'Organização não encontrada.',404,'ORGANIZATION_NOT_FOUND');
   const existing=await one(env,'SELECT * FROM organization_deletions WHERE organization_id=?',id);
-  const {blockers,business}=await inventory(env,id);
+  const {blockers,business,orgColumns}=await inventory(env,id);
   if(existing)blockers.push({code:'DELETION_IN_PROGRESS',count:1,...(operationAuditEnabled(env)?{deletionId:existing.id,originalActorId:existing.actor_id}:{})});
   if(org.active!==0)blockers.push({code:'PAUSE_REQUIRED',count:1});
   const pausedAt=Date.parse(String(org.updated_at).replace(' ','T')+(String(org.updated_at).includes('T')?'':'Z'));
@@ -121,7 +193,7 @@ async function inspectDeletionPreview(env,id,actor) {
   if(!['READY','DISABLED'].includes(org.storage_status))blockers.push({code:'STORAGE_NOT_SETTLED',count:1});
   try{await exclusivePath(env,org);}catch(e){if(!(e instanceof ManagementError))throw e;blockers.push({code:e.code,count:1});}
   const waitUntil=Number.isFinite(pausedAt)?new Date(pausedAt+120000).toISOString():null;
-  return {organization:org,business,preview:{organizationId:id,name:org.name,version:org.management_version,eligible:blockers.length===0,
+  return {organization:org,business,orgColumns,preview:{organizationId:id,name:org.name,version:org.management_version,eligible:blockers.length===0,
     blockers:operationAuditEnabled(env)?blockers.map((blocker,index)=>structuredBlocker(blocker,id,org.management_version,waitUntil,actor,index)):blockers,
     ...(operationAuditEnabled(env)?{waitUntil}:{}),confirmation:DELETION_CONFIRMATION}};
 }
@@ -157,12 +229,12 @@ export async function startDeletion(env,actor,id,key,input,auditContext) {
   if(previous){check(previous.organization_id===id&&previous.requested_version===version,'Chave de exclusão já usada.',409,'ORGANIZATION_IDEMPOTENCY_CONFLICT');return {deletion:publicDeletion(previous,env)};}
   // One bounded, fresh schema inventory per request. Its business tables are
   // asserted empty again in the atomic claim; there is no cross-request cache.
-  const {preview,organization:org,business}=await inspectDeletionPreview(env,id,actor);
+  const {preview,organization:org,business,orgColumns}=await inspectDeletionPreview(env,id,actor);
   check(preview.version===version,'A organização mudou. Revise os dados.',412,'ORGANIZATION_VERSION_CONFLICT');
   check(preview.eligible,'A organização ainda possui impedimentos para exclusão.',409,'ORGANIZATION_DELETE_BLOCKED');
   const op=crypto.randomUUID();
   // Claim and write exclusion are atomic with the emptiness/version assertions.
-  const empty=business.map(name=>`NOT EXISTS(SELECT 1 FROM ${quote(name)} WHERE organization_id=?)`).join(' AND ')||'1';
+  const empty=emptyBusinessPredicate(business);
   const inputId="CASE WHEN json_valid(o.payload_json) THEN CAST(json_extract(o.payload_json,'$['||i.item_index||'].id') AS INTEGER) END";
   const unresolved=`NOT EXISTS(SELECT 1 FROM organization_management_operations o JOIN organization_management_operation_items i ON i.operation_id=o.id
     WHERE i.state<>'succeeded' AND (
@@ -171,7 +243,7 @@ export async function startDeletion(env,actor,id,key,input,auditContext) {
       (? IS NOT NULL AND ?=o.id||':'||i.item_index))
       ${operationAuditEnabled(env)?'AND NOT EXISTS(SELECT 1 FROM organization_operation_reconciliations r WHERE r.operation_id=o.id AND r.item_index=i.item_index AND r.observed_attempts=i.attempts)':''})`;
   await env.DB.batch([
-    statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organizations WHERE id=? AND management_version=? AND active=0 AND storage_status IN ('READY','DISABLED') AND julianday(updated_at)<=julianday('now','-2 minutes')) AND ${empty} AND NOT EXISTS(SELECT 1 FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL) AND ${unresolved} THEN 1 ELSE 0 END`,id,version,...business.map(()=>id),id,id,id,org.management_create_key,org.management_create_key),
+    statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organizations WHERE id=? AND management_version=? AND active=0 AND storage_status IN ('READY','DISABLED') AND julianday(updated_at)<=julianday('now','-2 minutes') AND ${centralCreationFence(id,orgColumns,true)}) AND ${empty} AND NOT EXISTS(SELECT 1 FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL) AND ${unresolved} THEN 1 ELSE 0 END`,id,version,...business.map(()=>id),id,id,id,org.management_create_key,org.management_create_key),
     ...(operationAuditEnabled(env)?[auditFrameStatement(env,{source:'organization_deletion',sourceEventId:`${op}:requested`,operationId:op,eventType:'requested',outcome:'requested',
       context:auditContext||auditRequestContext(null,actor,{origin:'domain:organization-deletion'}),organization:org,action:'organization.permanent_delete',version})]:[]),
     statement(env,`UPDATE organizations SET management_owner_id=NULL,management_version=management_version+1,management_actor_id=?,management_request_id=?,management_action='organization.deletion_requested',management_reason='Exclusão permanente confirmada' WHERE id=? AND management_version=?`,actor.id,op,id,version),
@@ -214,9 +286,13 @@ async function checkEmptyFolder(env,row,storage) {
     check(docs?.has_more===false&&Array.isArray(docs.entries)&&docs.entries.length===0,'Há documentos no armazenamento.',409,'ORGANIZATION_DELETE_STORAGE_NOT_EMPTY');
   }
 }
-async function renewDeletionLease(env,id,token) {
-  const renewed=await one(env,`UPDATE organization_deletions SET lease_until=? WHERE id=? AND lease_token=? AND julianday(lease_until)>julianday('now') RETURNING id`,new Date(Date.now()+120000).toISOString(),id,token);
+async function renewDeletionLease(env,row,token,orgColumns) {
+  // Recheck the original result in the existing round trip after authorization.
+  const renewed=await one(env,`UPDATE organization_deletions SET lease_until=? WHERE id=? AND lease_token=?
+    AND julianday(lease_until)>julianday('now') RETURNING id,${centralCreationFence(row.organization_id,orgColumns)} AS creation_proven`,
+    new Date(Date.now()+120000).toISOString(),row.id,token);
   check(renewed,'A posse da exclusão expirou ou mudou.',409,'ORGANIZATION_DELETE_LEASE_LOST');
+  check(renewed.creation_proven===1,'A conclusão do cadastro exige revisão.',409,'ORGANIZATION_DELETE_BLOCKED');
 }
 /** Read-only provider inspection. This observes uncertainty before a separately
  * confirmed resume; it neither deletes storage nor changes the previous failure. */
@@ -279,7 +355,7 @@ export async function stepDeletion(env,actor,id,deps={}) {
   if(!claimed)return {deletion:publicDeletion(row,env)};
   row=claimed;const storage=deps.deletionStorage||provider;
   try {
-    const {blockers,business,removableTables}=await inventory(env,row.organization_id);
+    const {blockers,business,orgColumns,removableTables}=await inventory(env,row.organization_id);
     check(blockers.length===0,'Há dependências que impedem a exclusão.',409,'ORGANIZATION_DELETE_BLOCKED');
     const org=await one(env,'SELECT * FROM organizations WHERE id=?',row.organization_id);
     check(org&&org.active===0&&org.management_version===row.requested_version+1&&org.dropbox_root_path===row.path,'O alvo da exclusão mudou.',409,'ORGANIZATION_DELETE_TARGET_CHANGED');
@@ -301,14 +377,14 @@ export async function stepDeletion(env,actor,id,deps={}) {
         check(!auth||auth.user?.role==='super_admin','A gestão global é restrita ao Super Admin.',403,'MANAGEMENT_SUPER_ADMIN_REQUIRED');
         await deps.authorizeOrganization?.(row.organization_id);
         row.folder_id=metadata.id;
-        await renewDeletionLease(env,row.id,token);
+        await renewDeletionLease(env,row,token,orgColumns);
         if(audited)await env.DB.batch([auditFrameStatement(env,{...attemptFrame,sourceEventId:`${token}:storage-intent`,eventType:'storage_delete_intent',outcome:'running',details:{checkpoint:'storage_delete_intent'}},
           {sql:'EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND lease_token=? AND julianday(lease_until)>julianday(\'now\'))',args:[row.id,token]}),
           statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND lease_token=? AND julianday(lease_until)>julianday('now')) THEN 1 ELSE 0 END`,row.id,token)]);
         await storage.remove(env,metadata.id);
       }
       await verifyAbsent(env,row,storage);
-      await renewDeletionLease(env,row.id,token);
+      await renewDeletionLease(env,row,token,orgColumns);
       await env.DB.batch([
         statement(env,`UPDATE organization_deletions SET state='storage_deleted',updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?`,row.id,token),
         statement(env,`INSERT INTO organization_deletion_audit(deletion_id,event_type,actor_id) SELECT ?,'storage_deleted',? WHERE EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND lease_token=?)`,row.id,actor.id,row.id,token)
@@ -318,11 +394,11 @@ export async function stepDeletion(env,actor,id,deps={}) {
     const finalAuth=await deps.authorizeGlobal?.();
     check(!finalAuth||finalAuth.user?.role==='super_admin','A gestão global é restrita ao Super Admin.',403,'MANAGEMENT_SUPER_ADMIN_REQUIRED');
     await deps.authorizeOrganization?.(row.organization_id);
-    await renewDeletionLease(env,row.id,token);
+    await renewDeletionLease(env,row,token,orgColumns);
     // Provider success is checkpointed before the independent D1 transaction.
-    const empty=business.map(name=>`NOT EXISTS(SELECT 1 FROM ${quote(name)} WHERE organization_id=?)`).join(' AND ')||'1';
+    const empty=emptyBusinessPredicate(business);
     await env.DB.batch([
-      statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND state='storage_deleted' AND lease_token=? AND julianday(lease_until)>julianday('now')) AND ${empty} AND NOT EXISTS(SELECT 1 FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL) THEN 1 ELSE 0 END`,row.id,token,...business.map(()=>row.organization_id),row.organization_id),
+      statement(env,`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN EXISTS(SELECT 1 FROM organization_deletions WHERE id=? AND state='storage_deleted' AND lease_token=? AND julianday(lease_until)>julianday('now') AND ${centralCreationFence(row.organization_id,orgColumns)}) AND ${empty} AND NOT EXISTS(SELECT 1 FROM user_permissions WHERE organization_id=? AND project_id IS NOT NULL) THEN 1 ELSE 0 END`,row.id,token,...business.map(()=>row.organization_id),row.organization_id),
       statement(env,`INSERT INTO organization_deleted_management_events SELECT * FROM organization_management_events WHERE organization_id=?`,row.organization_id),
       statement(env,'DELETE FROM organization_management_events WHERE organization_id=?',row.organization_id),
       ...removableTables.map(name=>statement(env,`DELETE FROM ${quote(name)} WHERE organization_id=?`,row.organization_id)),

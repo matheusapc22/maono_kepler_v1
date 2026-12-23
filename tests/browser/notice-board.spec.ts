@@ -98,3 +98,32 @@ test('mobile portal is not clipped and Escape/outside close restore focus',async
  const box=await page.getByRole('dialog').boundingBox();expect(box!.x).toBeGreaterThanOrEqual(0);expect(box!.x+box!.width).toBeLessThanOrEqual(390);
  await page.screenshot({path:'test-results/notice-board-mobile.png'});await page.mouse.click(380,820);await expect(page.getByRole('dialog')).not.toBeVisible();await expect(button).toBeFocused();
 });
+
+test('personal preference sends only the desired state and keeps existing inbox history on mobile',async({page})=>{
+ let receivesNotices=true;const writes:boolean[]=[];
+ await page.route('**/api/organizations/*/ticket-notifications*',r=>{
+  if(r.request().method()==='PATCH'){
+   const body=r.request().postDataJSON();expect(Object.keys(body)).toEqual(['receivesNotices']);
+   receivesNotices=body.receivesNotices;writes.push(receivesNotices);
+   return r.fulfill({json:{ok:true,preference:{receivesNotices}}});
+  }
+  const older=new URL(r.request().url()).searchParams.has('before');
+  return r.fulfill({json:{enabled:true,recipientState:true,preference:{receivesNotices},
+   items:older?[item]:[{...item,id:2,subject:'Aviso mais recente'}],unread:2,nextCursor:older?null:'cursor-1'}});
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(fixture);
+ await page.getByRole('button',{name:/Quadro de avisos/}).click();
+ const toggle=page.getByRole('checkbox',{name:'Receber novos avisos nesta organização'});
+ await expect(toggle).toBeChecked();
+ await page.getByRole('button',{name:'Próxima página'}).click();
+ const olderNotice=page.getByRole('link',{name:/Aviso local/});
+ await expect(olderNotice).toBeVisible();
+ await page.evaluate(()=>window.addEventListener('maono:notices-changed',()=>{document.body.dataset.invalidated='yes';},{once:true}));
+ await toggle.click();await expect(toggle).not.toBeChecked();
+ await expect(page.locator('body')).toHaveAttribute('data-invalidated','yes');
+ await expect(olderNotice).toBeVisible();
+ await page.reload();await page.getByRole('button',{name:/Quadro de avisos/}).click();
+ await expect(toggle).not.toBeChecked();
+ await toggle.click();await expect(toggle).toBeChecked();
+ expect(writes).toEqual([false,true]);
+});

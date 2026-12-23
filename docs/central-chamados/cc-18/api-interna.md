@@ -1,6 +1,6 @@
 # API interna — CC18 v1.1
 
-O [inventário OpenAPI 3.0.3](openapi.json) descreve 52 caminhos e 83 operações. Os campos `x-domain-sources` apontam para a implementação das validações de domínio.
+O [inventário OpenAPI 3.0.3](openapi.json) descreve 53 caminhos e 84 operações. Os campos `x-domain-sources` apontam para a implementação das validações de domínio.
 
 ## Abertura simplificada de chamado
 
@@ -41,7 +41,7 @@ Resposta (`POST /api/organizations/{id}/tickets/{ticketId}/messages`, header de 
 {"kind":"response","body":"Orientação revisada para o cenário sintético.","attachmentIds":[]}
 ```
 
-Exportação (`POST /api/organizations/{id}/tickets/exports`, permissão `export.create`, readiness/limites aprovados):
+Exportação (`POST /api/organizations/{id}/tickets/exports`, permissões `ticket.view` e `export.create`, readiness/limites aprovados):
 
 ```json
 {"idempotencyKey":"cc18-export-intent-001","from":"2026-09-01T00:00:00Z","to":"2026-09-28T00:00:00Z","asOf":"2026-09-29T00:00:00Z","report":"backlog"}
@@ -50,6 +50,8 @@ Exportação (`POST /api/organizations/{id}/tickets/exports`, permissão `export
 Resposta202 apenas cria o trabalho. Consultar estado e baixar quando pronto; reautorizar no download. `from < to <= asOf`, janela máxima366 dias, sem futuro. Relatórios incidentes/causas exigem CC13. Corpo até4096 bytes. Retry usa a rota específica com `idempotencyKey` no corpo.
 
 ## Paginação, limites e erros
+
+O detalhe com `view=workspace` pode incluir a primeira página de histórico. Consulte `GET /api/organizations/{id}/tickets/{ticketId}/timeline` se ela não vier. Para ler páginas anteriores, use `nextCursor` em `cursor` e mantenha o mesmo filtro (`all`, `messages` ou `changes`). Cada página contém até 50 itens por padrão e admite `limit` entre 1 e 100.
 
 Cursors são opacos e pertencem ao filtro/contexto. Não trocar org, ator ou filtros mantendo cursor anterior. Mensagens usam limit/cursor; notificações before/limit; casos/conhecimento after; exportações before. Consultar parâmetros do caminho e serviço indicado no OpenAPI. Totais autorizados não devem ser substituídos pelo tamanho da página.
 
