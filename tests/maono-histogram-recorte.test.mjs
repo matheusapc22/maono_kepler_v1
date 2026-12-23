@@ -61,10 +61,23 @@ const city = distribution(0, 1047, 109);
 const urban = distribution(20, 1047, 80);
 function source(response) {
   const calls = [];
-  return { calls, unitNames: ['setor','setores'], async histogram(field, signal) {
+  return { calls, pending: typeof response?.then === 'function', unitNames: ['setor','setores'], async histogram(field, signal) {
     calls.push({ field, signal });
     return response;
   } };
+}
+
+async function waitForCommit(ui, reader, previous) {
+  const expected = !reader ? "waiting" : reader.pending ? "loading" : "ready";
+  // The installed React 18 / renderer 16 pair does not support act().
+  // Observe the actual commit and subscription cleanup, not one event-loop turn.
+  for (let turn = 0; turn < 500; turn++) {
+    const state = ui.root.findAllByType("div").find(n => n.props["data-state"] !== undefined)?.props["data-state"];
+    if (state === expected && (!reader || reader.calls.length > 0) &&
+        (!previous || previous.aborted)) return;
+    await flush();
+  }
+  assert.fail("Histogram did not commit " + expected + " or cancel the previous subscription");
 }
 
 async function mount(t, readings, filter = rule(), activeUFs = ['MG']) {
@@ -74,7 +87,8 @@ async function mount(t, readings, filter = rule(), activeUFs = ['MG']) {
     React.createElement(Editor, { filter: saved, activeUFs, editable: true, onChange: v => changes.push(v) }));
   const ui = renderer.create(tree(readings, filter));
   t.after(() => ui.unmount());
-  await flush();
+  let activeReader = readings;
+  await waitForCommit(ui, activeReader);
   const inputs = () => ui.root.findAllByType('input').map(node => node.props);
   const bars = () => ui.root.findAllByType('span').map(node => node.props).filter(p => p['data-count'] !== undefined);
   const button = label => ui.root.findAllByType('button').find(node => text(node) === label)?.props;
@@ -111,7 +125,12 @@ async function mount(t, readings, filter = rule(), activeUFs = ['MG']) {
   }
   return {
     ui, changes, inputs, bars, button, clear, verify, type,
-    update: async next => { ui.update(tree(next, filter)); await flush(); },
+    update: async next => {
+      const previous = activeReader !== next ? activeReader?.calls.at(-1)?.signal : undefined;
+      ui.update(tree(next, filter));
+      await waitForCommit(ui, next, previous);
+      activeReader = next;
+    },
   };
 }
 
@@ -177,6 +196,7 @@ test('Trocar readings remove o gráfico anterior e descarta uma resposta tardia 
   assert.equal(obsolete.calls[0].signal.aborted, true);
   view.verify(urban);
   slow.resolve(distribution(0, 2309, 1000));
+  await slow.promise;
   await flush();
   view.verify(urban);
   assert.deepEqual(view.changes, []);

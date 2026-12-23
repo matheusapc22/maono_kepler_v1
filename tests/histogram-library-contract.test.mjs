@@ -57,6 +57,7 @@ function reader(response) {
   const calls = [];
   return {
     calls,
+    pending: typeof response?.then === "function",
     async histogram(name, signal) {
       calls.push({ name, signal });
       return response;
@@ -64,6 +65,19 @@ function reader(response) {
   };
 }
 const text = node => typeof node === "string" ? node : node.children.map(text).join("");
+
+async function waitForCommit(ui, reader, previous) {
+  const expected = !reader ? "waiting" : reader.pending ? "loading" : "ready";
+  // The installed React 18 / renderer 16 pair does not support act().
+  // Observe the actual commit and subscription cleanup, not one event-loop turn.
+  for (let turn = 0; turn < 500; turn++) {
+    const state = ui.root.findAllByType("div").find(n => n.props["data-state"] !== undefined)?.props["data-state"];
+    if (state === expected && (!reader || reader.calls.length > 0) &&
+        (!previous || previous.aborted)) return;
+    await flush();
+  }
+  assert.fail("Histogram did not commit " + expected + " or cancel the previous subscription");
+}
 
 async function mount(t, initial, readers) {
   const changes = [];
@@ -73,7 +87,8 @@ async function mount(t, initial, readers) {
       React.createElement(Editor, { filter: current, editable: true, onChange: value => changes.push(value) })));
   const ui = renderer.create(tree(initial, readers));
   t.after(() => ui.unmount());
-  await flush();
+  let activeReader = readers.get(initial.dataId);
+  await waitForCommit(ui, activeReader);
   const props = tag => ui.root.findAllByType(tag).map(n => n.props);
   const inputs = () => props("input");
   const sliders = () => props("button").filter(p => p.role === "slider");
@@ -112,8 +127,11 @@ async function mount(t, initial, readers) {
     assert.deepEqual(changes, [domain]);
   }
   async function update(current, nextReaders) {
+    const nextReader = nextReaders.get(current.dataId);
+    const previous = activeReader !== nextReader ? activeReader?.calls.at(-1)?.signal : undefined;
     ui.update(tree(current, nextReaders));
-    await flush();
+    await waitForCommit(ui, nextReader, previous);
+    activeReader = nextReader;
   }
   return { changes, verify, blank, update, clear, button };
 }
@@ -162,6 +180,7 @@ test("Uma leitura atrasada não repõe as barras da outra base após a troca", a
   assert.equal(slow.calls[0].signal.aborted, true);
   view.verify(annual, b.value);
   late.resolve(district);
+  await late.promise;
   await flush();
   view.verify(annual, b.value);
   assert.deepEqual(view.changes, []);
@@ -179,6 +198,7 @@ test("A resposta tardia do recorte anterior é ignorada sem desmontar o editor d
   assert.equal(slow.calls[0].signal.aborted, true);
   view.verify(district);
   late.resolve(allShops);
+  await late.promise;
   await flush();
   view.verify(district);
   assert.deepEqual(view.changes, []);
