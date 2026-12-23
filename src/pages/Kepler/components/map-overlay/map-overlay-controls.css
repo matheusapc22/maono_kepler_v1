@@ -653,6 +653,13 @@
   opacity: 0.64;
 }
 
+/* Extend the column below the pin without moving the other tools. */
+@media (min-width: 821px) {
+  .maono-map-overlay[data-sector-table="true"] {
+    bottom: calc(112px - var(--maono-density-control, 40px) - 8px);
+  }
+}
+
 @media (max-width: 820px) {
   .maono-map-overlay {
     right: 14px;

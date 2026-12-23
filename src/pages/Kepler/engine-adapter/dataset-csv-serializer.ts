@@ -1,3 +1,4 @@
+import { protectedDataset } from "../components/maono-map-shell/ibge-id.ts";
 import { createDatasetTableReader } from "./dataset-table-reader.ts";
 import { findRawDataset } from "./selectors.ts";
 
@@ -39,6 +40,7 @@ export function buildFilteredDatasetCsv(
   label = datasetId,
 ): DatasetCsvExport {
   const dataset = findRawDataset(rootState, datasetId);
+  if (protectedDataset(datasetId, dataset)) throw new Error("Os setores do IBGE não estão disponíveis como tabela local.");
   if (!dataset) {
     throw new Error("O dataset selecionado não está disponível para exportação.");
   }

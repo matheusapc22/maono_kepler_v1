@@ -1,3 +1,4 @@
+import { LabProjectProjection } from "./lab-tiles-projection.js";
 // Streaming JSON grammar, not a boundary check. Retains neither rows nor arbitrary
 // string values. Limits protect CPU/stack and retained identifiers independently
 // of payload size. UTF-8, escapes, numbers and every nested value are validated.
@@ -26,7 +27,8 @@ const INTERESTING_PATHS = new Set([
 function interestingPath(path) { return INTERESTING_PATHS.has(path); }
 
 export class StreamingMapConfigValidator {
-  constructor({ configVersion = null, datasetCount = null } = {}, onBoundary = null) {
+  constructor({ configVersion = null, datasetCount = null, labTilesVersion = null } = {}, onBoundary = null) {
+    this.projection = new LabProjectProjection(labTilesVersion);
     this.onBoundary = onBoundary;
     this.expectedVersion = configVersion;
     this.expectedDatasetCount = datasetCount;
@@ -72,14 +74,14 @@ export class StreamingMapConfigValidator {
       if (!parent) {
         if (this.rootStarted || b !== 123) throw invalid("root");
         this.rootStarted = true;
-        this.stack.push({ type: "object", path: "root", state: "keyOrEnd", key: null });
+        this.stack.push({ type: "object", path: "root", view: this.projection.root(), state: "keyOrEnd", key: null });
         continue;
       }
       if (parent.type === "object") {
         if (parent.state === "keyOrEnd" || parent.state === "key") {
           if (b === 125 && parent.state === "keyOrEnd") { this.closeContainer(i); continue; }
           if (b !== 34) throw invalid();
-          this.token = { kind: "string", key: true, path: parent.path, capture: Boolean(parent.path), text: '"', escaped: false, unicode: 0 };
+          this.token = { kind: "string", key: true, path: parent.path, capture: Boolean(parent.path || parent.view), text: '"', escaped: false, unicode: 0 };
           continue;
         }
         if (parent.state === "colon") {
@@ -111,18 +113,19 @@ export class StreamingMapConfigValidator {
       if (parent.key === "datasets" && type !== "array") throw invalid("datasets");
       if (parent.key === "version" && !["string", "number"].includes(type)) throw invalid("version");
     }
+    const view = parent.view ? this.projection.child(parent, type) : null;
     if (type === "object" || type === "array") {
       if (this.stack.length >= MAX_DEPTH) throw invalid("depth");
-      this.stack.push({ type, path: interestingPath(path) ? path : "", state: type === "object" ? "keyOrEnd" : "valueOrEnd", key: null });
+      this.stack.push({ type, view, path: interestingPath(path) ? path : "", state: type === "object" ? "keyOrEnd" : "valueOrEnd", key: null });
     } else if (type === "string") {
-      const capture = path === "root.version" || /^root\.datasets\.\*\.(?:(?:info|data)\.)?id$/.test(path) || /^root\.config\.visState\.layers\.\*\.(?:config\.)?dataId(?:\.\*)?$/.test(path);
-      this.token = { kind: "string", key: false, path, capture, text: capture ? '"' : "", escaped: false, unicode: 0 };
+      const capture = !!view || path === "root.version" || /^root\.datasets\.\*\.(?:(?:info|data)\.)?id$/.test(path) || /^root\.config\.visState\.layers\.\*\.(?:config\.)?dataId(?:\.\*)?$/.test(path);
+      this.token = { kind: "string", key: false, view, path, capture, text: capture ? '"' : "", escaped: false, unicode: 0 };
     } else if (type === "number") {
-      this.token = { kind: "number", path, state: b === 45 ? "sign" : b === 48 ? "zero" : "integer", text: String.fromCharCode(b) };
+      this.token = { kind: "number", view, path, state: b === 45 ? "sign" : b === 48 ? "zero" : "integer", text: String.fromCharCode(b) };
     } else {
       const expected = b === 116 ? "true" : b === 102 ? "false" : b === 110 ? "null" : null;
       if (!expected) throw invalid();
-      this.token = { kind: "literal", path, expected, position: 1 };
+      this.token = { kind: "literal", view, path, expected, position: 1 };
     }
   }
 
@@ -130,7 +133,8 @@ export class StreamingMapConfigValidator {
     const token = this.token;
     if (token.capture) {
       token.text += String.fromCharCode(b);
-      if (token.text.length > MAX_CAPTURE) {
+      if (token.text.length > (token.view && this.projection.enabled && !token.path ? 16384 : MAX_CAPTURE)) {
+        if (token.view || (token.key && this.projection.enabled && this.stack.at(-1)?.view)) throw invalid("field_length");
         if (token.path === "root.version" || (!token.key && token.path)) throw invalid("identifier_length");
         token.capture = false; token.text = "";
       }
@@ -155,6 +159,7 @@ export class StreamingMapConfigValidator {
         value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(token.text, c => c.charCodeAt(0))));
       } catch { throw invalid(); }
     }
+    if (!token.key) this.projection.scalar(token.view, "string", value);
     this.token = null;
     if (token.key) {
       const parent = this.stack.at(-1);
@@ -177,7 +182,7 @@ export class StreamingMapConfigValidator {
     else if (token.state === "exponentSign" || token.state === "exponentDigits") next = digit ? "exponentDigits" : null;
     if (!next) return false;
     token.state = next;
-    if (token.path === "root.version") {
+    if (token.path === "root.version" || (token.view && this.projection.enabled)) {
       token.text += String.fromCharCode(b);
       if (token.text.length > 80) throw invalid("version");
     }
@@ -191,6 +196,7 @@ export class StreamingMapConfigValidator {
   }
 
   scalar(path, type, value) {
+    if (type !== "string") this.projection.scalar(this.token.view, type, value);
     if (path === "root.version") {
       if ((type !== "string" && type !== "number") || !value || (type === "number" && !Number(value))) throw invalid("version");
       this.version = String(value);
@@ -246,6 +252,7 @@ export class StreamingMapConfigValidator {
         });
       }
     }
+    this.projection.finish();
     return { configVersion: this.version, datasetCount: this.datasetCount };
   }
 }

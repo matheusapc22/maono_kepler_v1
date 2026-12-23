@@ -692,6 +692,7 @@ export function suiteContext({
   };
   return {
     runId, baseUrl, organizationId, projectSlug, profiles, cases, record, expectedCommit, manualInventory, manualAdministration,
+    ...(typeof deps.readCc03Correction === "function" ? { readCc03Correction: deps.readCc03Correction } : {}),
     async publishResourceJournal(value) {
       if (typeof deps.onResourceJournal !== "function") fail("RESOURCE_JOURNAL_REQUIRED", "Persistência do inventário sintético obrigatória.");
       await deps.onResourceJournal(structuredClone(value));

@@ -1,0 +1,34 @@
+.maono-map-data-sidebar__catalog .maono-local-coverage {
+  display: grid;
+  gap: 4px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--maono-map-border);
+  border-radius: 10px;
+  background: var(--maono-map-panel-raised);
+  color: var(--maono-map-text-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.maono-local-coverage strong {
+  color: var(--maono-map-text);
+  font-size: 15px;
+}
+.maono-local-coverage__label {
+  color: var(--maono-map-gold-soft);
+  font-weight: 650;
+}
+.maono-local-coverage__action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--maono-map-gold-bright);
+}
+.maono-map-data-sidebar__catalog .maono-local-coverage:is(:hover, :focus-visible) {
+  border-color: var(--maono-map-gold-soft);
+}

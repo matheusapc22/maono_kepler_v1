@@ -246,6 +246,8 @@ test('layer-menu entrypoint, switching panels, and repeated reopen use the same 
 
 test('keyboard can open, switch tabs, choose a file, and dismiss the sidebar', async ({ page }) => {
   await openMap(page);
+  // Start listening before keyboard navigation so Chromium can enable file chooser interception.
+  const chooser = page.waitForEvent('filechooser');
   await openButton(page).focus();
   await page.keyboard.press('Enter');
   await expect(sidebar(page)).toBeVisible();
@@ -255,7 +257,6 @@ test('keyboard can open, switch tabs, choose a file, and dismiss the sidebar', a
   await expect(tab(page, 'Arquivos')).toHaveAttribute('aria-selected', 'true');
   const browse = sidebar(page).getByRole('button', { name: /selecionar|escolher|procurar|browse/i });
   await browse.focus();
-  const chooser = page.waitForEvent('filechooser');
   await page.keyboard.press('Enter');
   await (await chooser).setFiles([]);
   await page.keyboard.press('Escape');

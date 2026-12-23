@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import type { MaonoLayerSnapshot } from "../../integration/keplerBridge";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
 import LayerListItem from "./LayerListItem";
 import { layerDropPosition, type LayerDropPosition } from "./layer-drop-order";
 import LayerPanelIcon from "./LayerPanelIcon";
@@ -180,7 +181,7 @@ export default function LayerList({
               canInspect={canInspect}
               canToggle={canToggle}
               canRename={canRename}
-              canDuplicate={canDuplicate}
+              canDuplicate={canDuplicate && !layer.dataIds.includes(IBGE_ID)}
               canRemove={canRemove}
               canReorder={reorderEnabled}
               dragging={layer.id === draggedLayerId}

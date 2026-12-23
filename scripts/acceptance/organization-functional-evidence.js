@@ -51,6 +51,8 @@
     return new Date(value).toISOString();
   }
   let state = null, recorder = null, captureInFlight = false, requestCount = 0, invalidated = false;
+  // Private context for the Admin history lookup. Never part of an export.
+  let activeOrganization;
   const controllers = new Set(), nodeIds = new WeakMap(); let nextNode = 0;
   const nodeId = node => node ? (nodeIds.has(node) ? nodeIds.get(node) : (nodeIds.set(node, ++nextNode), nextNode)) : null;
   function current() {
@@ -125,6 +127,12 @@
       requireValue(session.status === 200 && session.payload.authenticated === true && session.payload.user?.role === 'super_admin' && positive(session.payload.user.id), 'ORG_HUMAN_ADMIN_REQUIRED');
       if (s.administratorUserId === null) s.administratorUserId = session.payload.user.id;
       requireValue(session.payload.user.id === s.administratorUserId, 'ORG_SESSION_CHANGED');
+      const user = session.payload.user;
+      const activeId = session.payload.activeOrganization?.id ?? user.activeOrganizationId ?? user.organizationId ?? user.organization_id ?? null;
+      requireValue(activeId === null || positive(activeId), 'ORG_SESSION_CHANGED');
+      const context = activeId === null ? '' : String(activeId);
+      if (activeOrganization === undefined) activeOrganization = context;
+      requireValue(context === activeOrganization, 'ORG_SESSION_CHANGED');
       const detailRead = await get('detail', requests), org = detailRead.payload.organization;
       let organization = null;
       if (detailRead.status === 200) {
@@ -195,20 +203,44 @@
     return Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Math.round(r[key] * 100) / 100]));
   }
   function dialog() { return [...document.querySelectorAll('dialog.admin-organizations-dialog[open],dialog.admin-audit-detail[open]')].filter(visible).at(-1) || null; }
-  function dialogMatchesScope(d) {
-    if (!d) return true; // Removal is an observed failure, not a substitute UI.
-    const params = new URL(location.href).searchParams, name = `QA Auditoria ${state.runId}`;
-    if (d.matches('.admin-organizations-dialog')) {
-      return params.get('org_id') === String(state.organizationId) && d.querySelector('header h2')?.textContent?.trim() === name;
+  function dialogScope(d, caseId) {
+    // AdminQueryProvider keeps only the section in the address bar. Read the
+    // exact entry scoped by the authenticated actor, never saved filters, an
+    // arbitrary key, or an ID from a shared link. Missing storage fails closed.
+    const audit = caseId === 'recovery_query', section = audit ? 'audit' : 'organizations';
+    const actor = String(state.administratorUserId), orgId = String(state.organizationId);
+    const name = `QA Auditoria ${state.runId}`, url = new URL(location.href);
+    if (url.origin !== state.origin || url.pathname !== '/admin' || url.search !== '?section=' + section) return null;
+    let entry, query;
+    try {
+      entry = history.state?.usr?.adminEntry;
+      if (!UUID.test(entry) || sessionStorage.getItem('maono:query:owner') !== actor) return null;
+      const scope = JSON.stringify([actor, audit ? activeOrganization : null, section]);
+      const raw = sessionStorage.getItem('maono:query:admin:' + scope + ':' + entry);
+      if (!raw) return null;
+      query = new URLSearchParams(raw);
+    } catch { return null; }
+    if (query.size !== new Set(query.keys()).size || query.get('section') !== section) return null;
+    // A removed dialog must still be observed as missing by the verifier.
+    if (!audit) {
+      if (query.get('org_id') !== orgId || query.get('org_tab') !== 'general' || query.has('org_mode')) return null;
+      if (d && (!d.matches('.admin-organizations-dialog') || d.querySelector('header h2')?.textContent?.trim() !== name)) return null;
+      return entry;
     }
-    const eventId = params.get('audit_event');
-    const known = state.captures.some(capture => capture.audit.entries.some(row => row.id === eventId));
-    const label = [...d.querySelectorAll('.audit-detail-facts dt')].find(node => node.textContent?.trim() === 'Organização');
-    return known && label?.nextElementSibling?.textContent?.trim() === name;
+    const eventId = query.get('audit_event');
+    if (!EVENT.test(eventId) || (query.has('audit_org') && query.get('audit_org') !== orgId)) return null;
+    const known = state.captures.at(-1)?.audit.details.some(row => row.eventId === eventId && row.organizationId === state.organizationId);
+    if (!known) return null;
+    if (d) {
+      const fact = (selector, title) => [...d.querySelectorAll(selector)].find(node => node.textContent?.trim() === title)?.nextElementSibling?.textContent?.trim();
+      if (!d.matches('.admin-audit-detail') || fact('.audit-detail-facts dt', 'Organização') !== name ||
+        fact('.audit-technical dt', 'Evento') !== eventId.split(':')[1]) return null;
+    }
+    return entry + ':' + eventId;
   }
   function domSnapshot(r) {
     const d = dialog();
-    if (!dialogMatchesScope(d)) return null;
+    if (dialogScope(d, r.output.caseId) !== r.scope) return null;
     const form = d?.querySelector('form.aog-form') || d?.querySelector('.audit-detail-content') || null;
     const body = d?.querySelector('.aog-dialog-body,.audit-detail-content');
     const overlay = d?.querySelector('.aog-dialog-loading-overlay,.audit-detail-busy');
@@ -316,8 +348,9 @@
     begin: safe(async caseId => {
       const s = current(); requireValue(!recorder && !captureInFlight && s.mode === 'functional' && ['save_success', 'save_error', 'recovery_query'].includes(caseId) &&
         s.requestedCases.includes(caseId) && !s.uiRuns.some(row => row.caseId === caseId) && s.uiRuns.length < 4, 'ORG_RECORDING_CASE_INVALID');
-      const before = await captureInternal(); requireValue(dialog(), 'ORG_FORM_NOT_OPEN'); requireValue(dialogMatchesScope(dialog()), 'ORG_UI_SCOPE_CHANGED');
-      const startedAt = new Date().toISOString(), r = { output: { id: crypto.randomUUID(), caseId, sampling: 'animation_frame', startedAt, endedAt: null, beforeCaptureId: before.id,
+      const before = await captureInternal(), d = dialog(); requireValue(d, 'ORG_FORM_NOT_OPEN');
+      const scope = dialogScope(d, caseId); requireValue(scope, 'ORG_UI_SCOPE_CHANGED');
+      const startedAt = new Date().toISOString(), r = { scope, output: { id: crypto.randomUUID(), caseId, sampling: 'animation_frame', startedAt, endedAt: null, beforeCaptureId: before.id,
         afterCaptureId: null, samples: [], stopReason: null }, monotonicStart: performance.now(), queue: Promise.resolve(), pendingCount: 0, stopping: false, failed: false, initializing: true, frame: null };
       recorder = r; r.sample = () => scheduleSample(r);
       r.observer = new MutationObserver(r.sample); r.observer.observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });

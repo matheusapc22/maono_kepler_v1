@@ -16,6 +16,7 @@ test.beforeAll(async () => {
       import { createRoot } from 'react-dom/client';
       import LayerList from './src/pages/Kepler/components/maono-layer-panel/LayerList';
       import { reorderLayerIdsAtTarget } from './src/pages/Kepler/components/maono-layer-panel/layer-drop-order';
+      import { IBGE_ID } from './src/pages/Kepler/components/maono-map-shell/ibge-id';
       import './src/pages/Kepler/components/maono-layer-panel/maono-layer-panel.css';
       import './src/pages/Kepler/components/maono-layer-panel/map-panel-minimal.css';
       const initial = ['a', 'b', 'c', 'd'];
@@ -28,7 +29,11 @@ test.beforeAll(async () => {
         const [search, setSearch] = useState('');
         return <>
           <main className="maono-map-runtime"><div className="maono-layer-panel">
-            <LayerList layers={ids.map(id => ({ id, label: 'Camada ' + id, type: 'point', isVisible: true }))}
+            <LayerList layers={ids.map(id => ({
+              id, label: 'Camada ' + id, isVisible: true,
+              type: id === 'c' || id === 'd' ? 'vectorTile' : 'point',
+              dataIds: [id === 'd' ? IBGE_ID : 'source-' + id],
+            }))}
               sidebarAccents={accents} selectedLayerId={null} search={search}
               canInspect canToggle canRename canDuplicate canRemove canReorder={canReorder}
               onOpen={noop} onToggle={noop} onRename={() => true} onDuplicate={noop} onRemove={noop} onMove={noop} onMoveTo={noop}
@@ -74,6 +79,23 @@ async function dragHover(page: Page, source: Locator, target: Locator, side: 'be
   await page.mouse.move(box.x + at.x, box.y + at.y, { steps: 6 });
   await page.mouse.move(box.x + at.x, box.y + at.y);
 }
+
+test('IBGE is reorderable but only ordinary vector tiles offer duplication', async ({ page }) => {
+  for (const id of ['c', 'd']) {
+    const name = 'Ações de Camada ' + id;
+    await row(page, id).getByRole('button', { name, exact: true }).click();
+    const menu = page.getByRole('menu', { name, exact: true });
+    await expect(menu.getByRole('menuitem', { name: 'Renomear' })).toBeVisible();
+    const duplicate = menu.getByRole('menuitem', { name: 'Duplicar', exact: true });
+    if (id === 'd') await expect(duplicate).toHaveCount(0);
+    else await expect(duplicate).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+  }
+  await expect(row(page, 'd').locator('.maono-layer-row__grip')).toBeVisible();
+  expect(await order(page)).toEqual(initialIds);
+  await expect(page.locator('#commands')).toHaveText('[]');
+});
 
 test('every grip source and row edge produces its exact insertion order, including adjacent no-ops and self-drops', async ({ page }) => {
   test.setTimeout(90_000);

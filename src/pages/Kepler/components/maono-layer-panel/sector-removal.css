@@ -1,0 +1,32 @@
+dialog.maono-sector-removal {
+  box-sizing: border-box;
+  width: min(430px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 22px;
+  border-radius: 14px;
+  border: 1px solid #374255;
+  background: #101824;
+  color: #f5f6f8;
+  box-shadow: 0 18px 60px #0008;
+  font: 14px/1.55 Inter, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.maono-sector-removal::backdrop { background: rgb(2 8 16 / 62%); }
+.maono-sector-removal h2 { margin: 0 0 16px; font-size: 19px; line-height: 1.3; }
+.maono-sector-removal strong { color: #f5cc71; }
+.maono-sector-removal p { margin: 6px 0 22px; color: #ced8e6; }
+.maono-sector-removal footer { display: flex; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.maono-sector-removal button {
+  padding: 10px 15px;
+  border: 1px solid #505d71;
+  background: #182335;
+  color: inherit;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.maono-sector-removal button:last-child { background: #a93545; border-color: #d96274; }
+.maono-sector-removal button:focus-visible { outline: 2px solid #f5cc71; outline-offset: 3px; }
+.maono-sector-removal button:hover { filter: brightness(1.16); }

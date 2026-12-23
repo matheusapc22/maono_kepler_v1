@@ -99,6 +99,29 @@ export function palettesForScale(scale: MapColorScale | null) {
   );
 }
 
+// The renderer uses the colors in stored order. Inspect that order as well
+// as the ID so older presentations and hand-edited palettes stay truthful.
+export function sectorPalette(colors: string[], reversed = false): MapPaletteSelection {
+  const effective = colors.map(color => color.toUpperCase());
+  for (const palette of palettesForScale("quantize")) {
+    if (effective.length !== palette.colors.length) continue;
+    const forward = effective.every((c, i) => c === palette.colors[i]);
+    const backward = effective.every((c, i) => c === palette.colors[effective.length - 1 - i]);
+    if (forward || backward) return orderedPalette(palette, backward);
+  }
+  return {id: "custom", label: "Paleta do projeto", kind: "sequential", colors: effective, reversed};
+}
+
+export function orderedPalette(palette: MaonoPalette, reversed: boolean): MapPaletteSelection {
+  const colors = [...palette.colors];
+  if (reversed) colors.reverse();
+  return {id: palette.id, label: palette.label, kind: palette.kind, colors, reversed};
+}
+
+export function invertSectorPalette(palette: MapPaletteSelection): MapPaletteSelection {
+  return {...palette, colors: [...palette.colors].reverse(), reversed: !palette.reversed};
+}
+
 export function paletteKindLabel(kind: MapPaletteKind) {
   return kind === "categorical"
     ? "Categórica"

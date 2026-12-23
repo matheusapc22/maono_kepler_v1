@@ -38,7 +38,8 @@ async function setup(page: Page, options: Fixture = {}) {
         const search = (params.get("search") || "").toLowerCase(), trash = params.get("state") === "trash", offset = Number(params.get("cursor") || 0), limit = Number(params.get("limit") || 50);
         const all = files.filter(file => file.name.toLowerCase().includes(search)).map(file => ({ ...file, name: id === 1 ? file.name : `Outra ${file.name}`, ...(trash ? { deletedAt: "2026-10-02T12:00:00Z", purgeAfter: "2999-01-01", deletedBy: { name: "Pessoa sintética" } } : {}) }));
         response = { ok: true, files: all.slice(offset, offset + limit), facets: { types: ["pdf"], projects: [], rootCount: all.length, folderCounts: [{ folderId: 1, count: 0 }] }, pagination: { total: all.length, limit, hasMore: offset + limit < all.length, nextCursor: offset + limit < all.length ? String(offset + limit) : null, sort: params.get("sort") || "updated_desc" }, capabilities: { permanentPurgeEnabled: false } };
-      } else if (match[3]) response = { ok: true, ticket: { ...tickets[Number(match[3]) - 1], organizationId: id }, attachments: [], events: [], assignees: options.assignees ?? [], attachmentLimits, lifecycleEnabled: false, triageEnabled: false, conversation: { enabled: false, schemaReady: true, permissions: { comment: false, noteView: false, noteCreate: false }, messages: [], drafts: [], hasMore: false } };
+      } else if (match[3]) response = { ok: true, ticket: { ...tickets[Number(match[3]) - 1], organizationId: id }, attachments: [], events: [], assignees: options.assignees ?? [], attachmentLimits, lifecycleEnabled: false, triageEnabled: false, conversation: { enabled: false, schemaReady: true, permissions: { comment: false, noteView: false, noteCreate: false }, messages: [], drafts: [], hasMore: false },
+        ...(params.get('view') === 'workspace' ? { timeline: { ok: true, conversationEnabled: false, canViewInternal: false, items: [], hasMore: false, nextCursor: null } } : {}) };
       else {
         const query = (params.get("q") || "").toLowerCase(), queue = params.get("queue"), pageNumber = Number(params.get("page") || 1), limit = Number(params.get("limit") || 50);
         const all = ticketState.filter(ticket => (!retainedPinExpired || ticket.id !== 1) && ticket.subject.toLowerCase().includes(query) && (!queue || ticket.status === queue) && (!params.get("status") || ticket.status === params.get("status"))).map(ticket => ({ ...ticket, organizationId: id, subject: id === 1 ? ticket.subject : `Outro ${ticket.subject}` }));
@@ -247,10 +248,37 @@ for (const feature of ['documents','tickets'] as const) for(const status of [401
   await expect(page.getByRole('alert').first()).toBeVisible();await expect(region).not.toContainText(name);await expect(region.locator('.mm-skeleton')).toHaveCount(0);
 });
 
-test('Central detail: real summary fields stay readable while an old closed request cannot overwrite the next ticket',async({page})=>{
-  const old=deferred();await setup(page,{beforeRead:async url=>{if(url.pathname.endsWith('/tickets/1'))await old.promise;}});await open(page,'Central de Chamados');await expect(central(page)).toContainText('Chamado 001');
-  await page.getByRole('button',{name:'Chamado 001',exact:true}).click();const drawer=page.locator('.ticket-detail-drawer');await expect(drawer.locator('.mm-loading-ticket-detail')).toBeVisible();await expect(drawer).toContainText('Solicitante');await expect(drawer.getByRole('button',{name:'Fechar detalhes'})).toBeVisible();
-  await drawer.getByRole('button',{name:'Fechar detalhes'}).click();await page.getByRole('button',{name:'Chamado 002',exact:true}).click();await expect(drawer.getByRole('heading',{name:'Chamado 002',exact:true})).toBeVisible();old.release();await frames(page);await expect(drawer.getByRole('heading',{name:'Chamado 002',exact:true})).toBeVisible();await expect(drawer.locator('.mm-skeleton')).toHaveCount(0);
+const ticketMain = (page: Page) => page.getByRole('main', { name: 'Detalhes do chamado', exact: true });
+const ticketHeading = (page: Page, name: string) => ticketMain(page).getByRole('heading', { name, level: 1, exact: true });
+async function pauseDetailsClock(page: Page) {
+  const time = new Date('2026-10-04T12:01:00Z');
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 60_000));
+}
+
+test('Central detail: real summary fields stay readable while an old closed request cannot overwrite the next ticket', async ({ page }) => {
+  const old = deferred();
+  const started = deferred();
+  await setup(page, { beforeRead: async url => {
+    if (url.pathname.endsWith('/tickets/1')) { started.release(); await old.promise; }
+  } });
+  await open(page, 'Central de Chamados');
+  const main = ticketMain(page);
+  const back = main.getByRole('button', { name: 'Voltar à Central de Chamados', exact: true });
+  await page.getByRole('button', { name: 'Chamado 001', exact: true }).click();
+  await started.promise;
+  await expect(main.locator('.mm-loading-ticket-detail')).toBeVisible();
+  await expect(main.getByText('Solicitante', { exact: true })).toBeVisible();
+  await expect(back).toBeFocused();
+  await back.click();
+  await expect(main).toHaveCount(0);
+  await page.getByRole('button', { name: 'Chamado 002', exact: true }).click();
+  await expect(ticketHeading(page, 'Chamado 002')).toBeVisible();
+  old.release();
+  await frames(page);
+  await expect(ticketHeading(page, 'Chamado 002')).toBeVisible();
+  await expect(ticketHeading(page, 'Chamado 001')).toHaveCount(0);
+  await expect(main.locator('.mm-loading-ticket-detail, .mm-skeleton')).toHaveCount(0);
 });
 
 
@@ -388,21 +416,41 @@ for (const feature of ['documents', 'tickets'] as const) test(`${feature}: reduc
   await expect(region.locator('[data-loading-structure="pending"]')).toHaveCount(0);await expect(region.locator('.mm-skeleton')).toHaveCount(0);
 });
 
-test('Central detail: fast held title retains dialog name and dependent subtree identity',async({page})=>{
-  await setup(page);await open(page,'Central de Chamados');await expect(central(page)).toContainText('Chamado 001');
-  await page.evaluate(()=>{
-    const trace={heldName:null as string|null,hiddenReady:false,sameNode:false};Object.assign(window,{__heldDetail:trace});let held:Element|null=null;
-    new MutationObserver(()=>{
-      const drawer=document.querySelector('.ticket-detail-drawer');if(!drawer)return;
-      const actual=drawer.querySelector('.ticket-detail-content:not(.mm-loading-ticket-detail)');if(!actual)return;
-      if(actual.hasAttribute('hidden')){held=actual;trace.hiddenReady=true;trace.heldName=document.getElementById(drawer.getAttribute('aria-labelledby')||'')?.textContent?.trim()||null;}
-      else if(held)trace.sameNode=actual===held;
-    }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','style']});
+test('Central detail: fast response reveals the title immediately without remounting the content', async ({ page }) => {
+  await setup(page);
+  await open(page, 'Central de Chamados');
+  const first = page.getByRole('button', { name: 'Chamado 001', exact: true });
+  await expect(first).toBeVisible();
+  await pauseDetailsClock(page);
+  await page.evaluate(() => {
+    const state = { label: '', firstTitle: '', hidden: false, remounted: false, maskedAgain: false };
+    Object.assign(window, { __detailState: state });
+    let original: Element | null = null;
+    new MutationObserver(() => {
+      const main = document.querySelector('main.ticket-workspace');
+      if (!main) return;
+      if (!state.label) state.label = main.getAttribute('aria-label') || '';
+      const content = main.querySelector('.ticket-detail-content:not(.mm-loading-ticket-detail)');
+      if (original && main.querySelector('.mm-loading-ticket-detail')) state.maskedAgain = true;
+      if (!content) return;
+      if (!original) {
+        original = content;
+        state.firstTitle = content.querySelector('h1')?.textContent?.trim() || '';
+      }
+      state.remounted ||= content !== original;
+      state.hidden ||= content.hasAttribute('hidden') || getComputedStyle(content).display === 'none';
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
   });
-  await page.getByRole('button',{name:'Chamado 001',exact:true}).click();
-  await expect(page.getByRole('dialog',{name:'Chamado 001',exact:true})).toBeVisible();
-  const trace=await page.evaluate(()=>(window as typeof window&{__heldDetail:{heldName:string|null;hiddenReady:boolean;sameNode:boolean}}).__heldDetail);
-  expect(trace.hiddenReady).toBe(true);expect(trace.heldName).toBe('Carregando chamado...');expect(trace.sameNode).toBe(true);
+  await first.evaluate(node => (node as HTMLElement).click());
+  await expect(ticketHeading(page, 'Chamado 001')).toBeVisible();
+  const original = await ticketMain(page).locator('.ticket-detail-content').elementHandle();
+  await page.clock.runFor(260);
+  await expect(ticketHeading(page, 'Chamado 001')).toBeVisible();
+  expect(await original.evaluate(el => el.isConnected)).toBe(true);
+  await expect(ticketMain(page)).not.toContainText('O acesso ao histórico mudou');
+  expect(await page.evaluate(() => Reflect.get(window, '__detailState'))).toEqual({
+    label: 'Detalhes do chamado', firstTitle: 'Chamado 001', hidden: false, remounted: false, maskedAgain: false,
+  });
 });
 
 test('Central: frozen-clock fast assignees preserve deep-link selection through80/260 and cached refresh',async({page})=>{
@@ -422,21 +470,49 @@ test('Central: frozen-clock fast assignees preserve deep-link selection through8
   await expect(central(page).locator('.ticket-list-scroll')).toHaveAttribute('aria-busy','false');await expect(select.locator('option:checked')).toHaveText('Atendente sintético');
 });
 
-test('Central: direct ticket deep-link is masked on first dialog commit without ready-then-remask',async({page})=>{
-  await setup(page);const time=new Date('2026-10-04T12:01:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.getTime()+60_000));
-  await page.evaluate(()=>{
-    const url=new URL(window.location.href);url.searchParams.set('cc_view','list');url.searchParams.set('cc_ticket','1');window.history.replaceState(window.history.state,'',url);
-    const trace:{masks:boolean[];firstName:string|null}={masks:[],firstName:null};Object.assign(window,{__deepLinkDetailStages:trace});
-    new MutationObserver(()=>{const drawer=document.querySelector('.ticket-detail-drawer');if(!drawer)return;const label=drawer.querySelector('.ticket-center-eyebrow .mm-static-loading-text');if(!label)return;const masked=label.getAttribute('data-loading-structure')==='pending';if(trace.firstName===null)trace.firstName=document.getElementById(drawer.getAttribute('aria-labelledby')||'')?.textContent?.trim()||'';if(trace.masks.at(-1)!==masked)trace.masks.push(masked);}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-loading-structure']});
+test('Central: direct ticket deep-link announces the pending request and never masks the ready workspace again', async ({ page }) => {
+  const gate = deferred();
+  const requests = await setup(page, { beforeRead: async url => {
+    if (url.pathname.endsWith('/tickets/1')) await gate.promise;
+  } });
+  await pauseDetailsClock(page);
+  await page.evaluate(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('cc_view', 'list');
+    url.searchParams.set('cc_ticket', '1');
+    window.history.replaceState(window.history.state, '', url);
+    const trace: string[] = [];
+    Object.assign(window, { __detailStages: trace });
+    new MutationObserver(() => {
+      const main = document.querySelector('main.ticket-workspace');
+      if (!main) return;
+      const stage = main.querySelector('.mm-loading-ticket-detail') ? 'loading' : main.querySelector('h1') ? 'ready' : 'empty';
+      if (trace.at(-1) !== stage) trace.push(stage);
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-loading-structure'] });
   });
-  const response=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/organizations/1/tickets/1');
-  await page.locator('.mm-sidebar-item').filter({hasText:'Central de Chamados'}).evaluate(node=>(node as HTMLElement).click());await response;
-  const dialog=page.getByRole('dialog',{name:'Carregando chamado...',exact:true});await expect(dialog).toBeVisible();
-  const states=()=>page.evaluate(()=>(window as typeof window&{__deepLinkDetailStages:{masks:boolean[];firstName:string|null}}).__deepLinkDetailStages);
-  expect(await states()).toEqual({masks:[true],firstName:'Carregando chamado...'});
-  await page.clock.runFor(79);expect((await states()).masks).toEqual([true]);
-  await page.clock.runFor(1);expect((await states()).masks).toEqual([true,false]);
-  await page.clock.runFor(180);await expect(page.getByRole('dialog',{name:'Chamado 001',exact:true})).toBeVisible();expect((await states()).masks).toEqual([true,false]);
+  await page.locator('.mm-sidebar-item').filter({ hasText: 'Central de Chamados' }).evaluate(node => (node as HTMLElement).click());
+  const main = ticketMain(page);
+  const status = main.locator(':scope > [role="status"]');
+  const loading = main.locator('.mm-loading-ticket-detail');
+  const stages = () => page.evaluate(() => Reflect.get(window, '__detailStages'));
+  await expect(loading).toBeVisible();
+  await expect(status).toHaveText('Carregando detalhes do chamado.');
+  await expect(loading.getByText('Solicitante', { exact: true })).toBeVisible();
+  await expect(loading.locator('[data-loading-structure="pending"]')).toHaveCount(0);
+  await expect(main.getByRole('heading', { level: 1 })).toHaveCount(0);
+  expect(await stages()).toEqual(['loading']);
+  expect(requests.filter(url => url.pathname === '/api/organizations/1/tickets/1').map(url => url.searchParams.get('view'))).toEqual(['workspace']);
+  gate.release();
+  await expect(ticketHeading(page, 'Chamado 001')).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await expect(status).toBeEmpty();
+  await page.clock.runFor(80);
+  expect(await stages()).toEqual(['loading', 'ready']);
+  await page.clock.runFor(180);
+  await expect(ticketHeading(page, 'Chamado 001')).toBeVisible();
+  await expect(main).not.toContainText('O acesso ao histórico mudou');
+  expect(requests.filter(url => url.pathname === '/api/organizations/1/tickets/1')).toHaveLength(1);
+  expect(await stages()).toEqual(['loading', 'ready']);
 });
 
 for(const feature of ['documents','tickets'] as const)test(`${feature}: same-region uncached filters and out-of-order replies never replay80/260`,async({page})=>{

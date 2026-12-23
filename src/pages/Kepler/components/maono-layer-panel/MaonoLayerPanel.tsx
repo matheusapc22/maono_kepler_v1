@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { sectorField } from "../maono-map-shell/sector-filters";
+import { toMaonoFilterSnapshot } from "../../integration/keplerBridge";
 
 import type { KeplerCommandResult, MapLayerColumns } from "../../engine-adapter";
 import { useDatasetCsvExport } from "../../engine-adapter/dataset-csv-export.ts";
@@ -23,6 +27,7 @@ import { reorderLayerIdsAtTarget, type LayerDropPosition } from "./layer-drop-or
 import LayerPanelIcon from "./LayerPanelIcon";
 import { useLayerSidebarAccents } from "./useLayerSidebarAccents";
 import PanelSaveAction from "./PanelSaveAction";
+import SectorRemovalDialog from "./SectorRemovalDialog";
 import type { LayerStyleChange } from "./LayerStyleEditor";
 import "./maono-layer-panel.css";
 import "./map-panel-minimal.css";
@@ -38,7 +43,7 @@ type PanelView =
   | { kind: "layer"; layerId: string };
 
 export default function MaonoLayerPanel() {
-  const { context } = useMapPanel();
+  const { context, customMapOverlayEnabled } = useMapPanel();
   const {
     basemap,
     datasets,
@@ -46,6 +51,7 @@ export default function MaonoLayerPanel() {
     filters,
     isLoading,
     layers,
+    visibleDatasetIds,
     selectedLayerId,
   } = useKeplerState();
   const { sidebarAccents, registerLayer } = useLayerSidebarAccents(
@@ -61,6 +67,34 @@ export default function MaonoLayerPanel() {
   const capabilities = context?.capabilities;
   const canViewLayers = capabilities?.viewLayers === true;
   const canViewFilters = capabilities?.viewFilters === true;
+  const territory = useContext(AddDataDockContext)?.selection;
+  const [removal, setRemoval] = useState<{ id: string; selection: NonNullable<typeof territory>["project"] } | null>(null);
+  const sectorLayers = layers.filter(item => item.dataIds.includes(IBGE_ID));
+  // A new mount, permission change or navigation invalidates the question.
+  const removalTarget = removal && capabilities?.removeLayer && canViewLayers &&
+    territory?.project === removal.selection && sectorLayers.length === 1 &&
+    sectorLayers[0].id === removal.id ? sectorLayers[0] : null;
+  useEffect(() => {
+    if (removal && !removalTarget) setRemoval(null);
+  }, [removal, removalTarget]);
+  const remoteId = territory?.mounted || territory?.view.status === "pending" ? IBGE_ID : undefined;
+  const controls = canViewFilters && capabilities?.editFilters ? territory?.controls : null;
+  // Preserve native filter indexes and selections. A shared dataset stays in
+  // the panel as long as at least one of its layers is visible.
+  const visibleIds = new Set(visibleDatasetIds);
+  const allFilters = controls ? [...filters, ...controls.rules.map(toMaonoFilterSnapshot)] : filters;
+  // Spatial filters stay in the engine, but are managed from the map tools.
+  const displayed = allFilters.filter(filter =>
+    !(customMapOverlayEnabled && filter.type === "polygon") &&
+    filter.dataIds.some(id => visibleIds.has(id)),
+  );
+  const filterDatasets = datasets.filter(d => visibleIds.has(d.id)).map(d => d.id !== remoteId ? d : {
+    ...d, fields: controls ? d.fields.flatMap(field => {
+      const spec = sectorField(field.name);
+      if (!spec || controls.rules.some(rule => rule.index === spec.index)) return [];
+      return [{ ...field, filterType: spec.type }];
+    }) : [],
+  });
   const canInspect = capabilities?.inspectLayer === true;
   const canRename = capabilities?.editLayers === true;
   const canEditStructure = capabilities?.editLayers === true;
@@ -215,6 +249,10 @@ export default function MaonoLayerPanel() {
   }
 
   function removeLayer(layer: MaonoLayerSnapshot) {
+    if (territory && sectorLayers.length === 1 && sectorLayers[0].id === layer.id) {
+      setRemoval({ id: layer.id, selection: territory.readProject() });
+      return;
+    }
     if (
       !window.confirm(
         `Remover a camada “${layer.label}”? Esta alteração será efetivada ao salvar o mapa.`,
@@ -223,6 +261,10 @@ export default function MaonoLayerPanel() {
       return;
     }
 
+    commitLayerRemoval(layer);
+  }
+
+  function commitLayerRemoval(layer: MaonoLayerSnapshot) {
     if (applyCommand(controller.removeLayer(layer.id), "Camada removida.")) {
       if (view.kind === "layer" && view.layerId === layer.id) {
         setView({ kind: "list" });
@@ -353,6 +395,9 @@ export default function MaonoLayerPanel() {
   }
 
   function addFilter(dataId: string, fieldName: string) {
+    if (dataId === remoteId) {
+      return controls?.create(fieldName) ?? null;
+    }
     const result = controller.addFilter(dataId);
     if (!applyCommand(result, "Filtro adicionado.")) return null;
     if (!result.ok || result.value?.index === undefined) return null;
@@ -435,7 +480,7 @@ export default function MaonoLayerPanel() {
               role="tab"
             >
               <LayerPanelIcon name="filter" />
-              Filtros <span>{filters.length}</span>
+              Filtros <span>{displayed.length}</span>
             </button>
           ) : null}
         </nav>
@@ -485,9 +530,9 @@ export default function MaonoLayerPanel() {
               datasets={datasets}
               canToggle={Boolean(capabilities?.toggleLayerVisibility)}
               canRename={canRename}
-              canDuplicate={Boolean(capabilities?.duplicateLayer)}
+              canDuplicate={Boolean(capabilities?.duplicateLayer) && !activeLayer.dataIds.includes(IBGE_ID)}
               canRemove={Boolean(capabilities?.removeLayer)}
-              canExport={activeLayer.dataIds.length === 1}
+              canExport={activeLayer.dataIds.length === 1 && activeLayer.dataIds[0] !== IBGE_ID}
               canEditStructure={canEditStructure}
               canEditStyle={canEditStyle}
               layerBlending={basemap.blending.layers}
@@ -527,7 +572,7 @@ export default function MaonoLayerPanel() {
                 </label>
                 {capabilities?.createLayer ? (
                   <AddLayerMenu
-                    datasets={datasets}
+                    datasets={datasets.filter((dataset) => dataset.id !== IBGE_ID)}
                     onCreate={createLayer}
                     onImport={openDataImport}
                   />
@@ -567,25 +612,26 @@ export default function MaonoLayerPanel() {
           aria-labelledby="maono-filters-tab"
         >
           <FilterPanel
-            filters={filters}
+            filters={displayed}
             sidebarAccents={sidebarAccents}
-            datasets={datasets}
+            datasets={filterDatasets}
+            remoteId={remoteId}
             editable={Boolean(capabilities?.editFilters)}
             onAdd={addFilter}
             onBindField={(index, dataId, fieldName) =>
-              applyCommand(
+              index >= 0 && dataId !== remoteId && applyCommand(
                 controller.bindFilterField(index, dataId, fieldName),
                 "Propriedade do filtro atualizada.",
               )
             }
             onRemove={(index) =>
-              applyCommand(controller.removeFilter(index), "Filtro removido.")
+              index < 0 ? controls?.remove(index) : applyCommand(controller.removeFilter(index), "Filtro removido.")
             }
             onChangeValue={(index, value) =>
-              applyCommand(controller.setFilterValue(index, value))
+              index < 0 ? controls?.change(index, value) : applyCommand(controller.setFilterValue(index, value))
             }
             onToggleEnabled={(index, enabled) =>
-              applyCommand(controller.setFilterEnabled(index, enabled))
+              index < 0 ? controls?.toggle(index, enabled) : applyCommand(controller.setFilterEnabled(index, enabled))
             }
             onFocusResults={() => applyCommand(controller.fitFilteredData())}
             onExportCsv={exportCsv}
@@ -594,6 +640,18 @@ export default function MaonoLayerPanel() {
       ) : null}
 
       <PanelSaveAction />
+      {removalTarget && removal && (
+        <SectorRemovalDialog
+          label={removalTarget.label}
+          onCancel={() => setRemoval(null)}
+          onConfirm={() => {
+            setRemoval(null);
+            if (!document.hidden && territory?.readProject() === removal.selection) {
+              commitLayerRemoval(removalTarget);
+            }
+          }}
+        />
+      )}
     </aside>
   );
 }

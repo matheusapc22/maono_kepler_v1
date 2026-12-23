@@ -11,6 +11,27 @@ import { assertUsersAccessPreserved } from "./helpers/users-access-preservation.
 import { restoreLintModuleExtraction } from "./helpers/lint-module-extraction-preservation.mjs";
 const root = new URL("../", import.meta.url);
 const read = path => readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, "\n");
+// Reverse the exact IBGE delta before checking both historical hashes. Any
+// change inside a delta fails the one-match assertion, any change outside
+// it still has to pass the original consumer and JSX fingerprints.
+const ibgePanel = JSON.parse(read("tests/fixtures/maono-ibge-panel-preservation.json"));
+assert.equal(ibgePanel.base, "839b8acd948344d5951e8d7c62e25232fdaa12f4");
+const nationalPanel = JSON.parse(read("tests/fixtures/maono-biblioteca-national-preservation.json"));
+assert.equal(nationalPanel.base,"b486b56672241f091c7225e3bd09279255f40388");
+function restoreNationalPanel(path, source) {
+  for(const {before,after} of [...(nationalPanel.changes[path]??[])].reverse()) {
+    assert.equal(source.split(after).length,2,"exact national panel delta: "+path);
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
+function restoreIbgePanel(path, source) {
+  for (const { before, after } of [...(ibgePanel.changes[path] ?? [])].reverse()) {
+    assert.equal(source.split(after).length, 2, "exact IBGE panel change in " + path + " · " + after.trim().slice(0, 60));
+    source = source.replace(after, () => before);
+  }
+  return source;
+}
 // These consumers were migrated mechanically from merged PR #221, be531dea.
 // Hashing the reversed presentation extraction protects all option/API/permission
 // logic, rather than accepting altered business logic as a visual change.
@@ -167,13 +188,24 @@ const consumers = {
 };
 for (const [path, contract] of Object.entries(consumers)) {
   test(`shared selector preserves all consumer logic: ${path}`, () => {
-    const source = restoreAdminProjectsProgressiveLoading(path, restoreTicketDocumentsProgressiveLoading(path, restoreTicketOptionalProgressiveLoading(path, restoreLintModuleExtraction(path, read(path)))));
-    assert.equal((source.match(/<MaonoSelect\b/g) || []).length, contract.controls);
+    const actual = read(path);
+    assert.equal((actual.match(/<MaonoSelect\b/g) || []).length, contract.controls);
+    const source = restoreAdminProjectsProgressiveLoading(path, restoreTicketDocumentsProgressiveLoading(path, restoreTicketOptionalProgressiveLoading(path, restoreLintModuleExtraction(path, restoreIbgePanel(path, restoreNationalPanel(path, actual))))));
     if (contract.selectorsSha256) assert.equal(createHash("sha256").update(maonoSelectDeclarations(source)).digest("hex"), contract.selectorsSha256);
     if (contract.preserve) contract.preserve(source);
     else assert.equal(createHash("sha256").update(restoreMaonoSelect(contract.restore ? contract.restore(source) : source)).digest("hex"), contract.sha256);
   });
 }
+test("IBGE labels preserve field keys and the sector dataset cannot be rebound to a local layer", () => {
+  const panel = "src/pages/Kepler/components/maono-layer-panel/";
+  assert.match(maonoSelectDeclarations(read(panel + "LayerStyleEditor.tsx")),
+    /value=\{candidate\.name\}>\s*\{sectorLabels \? sectorField\(candidate\.name\)\?\.label : candidate\.name\}/);
+  assert.match(maonoSelectDeclarations(read(panel + "FilterPanel.tsx")),
+    /value=\{field\.name\}>\s*\{addDatasetId === remoteId \? sectorField\(field\.name\)\?\.label : field\.name\}/);
+  assert.match(maonoSelectDeclarations(read(panel + "LayerInspector.tsx")),
+    /datasets\.filter\(\(candidate\) => candidate\.id !== IBGE_ID\)\.map/);
+  assert.match(read(panel + "FilterDetailView.tsx"), /canEdit && !remote \? \(\s*<div className="maono-filter-binding">/);
+});
 function files(directory) {
   return readdirSync(new URL(directory, root), { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(`${directory}/${entry.name}`) : [`${directory}/${entry.name}`]);
 }

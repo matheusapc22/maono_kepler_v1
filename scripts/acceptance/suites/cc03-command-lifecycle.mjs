@@ -102,7 +102,24 @@ export async function run(ctx) {
   await resources.command(`/events/${original.id}/corrections`, { reason: 'Correção fictícia.', correction: 'Complemento sintético sem apagar o evento.' });
   const afterCorrection = await resources.read();
   check(JSON.stringify(afterCorrection.events.find(event => event.id === original.id)) === JSON.stringify(original), 'Evento original alterado.');
-  check(afterCorrection.events.some(event => event.type === 'ticket.event.corrected' && Number(event.metadata?.eventId) === original.id), 'Correção não vinculada ao original.');
+  if (ctx.readCc03Correction) {
+    // The synthetic SQLite harness can verify the exact link without
+    // leaking the correction's metadata back into the HTTP response.
+    const previousIds = new Set(beforeCorrection.events.map(event => event.id));
+    const added = afterCorrection.events.filter(event => !previousIds.has(event.id));
+    const [correction] = added;
+    check(added.length === 1 && correction.type === 'ticket.event.corrected' &&
+      Number.isSafeInteger(correction.id) && correction.id > 0 && correction.actor?.id === QA_IDS.manager,
+      'Evento de correção não comprovado.');
+    check(JSON.stringify(correction.metadata) === '{}', 'Metadados da correção expostos no histórico.');
+    const ticketId = first.body.ticket.id;
+    const proof = await ctx.readCc03Correction(ctx.organizationId, ticketId, correction.id);
+    check(proof?.organizationId === ctx.organizationId && proof.ticketId === ticketId &&
+      proof.id === correction.id && proof.correctsEventId === original.id && proof.metadataEventId === original.id,
+      'Correção não vinculada ao original.');
+  } else {
+    check(afterCorrection.events.some(event => event.type === 'ticket.event.corrected' && Number(event.metadata?.eventId) === original.id), 'Correção não vinculada ao original.');
+  }
   await resources.command('/transitions', { status: 'closed', closure: closure() });
   check((await resources.read()).closureHistory?.length === 2, 'Duas conclusões não preservadas.');
   ctx.record('CC03-CORRECTION', 'PASS', { originalPreserved: true, correctionLinked: true, closedCycles: 2 });

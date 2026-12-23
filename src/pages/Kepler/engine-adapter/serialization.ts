@@ -1,3 +1,5 @@
+import { IBGE_ID, hasIbge } from "../components/maono-map-shell/ibge-id.ts";
+import { ibgeLayerRevision } from "../components/maono-map-shell/project-presentation.ts";
 import { collectionToArray, readValue } from "./selectors.ts";
 
 type JsonPrimitive = string | number | boolean | null;
@@ -109,14 +111,25 @@ function datasetRevision(datasets: unknown) {
     .sort((left, right) => left.id.localeCompare(right.id));
 }
 
-export function createKeplerRevisionPayload(mapState: unknown) {
+export function createKeplerRevisionPayload(mapState: unknown, territoryKey: string | null = null) {
   const visState = readValue(mapState, "visState");
   const mapStyle = readValue(mapState, "mapStyle");
   const viewport = readValue(mapState, "mapState");
 
+  const remote = hasIbge(readValue(visState, "datasets"));
+  const legend = readValue(readValue(readValue(mapState, "uiState"), "mapControls"), "mapLegend");
+  const settings = readValue(legend, "settings");
   return {
+    ...(territoryKey !== null ? { territoryKey } : {}),
+    ...(remote ? {
+      splitMaps: readValue(visState, "splitMaps"),
+      views: ["isSplit", "isViewportSynced", "isZoomLocked", "splitMapViewports", "dragRotate"].map(k => readValue(viewport, k)),
+      legend: [readValue(legend, "active"), readValue(settings, "position"), readValue(settings, "contentHeight")],
+      backgroundColor: readValue(mapStyle, "backgroundColor"),
+    } : {}),
     layers: collectionToArray<unknown>(readValue(visState, "layers")).map(
-      (layer) => ({
+      (layer) => remote && readValue(readValue(layer, "config"), "dataId") === IBGE_ID
+        ? ibgeLayerRevision(layer) : ({
         id: readValue(layer, "id") ?? null,
         type: readValue(layer, "type") ?? null,
         config: readValue(layer, "config") ?? null,
@@ -128,7 +141,7 @@ export function createKeplerRevisionPayload(mapState: unknown) {
     interactionConfig: readValue(visState, "interactionConfig") ?? null,
     layerBlending: readValue(visState, "layerBlending") ?? null,
     overlayBlending: readValue(visState, "overlayBlending") ?? null,
-    datasets: datasetRevision(readValue(visState, "datasets")),
+    datasets: datasetRevision(readValue(visState, "datasets")).filter(dataset => !remote || dataset.id !== IBGE_ID),
     viewport: {
       longitude: readValue(viewport, "longitude") ?? null,
       latitude: readValue(viewport, "latitude") ?? null,
@@ -150,12 +163,12 @@ export function createKeplerRevisionPayload(mapState: unknown) {
   };
 }
 
-export function serializeKeplerRevision(mapState: unknown) {
-  return stableStringify(createKeplerRevisionPayload(mapState));
+export function serializeKeplerRevision(mapState: unknown, territoryKey: string | null = null) {
+  return stableStringify(createKeplerRevisionPayload(mapState, territoryKey));
 }
 
-export function hashKeplerRevision(mapState: unknown) {
-  const serialized = serializeKeplerRevision(mapState);
+export function hashKeplerRevision(mapState: unknown, territoryKey: string | null = null) {
+  const serialized = serializeKeplerRevision(mapState, territoryKey);
   let hash = 0x811c9dc5;
 
   for (let index = 0; index < serialized.length; index += 1) {

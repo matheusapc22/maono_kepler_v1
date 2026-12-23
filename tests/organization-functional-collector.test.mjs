@@ -107,6 +107,19 @@ test('actor change is rejected before subsequent organization reads and invalida
   await assert.rejects(h.api.export(), /ORG_COLLECTOR_INVALIDATED/);
 });
 
+test('same actor switching the active organization cannot reuse the Admin history scope', async () => {
+  let activeId = 11;
+  const h = harness({ handler: (url, _request, normal) => url.pathname === '/api/session'
+    ? new Response(JSON.stringify({ authenticated: true, user: { id: 7, role: 'super_admin' }, activeOrganization: { id: activeId } }),
+      { headers: { 'Content-Type': 'application/json' } }) : normal(url.pathname) });
+  await h.api.start(options());
+  const count = h.events.length;
+  activeId = 12;
+  await assert.rejects(h.api.capture(), /ORG_SESSION_CHANGED/);
+  assert.equal(h.events.length, count + 1);
+  await assert.rejects(h.api.export(), /ORG_COLLECTOR_INVALIDATED/);
+});
+
 test('foreign origin and diagnostic mutation cases are rejected without any request', async () => {
   const foreign = harness({ origin: 'https://unrelated.example' });
   await assert.rejects(foreign.api.start(options()), /ORG_COLLECTOR_START_FORBIDDEN/); assert.equal(foreign.events.length, 0);

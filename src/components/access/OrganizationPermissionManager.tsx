@@ -169,8 +169,12 @@ function PermissionDialog({
 
   useEffect(() => {
     mounted.current = true;
-    void load();
+    // The initial StrictMode mount can be retired before it owns the dialog.
+    // Keep its cleanup from issuing a second pair of permission reads.
+    let active = true;
+    queueMicrotask(() => { if (active) void load(); });
     return () => {
+      active = false;
       mounted.current = false;
       inFlight.current?.abort();
       inFlight.current = null;

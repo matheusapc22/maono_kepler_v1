@@ -1,5 +1,17 @@
 import type { MapFilterHistogramBin } from "./types.ts";
 
+// A remote reader belongs to one authorized selection of one dataset.
+// Each request excludes the field's own rule and returns equally spaced
+// intervals, including empty intervals. The last upper bound is inclusive.
+export type LibraryDistribution = {
+  total: number;
+  bins: { min: number; max: number; count: number }[];
+};
+export type LibraryHistogramReader = {
+  unitNames?: readonly [string, string];
+  histogram(field: string, signal: AbortSignal): Promise<LibraryDistribution>;
+};
+
 export type MapHistogramAxisScale = "linear" | "log-shifted" | "time";
 
 export type MapHistogramStrategy =

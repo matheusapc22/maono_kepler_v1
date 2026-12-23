@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { matchesProject } from "./project-receipt.ts";
+import { hasStoredTerritory } from "../components/maono-map-shell/project-composition";
+import { LAB_SAVE_ENABLED } from "../components/maono-map-shell/project-save-client";
+import { AddDataDockContext } from "../components/maono-map-shell/AddDataDockContext";
+import type { CatalogMapLoad } from "../components/maono-map-shell/catalog-return";
+import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { connect, useStore } from "react-redux";
 import { useLocation, useParams } from "react-router";
@@ -122,6 +127,7 @@ async function loadProjectConfig(
   },
   signal: AbortSignal,
   readOnly: boolean,
+  onIdentity: (value: CatalogMapLoad) => void,
 ) {
   dispatch(toggleModal(null));
   dispatch(setLoadingMapStatus(true));
@@ -142,9 +148,23 @@ async function loadProjectConfig(
       schemaVersion: loaded.schemaVersion,
     };
     updateActiveMapLoadTraceContext(traceContext);
-
+    throwIfLoadAborted(signal);
     const savedConfig = loaded.config;
     validateSavedKeplerConfig(savedConfig);
+    const identity: CatalogMapLoad = { slug: projectSlug, projectId: loaded.projectId, revision: loaded.revision };
+    if (LAB_SAVE_ENABLED && !changeRequestId && !readOnly) {
+      const receipt = "verifiedLab" in loaded ? loaded.verifiedLab : undefined;
+      const lab = hasStoredTerritory((savedConfig as any)?.maono);
+      if (receipt && !lab) throw new Error("A referência do IBGE não corresponde ao recibo do projeto.");
+      // Older projects can predate the receipt protocol. Allow local viewing
+      // only. Never create a catalog selection from unverified extensions.
+      if (lab && !receipt) identity.unverifiedTerritory = true;
+      if (receipt && lab) {
+        identity.savedConfig = savedConfig;
+        identity.organizationId = receipt.organizationId;
+      }
+    }
+    onIdentity(identity);
     recordMapLoadEvent("CONFIG_VALIDATED", traceContext);
 
     if (changeRequestId && "review" in loaded) {
@@ -167,6 +187,7 @@ async function loadProjectConfig(
       await yieldToBrowser(signal);
     }
 
+    throwIfLoadAborted(signal);
     const loadedConfig = hydrateSavedKeplerConfig(savedConfig, {
       featureEnabled: POINT_CLUSTERING_FEATURE_ENABLED,
     });
@@ -201,7 +222,7 @@ async function loadProjectConfig(
       signal,
     });
   } finally {
-    dispatch(setLoadingMapStatus(false));
+    if (!signal.aborted) dispatch(setLoadingMapStatus(false));
   }
 }
 
@@ -222,6 +243,7 @@ const MapUrlLoader = connectStore(
     const { context, customMapShellEnabled } = useMapPanel();
     const location = useLocation();
     const store = useStore();
+    const onMapLoaded = useContext(AddDataDockContext)?.onMapLoaded;
     const loadedProjectRef = useRef<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [retryToken, setRetryToken] = useState(0);
@@ -255,10 +277,16 @@ const MapUrlLoader = connectStore(
         return;
       }
 
+      // A route change can render once with the previous draft context. Wait for
+      // the authorized project before reading its configuration.
+      if (context?.mode === "create" || context?.project?.slug !== projectSlug) return;
+
       const contextKey = [
         projectSlug,
         changeRequestId ?? "head",
         context?.organization?.id ?? "none",
+        context.project.id,
+        context.project.configRevision ?? "none",
         context?.version ?? 0,
         context?.mode ?? "unknown",
         retryToken,
@@ -271,6 +299,11 @@ const MapUrlLoader = connectStore(
       setError(null);
       setLoadCycleComplete(false);
 
+      let identity: CatalogMapLoad | undefined;
+      function ready() {
+        setLoadCycleComplete(true);
+        if (identity && !changeRequestId) onMapLoaded?.(identity);
+      }
       void loadProjectConfig(
         projectSlug,
         changeRequestId,
@@ -278,10 +311,17 @@ const MapUrlLoader = connectStore(
         store,
         controller.signal,
         context?.mode === "viewer" || Boolean(changeRequestId),
+        (value) => {
+          if (value.savedConfig && !matchesProject({
+            projectId: Number(value.projectId), revision: Number(value.revision), organizationId: Number(value.organizationId),
+          }, projectSlug, context.organization?.id, context.project, context.version))
+            throw new Error("A organização, o projeto ou a revisão mudou antes da abertura.");
+          identity = value;
+        },
       )
         .then(() => {
           if (!controller.signal.aborted) {
-            setLoadCycleComplete(true);
+            ready();
           }
         })
         .catch(async (err) => {
@@ -303,7 +343,7 @@ const MapUrlLoader = connectStore(
           if (recovered) {
             setError(null);
             dispatch(setLoadingMapStatus(false));
-            setLoadCycleComplete(true);
+            ready();
             return;
           }
         }
@@ -342,6 +382,8 @@ const MapUrlLoader = connectStore(
       });
 
       return () => {
+        loadedProjectRef.current = null;
+        onMapLoaded?.(null);
         controller.abort(
           new DOMException("Carregamento cancelado pela navegação.", "AbortError"),
         );
@@ -352,10 +394,13 @@ const MapUrlLoader = connectStore(
       changeRequestId,
       context?.mode,
       context?.organization?.id,
+      context?.project?.id,
+      context?.project?.configRevision,
       context?.version,
       dispatch,
       projectSlug,
       retryToken,
+      onMapLoaded,
       store,
     ]);
 

@@ -53,7 +53,12 @@ test('only the floating Requests shortcut is removed; review, inbox and mutation
   assert.match(runtime, /<PointFromPinWorkflow \/>/);
   assert.match(read('src/Routes.tsx'), /path="\/projects\/:projectSlug\/requests"/);
   assert.match(read('src/pages/Kepler/change-requests/ChangeRequestReviewPage.tsx'), /encodeURIComponent\(projectSlug\)\}\/requests/);
-  assert.match(read('src/pages/Projects/components/TicketChanges.tsx'), /item\.reviewUrl \? <a href=\{item\.reviewUrl\}>Abrir revisão/);
+  const changes = read('src/pages/Projects/components/TicketChanges.tsx');
+  assert.match(changes, /if \(!item\.canReview \|\| !item\.reviewUrl \|\| item\.domain !== "map_project"\) return null/);
+  assert.match(changes, /new URL\(item\.reviewUrl, location\.origin\)[\s\S]*?url\.origin !== location\.origin[\s\S]*?return null;\s*return url\.pathname;/);
+  assert.match(changes, /const link = reviewLink\(item\)/);
+  assert.match(changes, /link && <a href=\{link\} target="_blank" rel="noopener noreferrer">Abrir revisão<\/a>/);
+  assert.doesNotMatch(changes, /href=\{item\.reviewUrl\}/);
 });
 
 test('notice browser regression uses compiled route gate and is excluded from Vite dev', () => {

@@ -1,0 +1,115 @@
+{
+  "base": "b486b56672241f091c7225e3bd09279255f40388",
+  "changes": {
+    "src/pages/Kepler/components/maono-layer-panel/LayerStyleEditor.tsx": [
+      {
+        "before": "import { opacityToPercent, percentToOpacity } from \"./numeric-control.ts\";\nimport { IBGE_ID } from \"../maono-map-shell/ibge-id\";\nimport { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { SectorColor, SectorRamp, ThinStroke } from \"./SectorAppearance\";\nimport { supportsQuintiles } from \"../maono-map-shell/sector-classes.ts\";\n\nconst COLOR_SCALE_LABELS: Record<MapColorScale, string> = {\n  quantile: \"Quantile (distribuição)\",\n  quantize: \"Quantize (intervalos iguais)\",\n  linear: \"Linear (contínua)\",\n  sqrt: \"Raiz quadrada\",\n  log: \"Logarítmica\",",
+        "after": "import { opacityToPercent, percentToOpacity } from \"./numeric-control.ts\";\nimport { IBGE_ID } from \"../maono-map-shell/ibge-id\";\nimport { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { ClassRamp, SectorColor, SectorRamp, ThinStroke } from \"./SectorAppearance\";\nimport { supportsQuintiles } from \"../maono-map-shell/sector-classes.ts\";\n\nconst COLOR_SCALE_LABELS: Record<MapColorScale, string> = {\n  quantile: \"Quintis\",\n  quantize: \"Intervalos iguais\",\n  linear: \"Linear (contínua)\",\n  sqrt: \"Raiz quadrada\",\n  log: \"Logarítmica\","
+      },
+      {
+        "before": "}\n\nfunction ColorScaleControl({\n  field,\n  scale,\n  paletteId,",
+        "after": "}\n\nfunction ColorScaleControl({\n  view,\n  remote = false,\n  field,\n  scale,\n  paletteId,"
+      },
+      {
+        "before": "  onScaleChange,\n  onPaletteChange,\n}: {\n  field: string | null;\n  scale: MapColorScale | null;\n  paletteId: string | null;",
+        "after": "  onScaleChange,\n  onPaletteChange,\n}: {\n  view?: MaonoLayerSnapshot[\"style\"][\"colorView\"];\n  remote?: boolean;\n  field: string | null;\n  scale: MapColorScale | null;\n  paletteId: string | null;"
+      },
+      {
+        "before": "  onPaletteChange: (value: MapPaletteSelection) => void;\n}) {\n  const selectedField = fields.find((candidate) => candidate.name === field) ?? null;\n  const scales = scalesForField(selectedField);\n  const effectiveScale =\n    scale && scales.includes(scale) ? scale : scales[0] ?? \"quantile\";\n  const activePalette =",
+        "after": "  onPaletteChange: (value: MapPaletteSelection) => void;\n}) {\n  const selectedField = fields.find((candidate) => candidate.name === field) ?? null;\n  const scales = scalesForField(selectedField).filter(s => !remote || s === \"quantize\" || s === \"quantile\");\n  const effectiveScale =\n    scale && scales.includes(scale) ? scale : scales[0] ?? \"quantile\";\n  const activePalette ="
+      },
+      {
+        "before": "        </label>\n      ) : null}\n\n      <PalettePicker\n        paletteId={paletteId}\n        colors={activePalette}",
+        "after": "        </label>\n      ) : null}\n\n      {!paletteOnly && field && view && <ClassRamp view={view} />}\n      <PalettePicker\n        paletteId={paletteId}\n        colors={activePalette}"
+      },
+      {
+        "before": "  const theme = sectors && style.colorField\n    ? sectorPalette(style.colorPalette, style.colorPaletteReversed)\n    : null;\n  const colorFields = sectors ? fields.filter(isIbgeColorField) : fields;\n  const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? \"\")\n    ? (layerBlending as MapLayerBlendingMode)\n    : \"normal\";",
+        "after": "  const theme = sectors && style.colorField\n    ? sectorPalette(style.colorPalette, style.colorPaletteReversed)\n    : null;\n  const colorFields = sectors ? fields.filter(isIbgeColorField) :\n    style.libraryColorFields ? fields.filter(f => style.libraryColorFields?.includes(f.name)) : fields;\n  const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? \"\")\n    ? (layerBlending as MapLayerBlendingMode)\n    : \"normal\";"
+      },
+      {
+        "before": "                  ) : (\n                    <button type=\"button\" className=\"maono-sector-action\"\n                      onClick={() => onChange({kind: \"fillScale\", value: \"quantize\"})}>\n                      Usar intervalos iguais da base completa\n                    </button>\n                  )}\n                  <div className=\"maono-style-inline-heading maono-sector-direction\">",
+        "after": "                  ) : (\n                    <button type=\"button\" className=\"maono-sector-action\"\n                      onClick={() => onChange({kind: \"fillScale\", value: \"quantize\"})}>\n                      Usar intervalos iguais\n                    </button>\n                  )}\n                  <div className=\"maono-style-inline-heading maono-sector-direction\">"
+      },
+      {
+        "before": "                </>\n              ) : (\n              <ColorScaleControl\n                field={style.colorField}\n                scale={style.colorScale}\n                paletteId={style.colorPaletteId}",
+        "after": "                </>\n              ) : (\n              <ColorScaleControl\n                view={style.colorView}\n                remote={Boolean(style.libraryColorFields)}\n                field={style.colorField}\n                scale={style.colorScale}\n                paletteId={style.colorPaletteId}"
+      },
+      {
+        "before": "\n                  {style.strokeColorField && !sectors ? (\n                    <ColorScaleControl\n                      field={style.strokeColorField}\n                      scale={style.strokeColorScale}\n                      paletteId={style.strokeColorPaletteId}",
+        "after": "\n                  {style.strokeColorField && !sectors ? (\n                    <ColorScaleControl\n                      view={style.strokeColorView}\n                      field={style.strokeColorField}\n                      scale={style.strokeColorScale}\n                      paletteId={style.strokeColorPaletteId}"
+      }
+    ],
+    "src/pages/Kepler/components/maono-layer-panel/FilterDetailView.tsx": [
+      {
+        "before": "\ntype Props = {\n  inline?: boolean;\n  filter: MaonoFilterSnapshot;\n  datasets: MaonoDatasetSnapshot[];\n  editable: boolean;",
+        "after": "\ntype Props = {\n  inline?: boolean;\n  activeUFs?: readonly string[];\n  filter: MaonoFilterSnapshot;\n  datasets: MaonoDatasetSnapshot[];\n  editable: boolean;"
+      },
+      {
+        "before": "\nexport default function FilterDetailView({\n  inline = false,\n  filter,\n  datasets,\n  editable,",
+        "after": "\nexport default function FilterDetailView({\n  inline = false,\n  activeUFs,\n  filter,\n  datasets,\n  editable,"
+      },
+      {
+        "before": "  onFocusResults,\n  onExportCsv,\n}: Props) {\n  const datasetId = filter.dataIds[0] ?? \"\";\n  const dataset = datasets.find((item) => item.id === datasetId) ?? null;\n  const fieldName = filter.fieldNames[0] ?? \"\";\n  const fields = dataset ? filterableDatasetFields(dataset.fields) : [];\n  const filterableDatasets = datasets.filter(\n    (candidate) => firstFilterableField(candidate) !== null,",
+        "after": "  onFocusResults,\n  onExportCsv,\n}: Props) {\n  // A synchronized filter may list a hidden dataset first. Use only a\n  // visible binding for its details and CSV export.\n  const binding = filter.dataIds.findIndex(id => datasets.some(item => item.id === id));\n  const datasetId = filter.dataIds[binding] ?? \"\";\n  const dataset = datasets.find((item) => item.id === datasetId) ?? null;\n  const fieldName = filter.fieldNames[binding] ?? filter.fieldNames[0] ?? \"\";\n  const fields = dataset ? filterableDatasetFields(dataset.fields) : [];\n  const filterableDatasets = datasets.filter(\n    (candidate) => firstFilterableField(candidate) !== null,"
+      },
+      {
+        "before": "          </header>\n          <FilterValueEditor\n            filter={filter}\n            editable={editable}\n            onChange={(value) => onChangeValue(filter.index, value)}\n          />",
+        "after": "          </header>\n          <FilterValueEditor\n            filter={filter}\n            activeUFs={activeUFs}\n            editable={editable}\n            onChange={(value) => onChangeValue(filter.index, value)}\n          />"
+      }
+    ],
+    "src/pages/Kepler/components/maono-layer-panel/FilterPanel.tsx": [
+      {
+        "before": "import { WebMercatorViewport } from \"@deck.gl/core\";\nimport { MaonoSelect } from \"../../../../components/selection/MaonoSelect\";\nimport { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { AddDataDockContext } from \"../maono-map-shell/AddDataDockContext\";\nimport { useContext, useEffect, useId, useMemo, useRef, useState } from \"react\";\n",
+        "after": "import { MaonoSelect } from \"../../../../components/selection/MaonoSelect\";\nimport { sectorField } from \"../maono-map-shell/sector-filters\";\nimport { municipalitiesOutsideStates } from \"../maono-map-shell/territory-filters\";\nimport { AddDataDockContext } from \"../maono-map-shell/AddDataDockContext\";\nimport { useContext, useEffect, useId, useMemo, useRef, useState } from \"react\";\n"
+      },
+      {
+        "before": "} from \"../../integration/keplerBridge.ts\";\nimport FilterDetailView from \"./FilterDetailView.tsx\";\nimport FilterRow from \"./FilterRow.tsx\";\nimport SectorAreaEditor from \"./SectorAreaEditor\";\nimport SectorTable from \"./SectorTable.tsx\";\nimport LayerPanelIcon from \"./LayerPanelIcon.tsx\";\nimport { filterableDatasetFields } from \"./filters/filter-utils.ts\";\nimport { buildFilterGroups } from \"./filters/filter-groups.ts\";",
+        "after": "} from \"../../integration/keplerBridge.ts\";\nimport FilterDetailView from \"./FilterDetailView.tsx\";\nimport FilterRow from \"./FilterRow.tsx\";\nimport LayerPanelIcon from \"./LayerPanelIcon.tsx\";\nimport { filterableDatasetFields } from \"./filters/filter-utils.ts\";\nimport { buildFilterGroups } from \"./filters/filter-groups.ts\";"
+      },
+      {
+        "before": "type Props = {\n  filters: MaonoFilterSnapshot[];\n  remoteId?: string;\n  viewport?: ReturnType<typeof useKeplerState>[\"viewport\"];\n  datasets: MaonoDatasetSnapshot[];\n  sidebarAccents: LayerSidebarAccents;\n  editable: boolean;",
+        "after": "type Props = {\n  filters: MaonoFilterSnapshot[];\n  remoteId?: string;\n  datasets: MaonoDatasetSnapshot[];\n  sidebarAccents: LayerSidebarAccents;\n  editable: boolean;"
+      },
+      {
+        "before": "  onChangeValue: (index: number, value: unknown) => void;\n  onToggleEnabled: (index: number, enabled: boolean) => void;\n  onFocusResults: () => void;\n  onFocusSectors?: () => void;\n  onExportCsv: (datasetId: string, label: string) => void;\n};\n",
+        "after": "  onChangeValue: (index: number, value: unknown) => void;\n  onToggleEnabled: (index: number, enabled: boolean) => void;\n  onFocusResults: () => void;\n  onExportCsv: (datasetId: string, label: string) => void;\n};\n"
+      },
+      {
+        "before": "export default function FilterPanel({\n  filters,\n  remoteId,\n  viewport,\n  datasets,\n  sidebarAccents,\n  editable,",
+        "after": "export default function FilterPanel({\n  filters,\n  remoteId,\n  datasets,\n  sidebarAccents,\n  editable,"
+      },
+      {
+        "before": "  onChangeValue,\n  onToggleEnabled,\n  onFocusResults,\n  onFocusSectors,\n  onExportCsv,\n}: Props) {\n  const { layers } = useKeplerState();\n  const territory = useContext(AddDataDockContext)?.selection;\n  const state = territory?.view;\n  const totals = state?.status === \"ready\" ? state.value.summary : null;\n  const visible = layers.some(layer => layer.isVisible && layer.dataIds.includes(remoteId ?? \"\"));\n  const extent = state?.status === \"ready\" ? state.value.metadata.bounds : null;\n  // No tile callback is guaranteed when the camera leaves the dataset extent.\n  const outside = useMemo(() => {\n    if (!extent || !viewport || !(viewport.height > 0 && viewport.width > 0)) return false;\n    const map = new WebMercatorViewport(viewport);\n    const corners = [0, viewport.width].flatMap(x =>\n      [0, viewport.height].map(y => map.unproject([x, y])));\n    const lng = corners.map(p => p[0]);\n    const lat = corners.map(p => p[1]);\n    const w = Math.min(...lng), e = Math.max(...lng), s = Math.min(...lat), n = Math.max(...lat);\n    return n < extent[1] || s > extent[3] || e < extent[0] || w > extent[2];\n  }, [extent, viewport]);\n  const groupIdPrefix = useId();\n  const previousSelectedGroupKey = useRef<string | null>(null);\n  const filterableDatasets = useMemo(",
+        "after": "  onChangeValue,\n  onToggleEnabled,\n  onFocusResults,\n  onExportCsv,\n}: Props) {\n  const { layers } = useKeplerState();\n  const territory = useContext(AddDataDockContext)?.selection;\n  // While a new query draws, the current controls already contain the edited UFs.\n  const stateValues = territory?.controls?.rules.find(rule => rule.enabled && rule.fieldName === \"uf\")?.value;\n  const activeUFs = Array.isArray(stateValues) && stateValues.length ? stateValues : undefined;\n  const state = territory?.view;\n  const showSectors = territory?.mounted && layers.some(layer =>\n    layer.isVisible && layer.dataIds.includes(remoteId ?? \"\"),\n  );\n  const groupIdPrefix = useId();\n  const previousSelectedGroupKey = useRef<string | null>(null);\n  const filterableDatasets = useMemo("
+      },
+      {
+        "before": "    <section className=\"maono-filter-panel\">\n      {!editable ? <span hidden>consulta em somente leitura</span> : null}\n      <header className=\"maono-layer-panel__toolbar maono-filter-panel__toolbar\">\n        {editable && territory?.controls && (territory.controls.rules.length || territory.controls.area.mode !== \"territory\") ? (\n          <button type=\"button\" className=\"maono-reset-sectors\" onClick={territory.controls.clear}\n            title=\"Remover todos os filtros do IBGE\">Limpar filtros do IBGE</button>\n        ) : null}",
+        "after": "    <section className=\"maono-filter-panel\">\n      {!editable ? <span hidden>consulta em somente leitura</span> : null}\n      <header className=\"maono-layer-panel__toolbar maono-filter-panel__toolbar\">\n        {editable && showSectors && territory.controls && (territory.controls.rules.length || territory.controls.selectedIds?.length) ? (\n          <button type=\"button\" className=\"maono-reset-sectors\" onClick={territory.controls.clear}\n            title=\"Remover todos os filtros do IBGE\">Limpar filtros do IBGE</button>\n        ) : null}"
+      },
+      {
+        "before": "        )}\n      </header>\n\n      {territory?.enabled && state?.status === \"error\" && (\n        <div className=\"maono-sector-summary\" role=\"alert\">\n          <strong>IBGE · Setores indisponíveis</strong>\n          <button type=\"button\" onClick={territory.reset}>Fechar aviso</button>\n          <small>{state.issue === \"expired\" ? \"Sua sessão terminou. Entre novamente para acessar a base.\"",
+        "after": "        )}\n      </header>\n\n      {territory?.enabled && (!territory.mounted || showSectors) && state?.status === \"error\" && (\n        <div className=\"maono-sector-notice\" role=\"alert\">\n          <strong>IBGE · Setores indisponíveis</strong>\n          <button type=\"button\" onClick={territory.reset}>Fechar aviso</button>\n          <small>{state.issue === \"expired\" ? \"Sua sessão terminou. Entre novamente para acessar a base.\""
+      },
+      {
+        "before": "            : \"Não foi possível consultar os setores. Reabra Dados Maõno para tentar novamente.\"}</small>\n        </div>\n      )}\n      {territory?.mounted && <div className=\"maono-sector-summary\" role=\"status\" aria-live=\"polite\">\n          <strong>IBGE · Censo 2022</strong>\n          {totals ? <>\n            <b>{totals.count.toLocaleString(\"pt-BR\")} {totals.count === 1 ? \"setor\" : \"setores\"}</b>\n            <span>{totals.count ? totals.populacao?.toLocaleString(\"pt-BR\") + \" pessoas · \" +\n              totals.domicilios?.toLocaleString(\"pt-BR\") + \" domicílios\" : \"Nenhum setor atende aos filtros\"}</span>\n            {totals.count > 0 && (!visible || outside || territory.blank) && <small>\n              {visible ? \"Nenhum setor nesta área do mapa. Mova o mapa ou reduza o zoom.\" : \"Camada oculta.\"}\n            </small>}\n            {visible && totals.count > 0 && onFocusSectors && (\n              <button type=\"button\" className=\"maono-sector-focus\" onClick={onFocusSectors}>\n                Centralizar setores do IBGE\n              </button>\n            )}\n          </> : state?.status === \"interrupted\" ? <>\n            <span>Falha ao consultar os setores.</span>\n            <button type=\"button\" onClick={territory.retry}>Tentar novamente</button>\n          </> : <span>Atualizando setores…</span>}\n      </div>}\n      <div className=\"maono-filter-list-region\">\n        {editable && territory?.mounted && territory.controls && (\n          <SectorAreaEditor area={territory.controls.area} viewport={viewport ?? null}\n            onChange={territory.controls.setArea} />\n        )}\n        {territory?.mounted && territory.controls && (\n          <SectorTable readings={territory.readings} interrupted={state?.status === \"interrupted\"} />\n        )}\n        {addOpen ? (\n          <div id={`${groupIdPrefix}-add-filter`} className=\"maono-filter-add-flow\">\n            <label className=\"maono-style-field\">\n              <span>1. Base de dados</span>",
+        "after": "            : \"Não foi possível consultar os setores. Reabra Dados Maõno para tentar novamente.\"}</small>\n        </div>\n      )}\n      {showSectors && state?.status === \"interrupted\" && (\n        <div className=\"maono-sector-notice\" role=\"alert\">\n          <span>Falha ao consultar os setores.</span>\n          <button type=\"button\" onClick={territory.retry}>Tentar novamente</button>\n        </div>\n      )}\n      {showSectors && state?.status === \"ready\" && state.value.summary.count === 0 && (\n        <div className=\"maono-sector-notice\" role=\"status\">\n          <span>Nenhum setor atende aos filtros.</span>\n          {municipalitiesOutsideStates(state.value.analysis) &&\n            <small>Nenhum município selecionado pertence às UFs marcadas. Revise o filtro de UF ou de município.</small>}\n        </div>\n      )}\n      <div className=\"maono-filter-list-region\">\n        {addOpen && filterableDatasets.length > 0 ? (\n          <div id={`${groupIdPrefix}-add-filter`} className=\"maono-filter-add-flow\">\n            <label className=\"maono-style-field\">\n              <span>1. Base de dados</span>"
+      },
+      {
+        "before": "            </label>\n            <button\n              type=\"button\"\n              disabled={!addDatasetId || !addFieldName}\n              onClick={() => {\n                const index = onAdd(addDatasetId, addFieldName);\n                if (index !== null) {",
+        "after": "            </label>\n            <button\n              type=\"button\"\n              disabled={!addDataset || !addFields.some(field => field.name === addFieldName)}\n              onClick={() => {\n                const index = onAdd(addDatasetId, addFieldName);\n                if (index !== null) {"
+      },
+      {
+        "before": "          </div>\n        ) : null}\n\n        {!groups.length ? (\n          <div className=\"maono-layer-panel__empty\">\n            <LayerPanelIcon\n              name=\"filter\"",
+        "after": "          </div>\n        ) : null}\n\n        {layers.length > 0 && !layers.some(layer => layer.isVisible) ? (\n          <div className=\"maono-layer-panel__empty\">\n            <strong>Nenhuma camada visível</strong>\n            <span>Exiba uma camada para ver os filtros da base.</span>\n          </div>\n        ) : !groups.length ? (\n          <div className=\"maono-layer-panel__empty\">\n            <LayerPanelIcon\n              name=\"filter\""
+      },
+      {
+        "before": "                          key={filter.id}\n                          inline\n                          filter={filter}\n                          datasets={remoteId ? datasets.filter(d => (d.id === remoteId) === (filter.index < 0)) : datasets}\n                          editable={editable}\n                          accent={group.accent}",
+        "after": "                          key={filter.id}\n                          inline\n                          filter={filter}\n                          activeUFs={activeUFs}\n                          datasets={remoteId ? datasets.filter(d => (d.id === remoteId) === (filter.index < 0)) : datasets}\n                          editable={editable}\n                          accent={group.accent}"
+      },
+      {
+        "before": "                        <FilterRow\n                          key={filter.id}\n                          filter={filter}\n                          accent={group.accent}\n                          editable={editable}\n                          onOpen={(item) => {",
+        "after": "                        <FilterRow\n                          key={filter.id}\n                          filter={filter}\n                          activeUFs={activeUFs}\n                          accent={group.accent}\n                          editable={editable}\n                          onOpen={(item) => {"
+      }
+    ]
+  }
+}

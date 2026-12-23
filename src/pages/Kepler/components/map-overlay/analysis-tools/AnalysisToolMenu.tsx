@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import type {
@@ -22,6 +23,7 @@ type AnalysisToolMenuProps = {
   onStartPlacement: () => void;
   onStartMarkerPlacement?: () => void;
   onStartGeometryFilterDraw?: () => void;
+  sectorActions?: ReactNode;
   onCancel: () => void;
 };
 
@@ -81,6 +83,7 @@ export default function AnalysisToolMenu({
   onStartPlacement,
   onStartMarkerPlacement,
   onStartGeometryFilterDraw,
+  sectorActions,
   onCancel,
 }: AnalysisToolMenuProps) {
   const menuRef = useRef<HTMLElement | null>(null);
@@ -191,6 +194,8 @@ export default function AnalysisToolMenu({
                 <b aria-hidden="true">›</b>
               </button>
             ) : null}
+
+            {canGeometryFilter && sectorActions}
 
             {canPlaceMarker && onStartMarkerPlacement ? (
               <button

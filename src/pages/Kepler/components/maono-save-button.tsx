@@ -1,4 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { blocksProjectSave, composeProject, hasStoredTerritory } from "./maono-map-shell/project-composition";
+import { compatibleSave, LAB_SAVE_ENABLED } from "./maono-map-shell/project-save-client";
+import { hasIbge, SAVE_BLOCKED } from "./maono-map-shell/ibge-id";
+import { AddDataDockContext } from "./maono-map-shell/AddDataDockContext";
+import { catalogSaveBlock, prepareCatalogReturn } from "./maono-map-shell/catalog-return";
 import { useSelector, useStore } from "react-redux";
 import { useNavigate, useParams } from "react-router";
 import { invalidateSection } from "../../../lib/section-cache";
@@ -15,6 +21,7 @@ import { mountDesktopPreview } from "../thumbnail/desktop-preview";
 import { getMaonoConfigForSave, subscribePointClusterStore } from "../clustering/point-cluster-store";
 import { enqueueProjectThumbnailJob, prepareProjectThumbnailCapture, type PreparedPreviewCapture } from "../thumbnail/background-thumbnail-job";
 import { BasemapPendingContext } from "../engine-adapter/basemap-trial-context";
+import { useIbgePreview } from "../thumbnail/useIbgePreview";
 import { isPreviewSessionCurrent } from "../thumbnail/preview-recovery";
 import { ownsPreviewMessage, previewSnapshotWithoutPayload, type PreviewMessageOwner } from "../thumbnail/preview-message-owner";
 import ProjectCreatePanel, { type ProjectCreateInput, type ProjectCreationStage } from "./project-create-panel";
@@ -43,13 +50,15 @@ function getSaveFailureMessage(error: unknown) {
   if (presentation.action === "login") return "Não foi possível salvar. Entre novamente para tentar de novo.";
   return "Não foi possível concluir o salvamento. Tente novamente. Se o problema continuar, procure o suporte.";
 }
+function storedTerritory() { return hasStoredTerritory(getMaonoConfigForSave()); }
+
 const MaonoSaveButton: React.FC = () => {
   const switchingBasemap = React.useContext(BasemapPendingContext);
   const { projectSlug } = useParams();
   const navigate = useNavigate();
   const { authenticated, user, activeOrganization } = useSession();
   const { context } = useMapPanel();
-  const { commands, state: engineState } = useKeplerEngineAdapter();
+  const { commands, state: engineState, finishFlight } = useKeplerEngineAdapter();
   const reduxStore = useStore<any>();
   const mapState = useSelector((state: any) => state?.demo?.keplerGl?.map);
   const organizationId = String(activeOrganization?.id ?? activeOrganizationId(user) ?? context?.organization?.id ?? "");
@@ -60,6 +69,8 @@ const MaonoSaveButton: React.FC = () => {
   const contextRef = useRef(routeKey); contextRef.current = routeKey;
   const editorSessionId = useRef(beginClientSaveAttempt("update").saveId);
   const editGeneration = useRef(0);
+  // The latest receipt also covers a layer added and saved without reopening the map.
+  const publishedTerritory = useRef<{ route: string; revision: number; present: boolean } | null>(null);
   const expectedRevisionRef = useRef<{ route: string; revision: number } | null>(null);
   if (context?.capabilities?.saveMap && expectedRevisionRef.current?.route !== routeKey) expectedRevisionRef.current = { route: routeKey, revision: Number(context?.version ?? context?.project?.configRevision ?? 0) };
   const operationInFlightRef = useRef(false);
@@ -102,6 +113,60 @@ const MaonoSaveButton: React.FC = () => {
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const allowed = Boolean(authenticated && actorId && organizationId && context?.capabilities?.saveMap && String(context?.organization?.id ?? "") === organizationId && (!projectSlug || Boolean(projectId)));
 
+  const dock = React.useContext(AddDataDockContext);
+  const readProject = dock?.selection?.readProject;
+  const selection = dock?.selection?.project;
+  const territoryKey = selection && "key" in selection ? selection.key : null;
+  const unbound = React.useSyncExternalStore(subscribePointClusterStore, storedTerritory);
+  const labAllowed = Boolean(LAB_SAVE_ENABLED && allowed && projectSlug && context?.mode === "editor" &&
+    context.allowed && context.project?.slug === projectSlug && dock?.catalog.status === "ready" &&
+    dock.catalog.slug === projectSlug && dock.selection.enabled);
+  const labAccess = useRef(labAllowed);
+  labAccess.current = labAllowed;
+  const isTemporary = blocksProjectSave(mapState, selection, unbound ? getMaonoConfigForSave() : undefined, labAllowed) ||
+    Boolean(pending && !compatibleSave(pending, selection, labAllowed, editorSessionId.current, expectedRevisionRef.current?.revision));
+  const blockedNow = useCallback(() => blocksProjectSave(
+    reduxStore.getState()?.demo?.keplerGl?.map, readProject?.(), getMaonoConfigForSave(), labAccess.current,
+  ), [reduxStore, readProject]);
+  const observeNow = useRef<() => void>(() => {});
+  const privatePreview = useIbgePreview(routeKey, ASYNC_THUMBNAIL_ENABLED && labAllowed, () => {
+    const map=reduxStore.getState()?.demo?.keplerGl?.map;
+    return map && dock?.selection && !blockedNow() && !switchingBasemap
+      ? {map,selection:dock.selection,legend:!!engineState.interaction.legendVisible} : null;
+  });
+  const catalogDraft = dock?.catalog.status === "draft" && !projectSlug && !!context;
+  const saveBlock = catalogDraft && context ? catalogSaveBlock(context) : null;
+  const catalogIntent = useRef<{ route: string; operationId: string | null } | null>(null);
+  useLayoutEffect(() => {
+    if (!catalogDraft || saveBlock || catalogIntent.current?.route !== routeKey) catalogIntent.current = null;
+  }, [catalogDraft, saveBlock, routeKey]);
+
+  function openFromCatalog(event: React.MouseEvent<HTMLButtonElement>) {
+    if (!allowed || !catalogDraft || saveBlock || !mapState || pendingSnapshotRef.current ||
+        operationInFlightRef.current || pendingSaveRequestRef.current || createPanelOpen ||
+        createdSlug || switchingBasemap || transientIdsRef.current.length) return;
+    event.currentTarget.focus({ preventScroll: true });
+    catalogIntent.current = { route: routeKey, operationId: null };
+    handlePrimaryAction();
+  }
+
+  function enterCreatedProject(result: ProjectUpdateFlowResult, matches: boolean | undefined) {
+    const intent = catalogIntent.current;
+    catalogIntent.current = null;
+    const { snapshot } = result;
+    if (!confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current)) return;
+    const slug = snapshot.projectSlug;
+    if (!slug) return;
+    const destination = '/projects/' + encodeURIComponent(slug) + '/edit';
+    if (!intent) { navigate(destination, { replace: true }); return; }
+    if (!matches || intent.route !== contextRef.current || intent.operationId !== snapshot.manifest.operationId) return;
+    const state = prepareCatalogReturn({
+      actor: snapshot.scope.actorId, organization: snapshot.scope.organizationId,
+      project: String(snapshot.scope.projectId ?? ""), slug, revision: receiptRevision(result.data),
+    });
+    navigate(destination, { replace: true, state });
+  }
+
   const supportContext = { organizationId, organization: { id: organizationId } };
   const canOpenSupport = can(user, PERMISSION.TICKET_VIEW, supportContext) && can(user, PERMISSION.TICKET_CREATE, supportContext);
   function openSupport() {
@@ -112,19 +177,27 @@ const MaonoSaveButton: React.FC = () => {
   // Stop observing before MapUrlLoader's passive unmount cleanup removes
   // datasets and resets clustering. Those actions are not user edits.
   useLayoutEffect(() => {
-    const observer = createSaveEditGeneration(reduxStore.getState()?.demo?.keplerGl?.map);
+    const map = () => reduxStore.getState()?.demo?.keplerGl?.map;
+    const key = () => {
+      const project = readProject?.();
+      return project && "key" in project ? project.key : null;
+    };
+    const observer = createSaveEditGeneration(map(), key());
     const baseGeneration = editGeneration.current;
-    const unsubscribe = reduxStore.subscribe(() => {
-      const next = baseGeneration + observer.observe(reduxStore.getState()?.demo?.keplerGl?.map);
+    observeNow.current = () => {
+      const next = baseGeneration + observer.observe(map(), key());
       if (next !== editGeneration.current) { setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current); }
       editGeneration.current = next;
-    });
+    };
+    const unsubscribe = reduxStore.subscribe(observeNow.current);
     const unsubscribeClustering = subscribePointClusterStore(() => {
       editGeneration.current = baseGeneration + observer.observeExtensionChange();
       setSaved(false); setPreviewState(""); setFeedback(current => current?.tone === "success" ? null : current);
     });
-    return () => { unsubscribe(); unsubscribeClustering(); };
-  }, [reduxStore]);
+    return () => { unsubscribe(); unsubscribeClustering(); observeNow.current = () => {}; };
+  }, [reduxStore, readProject]);
+  // Suspended and neutral rules can change without any Redux action.
+  useLayoutEffect(() => { observeNow.current(); }, [territoryKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,6 +237,10 @@ const MaonoSaveButton: React.FC = () => {
     function handle(event: Event) {
       const request = mapSaveRequestFromEvent(event);
       if (!request) return;
+      if (blockedNow()) {
+        emitMapSaveResult(request, "error", SAVE_BLOCKED);
+        return;
+      }
       if (switchingBasemap) { emitMapSaveResult(request, "error", "Aguarde o carregamento do mapa-base."); return; }
       if (operationInFlightRef.current || pendingSaveRequestRef.current || pendingSnapshotRef.current) { emitMapSaveResult(request, "error", "Já existe um salvamento em andamento."); return; }
       if (!transientIdsRef.current.includes(request.dataId)) { emitMapSaveResult(request, "error", "A prévia temporária não está mais disponível."); return; }
@@ -173,7 +250,7 @@ const MaonoSaveButton: React.FC = () => {
     }
     window.addEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
     return () => window.removeEventListener(MAONO_MAP_SAVE_REQUEST_EVENT, handle);
-  }, [switchingBasemap]);
+  }, [switchingBasemap, blockedNow]);
 
   function finishPendingMapSave(status: MapSaveResultStatus, failureMessage: string | null = null, snapshotMatchesCurrent = false) {
     const request = pendingSaveRequestRef.current; if (!request) return;
@@ -181,15 +258,26 @@ const MaonoSaveButton: React.FC = () => {
     if (status !== "success" && !pending) commandsRef.current.markLayerTransient(request.dataId, mapSaveSourceAnalysisKind(request.source));
     pendingSaveRequestRef.current = null; emitMapSaveResult(request, status, failureMessage, snapshotMatchesCurrent);
   }
-  function captureClickedConfig() {
+  function captureProjectComposition() {
     const current = reduxStore.getState()?.demo?.keplerGl?.map;
     if (!current) throw new Error("O mapa ainda não está pronto para ser salvo.");
-    const config: any = serializeProjectConfig(current);
-    const maono = getMaonoConfigForSave(); if (maono) config.maono = maono;
-    return { config, generation: editGeneration.current, mapState: current };
+    observeNow.current();
+    const choice = readProject?.();
+    const config = composeProject(current, choice, getMaonoConfigForSave(), serializeProjectConfig);
+    const last = publishedTerritory.current;
+    const wasSaved = last?.route === routeKey && last.revision === expectedRevisionRef.current?.revision
+      ? last.present : storedTerritory();
+    return { config, generation: editGeneration.current, mapState: current,
+      labTilesRemoved: choice?.status === "removed" && wasSaved };
+  }
+  function captureClickedConfig() {
+    // Recheck the current binding at click time, before preparing a durable operation.
+    if (blockedNow()) throw new Error(SAVE_BLOCKED);
+    finishFlight();
+    return captureProjectComposition();
   }
   function prepareClickedPreview(clicked: ReturnType<typeof captureClickedConfig>, saveOperationId: string, route: string) {
-    if (!ASYNC_THUMBNAIL_ENABLED) return;
+    if (!ASYNC_THUMBNAIL_ENABLED || hasStoredTerritory(clicked.config.maono)) return;
     const roots = document.querySelectorAll<HTMLElement>(".maono-kepler-viewport");
     const root = roots.length === 1 ? roots[0] : null;
     const generation = clicked.generation;
@@ -218,8 +306,14 @@ const MaonoSaveButton: React.FC = () => {
     const snapshot = result.snapshot;
     const revision = receiptRevision(result.data);
     const currentRevision = Number(result.data?.operation?.currentRevision ?? result.data?.currentRevision ?? revision);
-    const matches = confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current) && currentRevision === revision;
+    observeNow.current();
+    const remote = snapshot.manifest.labTilesVersion === 1;
+    const matches = confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current) &&
+      currentRevision === revision && (!remote || (readProject?.().status === "ready" && !blockedNow()));
     if (expectedRevisionRef.current?.route === route && canAdvanceOwnSaveBase(snapshot, editorSessionId.current, expectedRevisionRef.current.revision, result.data)) expectedRevisionRef.current = { route, revision };
+    if (expectedRevisionRef.current?.route === route && expectedRevisionRef.current.revision === revision && currentRevision === revision) {
+      publishedTerritory.current = { route, revision, present: remote };
+    }
     const previewMessageOwner = { route, operationId: snapshot.manifest.operationId, revision };
     previewMessageOwnerRef.current = previewMessageOwner;
     setPending(null);
@@ -233,8 +327,15 @@ const MaonoSaveButton: React.FC = () => {
     // The render inputs were captured at the click. JSON confirmation never waits for the PNG.
     const capture = previewCaptures.current.get(snapshot.manifest.operationId);
     previewCaptures.current.delete(snapshot.manifest.operationId);
-    if (!ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
-    if (ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
+    if (remote || !ASYNC_THUMBNAIL_ENABLED || currentRevision !== revision) capture?.cancel();
+    if (remote && matches && projectSlug && currentRevision===revision && revision>0) {
+      const generation=snapshot.editGeneration;
+      privatePreview.begin(snapshot,result.data?.operation?.receipt ?? result.data?.receipt ?? snapshot.receipt,revision,
+        ()=>contextRef.current===route && labAccess.current && expectedRevisionRef.current?.revision===revision &&
+          ownsPreviewMessage(previewMessageOwnerRef.current,previewMessageOwner),
+        ()=>editGeneration.current===generation && readProject?.()?.status==="ready" && !blockedNow());
+    }
+    if (!remote && ASYNC_THUMBNAIL_ENABLED && currentRevision === revision) {
       if (capture && matches && revision > 0) capture.handoff.confirmed = true;
       const previewSnapshot = previewSnapshotWithoutPayload(snapshot);
       void enqueueProjectThumbnailJob({ snapshot: previewSnapshot, data: { receipt: result.data?.operation?.receipt ?? result.data?.receipt }, capture,
@@ -247,11 +348,21 @@ const MaonoSaveButton: React.FC = () => {
         },
       }).catch(() => { /* PNG recovery is independent of JSON success. */ });
     }
+    return matches;
   }
   async function runSnapshot(snapshot: DurableSaveSnapshot, recovery = true) {
     if (operationInFlightRef.current || !allowed) return;
     if (snapshot.scope.actorId !== actorId || snapshot.scope.organizationId !== organizationId || (projectSlug && !snapshotMatchesProject(snapshot, actorId, organizationId, projectSlug, projectId))) return;
+    const remote = snapshot.manifest.labTilesVersion === 1;
+    const live = readProject?.();
+    if (!compatibleSave(snapshot, live, labAccess.current, editorSessionId.current, expectedRevisionRef.current?.revision) ||
+        (blockedNow() && !(remote && live?.status === "pending" && !storedTerritory()))) {
+      setPending(snapshot);
+      report("warning", "Há um salvamento pendente. Confira o projeto e a camada do IBGE antes de tentar novamente.");
+      return;
+    }
     const route = routeKey;
+    privatePreview.cancel();
     previewMessageOwnerRef.current = null;
     const controller = new AbortController(); controllerRef.current = controller;
     operationInFlightRef.current = true; setFeedback(null); setSaving(true); setSaved(false); setPreviewState(""); setCreationError(null); setPending(snapshot);
@@ -259,7 +370,10 @@ const MaonoSaveButton: React.FC = () => {
     if (recovery) emitSaveTelemetry("map_save_recovery_requested", { operation: snapshot.attempt.operation, saveId: snapshot.attempt.saveId, expectedRevision: snapshot.expectedConfigRevision });
     const onStall = () => { if (current()) { emitSaveTelemetry("map_save_stalled", { saveId: snapshot.attempt.saveId, operation: snapshot.attempt.operation, payloadBytes: snapshot.manifest.payloadBytes }); } };
     try {
-      const common = { snapshot, signal: controller.signal, isScopeCurrent: current, onPhase: () => { if (current()) phaseChanged(); } };
+      const common = { snapshot, signal: controller.signal,
+        isScopeCurrent: () => current() && (!(remote || snapshot.manifest.labTilesRemoved) ||
+          (labAccess.current && compatibleSave(snapshot, readProject?.(), true, editorSessionId.current, expectedRevisionRef.current?.revision))),
+        onPhase: () => { if (current()) phaseChanged(); } };
       let result: ProjectUpdateFlowResult;
       if (snapshot.attempt.operation === "create") {
         const created = await executeProjectCreateFlow({ ...common, attempt: snapshot.attempt, actorId, organizationId, idempotencyKey: snapshot.creation!.idempotencyKey, name: "", description: "", config: null, editorSessionId: editorSessionId.current, editGeneration: editGeneration.current, onStage: stage => { if (current()) setCreationStage(stage); }, onStall });
@@ -268,8 +382,8 @@ const MaonoSaveButton: React.FC = () => {
       } else {
         result = await executePreparedProjectUpdate({ ...common, scope: { ...snapshot.scope, actorId, organizationId, projectId }, onStall });
       }
-      await accepted(result, recovery, route);
-      if (snapshot.attempt.operation === "create" && current() && confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current)) navigate(`/projects/${encodeURIComponent(snapshot.projectSlug || result.snapshot.projectSlug)}/edit`, { replace: true });
+      const matches = await accepted(result, recovery, route);
+      if (snapshot.attempt.operation === "create" && current()) enterCreatedProject(result, matches);
     } catch (error) {
       if (!current()) return;
       const conflict = error instanceof DurableSaveError && ((error.data?.operation?.state ?? error.data?.state) === "CONFLICT" || error.response.status === 409);
@@ -301,6 +415,7 @@ const MaonoSaveButton: React.FC = () => {
     if (switchingBasemap || operationInFlightRef.current) return;
     const route = routeKey;
     let clickedOperationId: string | null = null;
+    privatePreview.cancel();
     previewMessageOwnerRef.current = null;
     let snapshotPersisted = false;
     operationInFlightRef.current = true; setSaving(true); setSaved(false); setPreviewState(""); setFeedback(null);
@@ -310,7 +425,7 @@ const MaonoSaveButton: React.FC = () => {
       clickedOperationId = attempt.saveId;
       prepareClickedPreview(clicked, attempt.saveId, route);
       emitSaveTelemetry("map_save_requested", { operation: "update", saveId: attempt.saveId, correlationId: attempt.correlationId });
-      const snapshot = await prepareProjectUpdateSnapshot({ attempt, scope: { actorId, organizationId, projectKey: `project:${projectId}`, projectId }, projectSlug, config: clicked.config, expectedConfigRevision: expectedRevisionRef.current!.revision, editorSessionId: editorSessionId.current, editGeneration: clicked.generation });
+      const snapshot = await prepareProjectUpdateSnapshot({ attempt, scope: { actorId, organizationId, projectKey: `project:${projectId}`, projectId }, projectSlug, config: clicked.config, labTilesRemoved: clicked.labTilesRemoved, expectedConfigRevision: expectedRevisionRef.current!.revision, editorSessionId: editorSessionId.current, editGeneration: clicked.generation });
       if (contextRef.current !== route) return;
       await defaultDurableSaveStore.put(snapshot); snapshotPersisted = true;
       emitSaveTelemetry("map_save_serialized", { operation: "update", saveId: attempt.saveId, payloadBytes: snapshot.manifest.payloadBytes, serializeDurationMs: snapshot.serialized.serializeDurationMs, expectedRevision: snapshot.expectedConfigRevision });
@@ -331,6 +446,7 @@ const MaonoSaveButton: React.FC = () => {
     try {
       const clicked = captureClickedConfig();
       const attempt = beginClientSaveAttempt("create");
+      if (catalogIntent.current?.route === route) catalogIntent.current.operationId = attempt.saveId;
       clickedOperationId = attempt.saveId;
       prepareClickedPreview(clicked, attempt.saveId, route);
       emitSaveTelemetry("map_save_requested", { operation: "create", saveId: attempt.saveId, correlationId: attempt.correlationId });
@@ -342,9 +458,9 @@ const MaonoSaveButton: React.FC = () => {
       if (contextRef.current === route) {
         setCreationStage("success"); setCreatePanelOpen(false); setCreatedSlug(result.createdSlug);
       }
-      await accepted(result, false, route);
+      const matches = await accepted(result, false, route);
       if (contextRef.current !== route) return;
-      if (confirmationMatchesEditor(result.snapshot, editorSessionId.current, editGeneration.current)) navigate(`/projects/${encodeURIComponent(result.createdSlug)}/edit`, { replace: true });
+      enterCreatedProject(result, matches);
     } catch (error) {
       if (contextRef.current !== route) return;
       const records = await defaultDurableSaveStore.listAccount(actorId, organizationId).catch(() => []);
@@ -358,6 +474,7 @@ const MaonoSaveButton: React.FC = () => {
     } finally { operationInFlightRef.current = false; controllerRef.current = null; if (contextRef.current === route) { setSaving(false); } }
   }
   function handlePrimaryAction(request: MapSaveRequestDetail | null = null) {
+    if (blockedNow()) { report("error", SAVE_BLOCKED); return; }
     if (pending) { void runSnapshot(pending); return; }
     if (!request && transientIdsRef.current.length > 0) { report("error", "Confirme ou descarte a prévia de análise antes de salvar o mapa."); return; }
     if (projectSlug) { void handleExistingProjectSave(); return; }
@@ -365,16 +482,39 @@ const MaonoSaveButton: React.FC = () => {
     setCreatePanelOpen(true);
   }
   primaryActionRef.current = handlePrimaryAction;
-  if (!allowed) { return null; }
+  const catalogTarget = catalogDraft ? dock?.saveTarget : null;
+  const catalogMessage = saveBlock || (createdSlug ? "O projeto foi criado. Confira as alterações pendentes em Camadas."
+    : pending && !createPanelOpen ? "Há um salvamento pendente. Consulte o painel Camadas."
+    : engineState.transientDatasetIds.length ? "Confirme ou descarte a prévia de análise antes de salvar."
+    : null);
+  const catalogAction = catalogTarget && createPortal(
+    catalogMessage ? <p role="status">{catalogMessage}</p> :
+      <button type="button" onClick={openFromCatalog}
+        disabled={!allowed || !mapState || saving || switchingBasemap}
+        aria-haspopup="dialog">
+        {saving ? "Salvando…" : switchingBasemap ? "Aguarde o mapa-base…" : "Salvar projeto e continuar"}
+      </button>, catalogTarget);
+  if (!allowed) return catalogAction ?? null;
   const defaultLabel = projectSlug ? "Salvar mapa" : "Salvar como projeto";
-  const primaryLabel = saving ? (projectSlug ? defaultLabel : "Salvando…")
+  const blockLabel = selection?.status === "pending" ? "Aguarde a consulta do IBGE"
+    : hasIbge(mapState?.visState?.datasets) && !unbound && !labAllowed ? SAVE_BLOCKED
+    : pending ? "Verifique o salvamento pendente" : "Referência do IBGE indisponível";
+  const sendingTerritory = saving && labAllowed && (pending?.manifest.labTilesVersion === 1 ||
+    selection?.status === "ready" || selection?.status === "pending");
+  const primaryLabel = isTemporary ? blockLabel : saving ? (projectSlug && !sendingTerritory ? defaultLabel : "Salvando…")
     : switchingBasemap && !pending ? "Aguarde o mapa-base…"
     : saved ? "Salvo"
     : pending || messageType === "error" ? "Tentar novamente"
     : defaultLabel;
   return <>
-    {saving && projectSlug && <MapSaveProgress />}
-    {notice && !saving && <MapSaveNotice notice={notice} />}
+    {catalogAction}
+    {sendingTerritory ? createPortal(
+      <div role="status" aria-live="polite" aria-atomic="true" data-maono-no-preview="true"
+        className="maono-map-save-notice" style={{ "--notice-tone": "#72bbff" } as React.CSSProperties}>
+        Salvando o mapa… Você pode continuar editando.
+      </div>, document.body,
+    ) : saving && projectSlug && <MapSaveProgress />}
+    {!saving && (privatePreview.view || (notice && <MapSaveNotice notice={notice} />))}
     <div data-maono-no-preview="true" data-maono-save-controller="true" data-maono-save-state={saving ? "saving" : saved ? "saved" : messageType === "error" ? "error" : "idle"} data-maono-preview-state={previewState} className="fixed bottom-6 right-6 z-[99998] flex flex-col items-end gap-3">
       {message && <div data-maono-save-message={messageType} role={messageType === "error" ? "alert" : "status"} aria-live="polite" className={`max-w-xl rounded-2xl border px-4 py-3 text-sm font-semibold text-white shadow-2xl ${messageType === "success" ? "border-emerald-300/50 bg-emerald-800/95" : messageType === "warning" ? "border-amber-300/50 bg-amber-900/95" : "border-red-300/50 bg-red-900/95"}`}>{message}</div>}
       {messageType === "error" && !saving && canOpenSupport && <button type="button" data-maono-save-action="support" onClick={openSupport} className="rounded-xl bg-slate-800 px-3 py-2 text-sm text-white">Abrir central de chamados</button>}
@@ -384,11 +524,11 @@ const MaonoSaveButton: React.FC = () => {
         // creation dialog a real return target even if this becomes Retry.
         if (!projectSlug && !pending && !createdSlug) event.currentTarget.focus({ preventScroll: true });
         handlePrimaryAction();
-      }} disabled={saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
+      }} disabled={isTemporary || saving || (!pending && (!mapState || switchingBasemap))} aria-busy={saving} className="rounded-2xl border border-emerald-300/50 bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-2xl disabled:opacity-60">
         <span data-maono-save-label="true">{primaryLabel}</span>
       </button>}
     </div>
-    <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />
+    <ProjectCreatePanel open={createPanelOpen} organizationName={context?.organization?.name || (user as any)?.organization?.name || "Organização ativa"} initialName={creationDraft?.name} initialDescription={creationDraft?.description} busy={saving} phase={creationStage} error={creationError} canRetry={!terminalFailure} onSupport={canOpenSupport ? openSupport : undefined} onClose={() => { if (!saving) { catalogIntent.current = null; setCreatePanelOpen(false); finishPendingMapSave("cancelled", "A criação foi fechada."); } }} onSubmit={handleCreateProject} />
   </>;
 };
 export default MaonoSaveButton;

@@ -72,6 +72,7 @@ const CustomLoadDataModalFactory = (...deps: Parameters<typeof LoadDataModalFact
       return React.createElement(ThemeProvider, { theme: dataSourceTheme },
         React.createElement(AddDataSidebar, {
           onClose: dock.close,
+          catalog: dock.catalog,
           busy: Boolean(props.isMapLoading || props.fileLoading),
           renderSource: (source) => {
             const sourceProps = { ...props, intl };

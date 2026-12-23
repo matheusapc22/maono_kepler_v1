@@ -1,5 +1,8 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AddDataDockContext } from "./AddDataDockContext";
+import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import "./maono-map-data-sidebar.css";
+import MaonoCatalog from "./MaonoCatalog";
+import type { CatalogScope } from "./maono-catalog";
 
 const SOURCES = [
   { id: "maono", label: "Dados Maõno" },
@@ -9,47 +12,29 @@ const SOURCES = [
 ] as const;
 type SourceId = (typeof SOURCES)[number]["id"];
 
-export type MaonoDataset = {
-  id: string;
-  name: string;
-  description?: string;
-  type?: string;
-};
-// No catalog/backend exists yet. Do not substitute storage files or examples.
-const AVAILABLE_MAONO_DATASETS: readonly MaonoDataset[] = [];
-
-function MaonoDataSourceList({ query }: { query: string }) {
-  const datasets = AVAILABLE_MAONO_DATASETS.filter((dataset) =>
-    `${dataset.name} ${dataset.description ?? ""}`
-      .toLocaleLowerCase("pt-BR")
-      .includes(query.trim().toLocaleLowerCase("pt-BR")),
-  );
-  return (
-    <section className="maono-map-data-sidebar__catalog">
-      <h3>Dados Maõno</h3>
-      <p>Bases e dados oficiais disponibilizados pela Maõno.</p>
-      {datasets.length === 0 ? (
-        <p className="maono-map-data-sidebar__empty" role="status">
-          Nenhuma fonte disponível no momento.
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
 export default function AddDataSidebar({
   renderSource,
+  catalog,
   busy,
   onClose,
 }: {
   renderSource: (source: Exclude<SourceId, "maono">) => ReactNode;
   busy: boolean;
+  catalog: CatalogScope;
   onClose: () => void;
 }) {
   const [activeSource, setActiveSource] = useState<SourceId>("maono");
   const [query, setQuery] = useState("");
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const scroll = useRef<HTMLDivElement | null>(null);
+
+  const focusCatalog = useContext(AddDataDockContext)?.focusCatalog;
+  useLayoutEffect(() => {
+    if (focusCatalog?.current && tabs.current[0]) {
+      focusCatalog.current = false;
+      tabs.current[0].focus({ preventScroll: true });
+    }
+  }, [focusCatalog]);
 
   function selectSource(source: SourceId) {
     setActiveSource(source);
@@ -101,7 +86,7 @@ export default function AddDataSidebar({
             hidden={activeSource !== source.id} aria-busy={activeSource === source.id && busy}>
             {activeSource === source.id ? <>
               {busy ? <p className="maono-map-data-sidebar__loading" role="status">Carregando dados…</p> : null}
-              {source.id === "maono" ? <MaonoDataSourceList query={query} /> : (
+              {source.id === "maono" ? <MaonoCatalog scope={catalog} query={query} /> : (
                 <div className={`maono-map-data-sidebar__source maono-map-data-sidebar__source--${source.id}`}>
                   {renderSource(source.id)}
                 </div>

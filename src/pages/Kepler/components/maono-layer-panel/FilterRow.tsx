@@ -1,15 +1,14 @@
 import type { CSSProperties } from "react";
 
 import type { MaonoFilterSnapshot } from "../../integration/keplerBridge.ts";
+import { scopedValueLabel } from "./filters/uf-domains.ts";
 import LayerPanelIcon from "./LayerPanelIcon.tsx";
 import PanelActionMenu, { type PanelActionMenuItem } from "./PanelActionMenu.tsx";
-import {
-  filterTypeLabel,
-  filterValueLabel,
-} from "./filters/filter-utils.ts";
+import { filterTypeLabel, sameFilterValue } from "./filters/filter-utils.ts";
 
 type Props = {
   filter: MaonoFilterSnapshot;
+  activeUFs?: readonly string[];
   accent: string;
   editable: boolean;
   onOpen: (filter: MaonoFilterSnapshot) => void;
@@ -19,13 +18,17 @@ type Props = {
 
 export default function FilterRow({
   filter,
+  activeUFs,
   accent,
   editable,
   onOpen,
   onToggle,
   onRemove,
 }: Props) {
-  const fieldName = filter.fieldNames[0] ?? `Filtro ${filter.index + 1}`;
+  const fieldName = filter.index < 0 || filter.dataIds.length > 1
+    ? filter.label : filter.fieldNames[0] ?? `Filtro ${filter.index + 1}`;
+  const valueLabel = (filter.type === "range" || filter.type === "timeRange") && sameFilterValue(filter.value, filter.domain)
+    ? "Todos os valores do recorte" : scopedValueLabel(filter, activeUFs);
   const items: PanelActionMenuItem[] = [];
 
   if (editable && filter.compatible) {
@@ -57,7 +60,7 @@ export default function FilterRow({
         onClick={() => onOpen(filter)}
       >
         <strong>{fieldName}</strong>
-        <small>{filterValueLabel(filter)}</small>
+        <small title={valueLabel}>{valueLabel}</small>
         <em>
           {filter.compatible
             ? filterTypeLabel(filter.type)

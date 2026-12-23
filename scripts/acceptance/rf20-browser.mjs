@@ -73,7 +73,7 @@ function verifyProject(project, { scope, before, marker }, changed, patch) {
 }
 
 function navigation() {
-  return { assets: new Set(), session: false, list: null, metadata: null, opening: false };
+  return { assets: new Set(), session: false, listRequested: false, list: null, metadata: null, opening: false };
 }
 
 // All network traffic is intercepted at context level, including popup requests.
@@ -84,7 +84,13 @@ function guard(input, context, page, stop, active) {
   const endpoint = '/api/projects/' + scope.slug + '/metadata';
   const hashes = new Map([[assets.entryPath, assets.entrySha256], [assets.projectsPath, assets.projectsSha256]]);
   const body = JSON.stringify({ name: before.name, description: marker, metadataVersion: before.metadataVersion });
-  let current = navigation(), armed = false, attempted = false, patch;
+  const first = navigation();
+  let current = first, armed = false, attempted = false, patch, refreshStarted = false, finishRefresh;
+  const refreshed = new Promise(resolve => { finishRefresh = resolve; });
+  async function verifyCookie(url) {
+    const session = (await context.cookies(url)).filter(c => c.name === 'maono_session');
+    check(session.length === 1 && cookie === 'maono_session=' + session[0].value, 'IDENTITY');
+  }
 
   async function intercept(route) {
     const nav = current;
@@ -99,6 +105,7 @@ function guard(input, context, page, stop, active) {
         return;
       }
       const api = path.startsWith('/api/');
+      let refresh = false;
       if (method === 'GET') {
         if (api ? !['/api/session', '/api/projects', endpoint].includes(path) :
           path !== '/projects' && !/^\/(?:assets|images|fonts)\/[\w./-]+$/.test(path)) {
@@ -108,20 +115,29 @@ function guard(input, context, page, stop, active) {
         check(!req.isNavigationRequest() || req.url() === origin + '/projects', 'NAVIGATION');
         if (api) check(req.url() === origin + path, 'ENDPOINT');
         if (path === endpoint) check(nav.opening && !nav.metadata, 'ORDER');
+        if (path === '/api/projects') {
+          // Saving metadata invalidates the catalog once, before the explicit reload.
+          // Reserve each read before yielding so concurrent duplicates never reach the server.
+          if (nav.listRequested) {
+            check(nav === first && nav.session && nav.list && nav.metadata && patch && !refreshStarted, 'LIST');
+            refreshStarted = refresh = true;
+          }
+          nav.listRequested = true;
+          if (patch) {
+            await verifyCookie(req.url());
+            active();
+          }
+        }
       } else {
         check(method === 'PATCH' && req.url() === origin + endpoint && armed && !attempted &&
           req.headers()['content-type'] === 'application/json' && req.postData() === body, 'WRITE');
         // Consume the grant before yielding, including for a failed admission.
         attempted = true;
         armed = false;
-        const verifyCookie = async () => {
-          const session = (await context.cookies(req.url())).filter(c => c.name === 'maono_session');
-          check(session.length === 1 && cookie === 'maono_session=' + session[0].value, 'IDENTITY');
-        };
-        await verifyCookie();
+        await verifyCookie(req.url());
         active();
         try { await assertAdmission(); } catch { throw new BrowserFailure('ADMISSION'); }
-        await verifyCookie();
+        await verifyCookie(req.url());
         active();
       }
       const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 20_000 });
@@ -144,8 +160,10 @@ function guard(input, context, page, stop, active) {
           check(data.ok === true, 'HTTP');
           if (path === '/api/projects') {
             const matches = data.projects.filter(p => p.id === scope.projectId || p.slug === scope.slug);
-            check(matches.length === 1 && !nav.list, 'LIST');
-            nav.list = verifyProject(matches[0], input, Boolean(patch), patch);
+            check(matches.length === 1, 'LIST');
+            const project = verifyProject(matches[0], input, Boolean(patch), patch);
+            if (patch) check(project.accessLevel === first.list.accessLevel, 'SNAPSHOT');
+            if (!refresh) nav.list = project;
           } else if (method === 'PATCH') {
             patch = verifyProject(data.project, input, true);
           } else {
@@ -155,6 +173,7 @@ function guard(input, context, page, stop, active) {
         }
       }
       await route.fulfill({ response });
+      if (refresh) finishRefresh();
     } catch (error) {
       stop(error instanceof BrowserFailure ? error : new BrowserFailure('TRANSPORT'));
       try { await route.abort('blockedbyclient'); } catch { /* Context already closing. */ }
@@ -163,6 +182,7 @@ function guard(input, context, page, stop, active) {
 
   return {
     intercept,
+    refreshed,
     opening() {
       active();
       check(current.session && current.assets.size === 2 && current.list, 'LOAD');
@@ -180,7 +200,7 @@ function guard(input, context, page, stop, active) {
     },
     result() {
       active();
-      check(patch && current.metadata && current.list, 'RELOAD');
+      check(patch && current !== first && current.metadata && current.list, 'RELOAD');
       return { patch, get: current.metadata, lista: current.list };
     },
   };
@@ -304,6 +324,17 @@ export async function editInBrowser({ origin, cookie, scope, before, marker, ass
       // The intercepted PATCH first checks the Pages queue, D1 and lease.
       // The enclosing suite abort signal still caps the entire journey.
       await first.dialog.waitFor({ state: 'hidden', timeout: 120_000 });
+      // Do not abort an in-flight catalog read or reuse it as reload evidence.
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new BrowserFailure('LIST')), 20_000);
+        });
+        await Promise.race([traffic.refreshed, interrupted, timeout]);
+        active();
+      } finally {
+        clearTimeout(timer);
+      }
       traffic.reload();
       await page.reload({ waitUntil: 'domcontentloaded' });
       const second = await openPanel(page, scope, traffic);

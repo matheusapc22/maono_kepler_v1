@@ -8,6 +8,7 @@ import {
   LAYER_BLENDING_MODES,
   OVERLAY_BLENDING_MODES,
   fieldKind,
+  isIbgeColorField,
   scalesForField,
 } from "../../engine-adapter/layer-style-management.ts";
 import type {
@@ -26,18 +27,25 @@ import {
   DEFAULT_MAONO_PALETTE,
   MAONO_LAYER_PALETTES,
   hexToRgb,
+  invertSectorPalette,
+  orderedPalette,
   paletteById,
   paletteKindLabel,
   palettesForScale,
+  sectorPalette,
 } from "./palettes.ts";
 import PanelHint from "./PanelHint";
 import LayerPanelIcon from "./LayerPanelIcon";
 import RangeControl from "./SliderNumberControl";
 import { opacityToPercent, percentToOpacity } from "./numeric-control.ts";
+import { IBGE_ID } from "../maono-map-shell/ibge-id";
+import { sectorField } from "../maono-map-shell/sector-filters";
+import { ClassRamp, SectorColor, SectorRamp, ThinStroke } from "./SectorAppearance";
+import { supportsQuintiles } from "../maono-map-shell/sector-classes.ts";
 
 const COLOR_SCALE_LABELS: Record<MapColorScale, string> = {
-  quantile: "Quantile (distribuição)",
-  quantize: "Quantize (intervalos iguais)",
+  quantile: "Quintis",
+  quantize: "Intervalos iguais",
   linear: "Linear (contínua)",
   sqrt: "Raiz quadrada",
   log: "Logarítmica",
@@ -150,11 +158,13 @@ function PalettePicker({
   paletteId,
   colors,
   scale,
+  reversed = false,
   onChange,
 }: {
   paletteId: string | null;
   colors: string[];
   scale: MapColorScale | null;
+  reversed?: boolean;
   onChange: (palette: MapPaletteSelection) => void;
 }) {
   const candidates = palettesForScale(scale);
@@ -163,6 +173,7 @@ function PalettePicker({
   return (
     <div className="maono-style-palettes" aria-label="Paleta de cores">
       {candidates.map((palette) => {
+        const choice = orderedPalette(palette, reversed);
         const active = selected
           ? selected.id === palette.id
           : colors.length === palette.colors.length &&
@@ -179,19 +190,12 @@ function PalettePicker({
             className={active ? "is-selected" : ""}
             aria-pressed={active}
             aria-label={`${palette.label}, ${paletteKindLabel(palette.kind)}`}
-            onClick={() =>
-              onChange({
-                id: palette.id,
-                label: palette.label,
-                kind: palette.kind,
-                colors: [...palette.colors],
-              })
-            }
+            onClick={() => onChange(choice)}
           >
             <span
               aria-hidden="true"
               style={{
-                background: `linear-gradient(90deg, ${palette.colors.join(",")})`,
+                background: `linear-gradient(90deg, ${choice.colors.join(",")})`,
               }}
             />
             <small>{palette.label}</small>
@@ -207,12 +211,14 @@ function FieldSelect({
   field,
   fields,
   emptyLabel,
+  sectorLabels = false,
   onChange,
 }: {
   label: string;
   field: string | null;
   fields: MaonoDatasetSnapshot["fields"];
   emptyLabel: string;
+  sectorLabels?: boolean;
   onChange: (value: string | null) => void;
 }) {
   return (
@@ -225,7 +231,7 @@ function FieldSelect({
         <option value="">{emptyLabel}</option>
         {fields.map((candidate) => (
           <option key={candidate.name} value={candidate.name}>
-            {candidate.name}
+            {sectorLabels ? sectorField(candidate.name)?.label : candidate.name}
           </option>
         ))}
       </MaonoSelect>
@@ -234,6 +240,8 @@ function FieldSelect({
 }
 
 function ColorScaleControl({
+  view,
+  remote = false,
   field,
   scale,
   paletteId,
@@ -243,6 +251,8 @@ function ColorScaleControl({
   onScaleChange,
   onPaletteChange,
 }: {
+  view?: MaonoLayerSnapshot["style"]["colorView"];
+  remote?: boolean;
   field: string | null;
   scale: MapColorScale | null;
   paletteId: string | null;
@@ -253,7 +263,7 @@ function ColorScaleControl({
   onPaletteChange: (value: MapPaletteSelection) => void;
 }) {
   const selectedField = fields.find((candidate) => candidate.name === field) ?? null;
-  const scales = scalesForField(selectedField);
+  const scales = scalesForField(selectedField).filter(s => !remote || s === "quantize" || s === "quantile");
   const effectiveScale =
     scale && scales.includes(scale) ? scale : scales[0] ?? "quantile";
   const activePalette =
@@ -286,6 +296,7 @@ function ColorScaleControl({
         </label>
       ) : null}
 
+      {!paletteOnly && field && view && <ClassRamp view={view} />}
       <PalettePicker
         paletteId={paletteId}
         colors={activePalette}
@@ -312,6 +323,12 @@ export default function LayerStyleEditor({
     [fields],
   );
   const compatibility = style.compatibility;
+  const sectors = layer.type === "vectorTile" && layer.dataIds[0] === IBGE_ID;
+  const theme = sectors && style.colorField
+    ? sectorPalette(style.colorPalette, style.colorPaletteReversed)
+    : null;
+  const colorFields = sectors ? fields.filter(isIbgeColorField) :
+    style.libraryColorFields ? fields.filter(f => style.libraryColorFields?.includes(f.name)) : fields;
   const normalizedLayerBlending = isLayerBlendingMode(layerBlending ?? "")
     ? (layerBlending as MapLayerBlendingMode)
     : "normal";
@@ -327,7 +344,9 @@ export default function LayerStyleEditor({
   if (!compatibility.supported) {
     return (
       <p className="maono-layer-inspector__notice">
-        O estilo deste tipo continua disponível no configurador nativo do Kepler.
+        {sectors
+          ? "A edição de cores requer uma consulta ativa dos setores do IBGE."
+          : "O estilo deste tipo continua disponível no configurador nativo do Kepler."}
       </p>
     );
   }
@@ -363,7 +382,7 @@ export default function LayerStyleEditor({
 
         {compatibility.opacity ? (
           <RangeControl
-            label="Opacidade"
+            label={sectors ? "Opacidade do preenchimento" : "Opacidade"}
             value={opacityToPercent(style.opacity)}
             minimum={0}
             maximum={100}
@@ -377,16 +396,24 @@ export default function LayerStyleEditor({
           <div className="maono-style-essential-color">
             <div className="maono-style-inline-heading">
               <span>Preenchimento</span>
-              <Toggle
-                checked={style.fillEnabled}
-                label="Ativar preenchimento"
-                onChange={(value) => onChange({ kind: "fillEnabled", value })}
-              />
+              {!sectors ? (
+                <Toggle
+                  checked={style.fillEnabled}
+                  label="Ativar preenchimento"
+                  onChange={(value) => onChange({ kind: "fillEnabled", value })}
+                />
+              ) : null}
             </div>
 
             {style.fillEnabled ? (
               <>
-                {!style.colorField && compatibility.fixedColor ? (
+                {!style.colorField && compatibility.fixedColor ? sectors ? (
+                  <SectorColor
+                    channel="fill"
+                    color={style.color}
+                    onChange={(value) => onChange({ kind: "fillColor", value })}
+                  />
+                ) : (
                   <label className="maono-style-color-input">
                     <span>Cor fixa</span>
                     <input
@@ -402,11 +429,12 @@ export default function LayerStyleEditor({
                   </label>
                 ) : null}
 
-                {compatibility.colorField && fields.length ? (
+                {compatibility.colorField && colorFields.length ? (
                   <FieldSelect
                     label="Colorir por"
                     field={style.colorField}
-                    fields={fields}
+                    fields={colorFields}
+                    sectorLabels={sectors}
                     emptyLabel="Cor fixa"
                     onChange={(value) => onChange({ kind: "fillField", value })}
                   />
@@ -417,7 +445,7 @@ export default function LayerStyleEditor({
         ) : null}
       </section>
 
-      <details className="maono-detail-section">
+      <details className="maono-detail-section" open={sectors || undefined}>
         <summary>
           <span>
             <strong>Aparência</strong>
@@ -437,16 +465,58 @@ export default function LayerStyleEditor({
                       : "Escala do preenchimento"}
                 </strong>
               </header>
+              {theme ? (
+                <>
+                  {style.colorScale === "quantize" ? (
+                    <>
+                      <div className="maono-sector-method" role="group" aria-label="Classificação">
+                        {(["equal", "quintile"] as const).map(method => {
+                          const selected = method === (style.sectorMethod ?? "equal");
+                          const valid = method === "equal" || (theme.colors.length >= 5 &&
+                            supportsQuintiles(style.colorField ?? "",style.sectorDomain));
+                          return <button key={method} type="button" aria-pressed={selected}
+                            disabled={!valid}
+                            title={valid ? undefined : "É preciso usar a publicação aprovada e pelo menos cinco cores."}
+                            onClick={() => {
+                              if (!selected) onChange({kind:"fillPalette",value:{...theme,sectorMethod:method}});
+                            }}>{method === "equal" ? "Intervalos iguais" : "Quintis"}</button>;
+                        })}
+                      </div>
+                      <SectorRamp style={style} palette={theme} />
+                    </>
+                  ) : (
+                    <button type="button" className="maono-sector-action"
+                      onClick={() => onChange({kind: "fillScale", value: "quantize"})}>
+                      Usar intervalos iguais
+                    </button>
+                  )}
+                  <div className="maono-style-inline-heading maono-sector-direction">
+                    <span>{theme.label}</span>
+                    <button type="button" className="maono-sector-action"
+                      aria-pressed={Boolean(theme.reversed)}
+                      disabled={theme.colors.length < 2 || theme.colors.length > 20}
+                      onClick={() => onChange({kind: "fillPalette", value: invertSectorPalette(theme)})}>
+                      <span aria-hidden="true">⇄</span> Inverter cores
+                    </button>
+                  </div>
+                  <PalettePicker paletteId={theme.id} colors={theme.colors} scale="quantize"
+                    reversed={theme.reversed}
+                    onChange={value => onChange({kind: "fillPalette", value})} />
+                </>
+              ) : (
               <ColorScaleControl
+                view={style.colorView}
+                remote={Boolean(style.libraryColorFields)}
                 field={style.colorField}
                 scale={style.colorScale}
                 paletteId={style.colorPaletteId}
                 palette={style.colorPalette}
-                fields={fields}
+                fields={colorFields}
                 paletteOnly={layer.type === "heatmap"}
                 onScaleChange={(value) => onChange({ kind: "fillScale", value })}
                 onPaletteChange={(value) => onChange({ kind: "fillPalette", value })}
               />
+              )}
             </section>
           ) : null}
 
@@ -466,7 +536,13 @@ export default function LayerStyleEditor({
 
               {style.strokeEnabled ? (
                 <>
-                  {!style.strokeColorField ? (
+                  {!style.strokeColorField ? sectors ? (
+                    <SectorColor
+                      channel="stroke"
+                      color={style.strokeColor}
+                      onChange={(value) => onChange({ kind: "strokeColor", value })}
+                    />
+                  ) : (
                     <label className="maono-style-color-input">
                       <span>Cor fixa do contorno</span>
                       <input
@@ -492,8 +568,9 @@ export default function LayerStyleEditor({
                     />
                   ) : null}
 
-                  {style.strokeColorField ? (
+                  {style.strokeColorField && !sectors ? (
                     <ColorScaleControl
+                      view={style.strokeColorView}
                       field={style.strokeColorField}
                       scale={style.strokeColorScale}
                       paletteId={style.strokeColorPaletteId}
@@ -507,14 +584,20 @@ export default function LayerStyleEditor({
                   <RangeControl
                     label="Espessura"
                     value={style.strokeWidth}
-                    minimum={0}
-                    maximum={100}
+                    minimum={sectors ? 0.1 : 0}
+                    maximum={sectors ? 10 : 100}
                     step={0.1}
                     suffix=" px"
                     onCommit={(value) => onChange({ kind: "strokeWidth", value })}
                   />
 
-                  {layer.type === "geojson" ? (
+                  {sectors ? (
+                    <ThinStroke
+                      width={style.strokeWidth}
+                      onChange={(value) => onChange({kind: "strokeWidth", value})}
+                    />
+                  ) : null}
+                  {layer.type === "geojson" || sectors ? (
                     <RangeControl
                       label="Opacidade do contorno"
                       value={opacityToPercent(style.strokeOpacity)}
@@ -652,7 +735,7 @@ export default function LayerStyleEditor({
         </details>
       ) : null}
 
-      <details className="maono-detail-section">
+      {!sectors ? <details className="maono-detail-section">
         <summary>
           <span>
             <strong>Avançado</strong>
@@ -702,7 +785,7 @@ export default function LayerStyleEditor({
           </label>
 
         </div>
-      </details>
+      </details> : null}
 
       <span className="maono-style-palette-catalog" hidden>
         {MAONO_LAYER_PALETTES.length} paletas Maõno disponíveis

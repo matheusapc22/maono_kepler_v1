@@ -1,55 +1,72 @@
+import type { Filter } from "@kepler.gl/types";
+import { getFilterFunction, timeToUnixMilli } from "@kepler.gl/utils";
 import type { DatasetTableReader } from "./dataset-table-reader.ts";
 import { collectionToArray, readValue } from "./selectors.ts";
 
-export type HistogramFilterRule = {
-  columnIndex: number;
-  type: "range" | "timeRange" | "select" | "multiSelect";
-  value: unknown;
-};
+export type HistogramFilterRule = (reader: DatasetTableReader, rowIndex: number) => boolean;
 
 export type CompiledHistogramRules = {
   rules: HistogramFilterRule[];
   unsupported: boolean;
+  cacheable: boolean;
   signature: string;
 };
 
+type Context = { dataset: unknown; layers: unknown };
+
 function valueArray(value: unknown): unknown[] {
+  if (value == null) return [];
+  if (typeof value !== "object") return [value];
   const array = collectionToArray<unknown>(value);
-  if (array.length) return array;
-  return value == null ? [] : [value];
+  return array.length || Array.isArray(value) || typeof readValue(value, "toArray") === "function" ||
+    Symbol.iterator in value ? array : [value];
 }
 
-function firstString(value: unknown): string | null {
-  const first = valueArray(value)[0];
-  const normalized = String(first ?? "").trim();
-  return normalized || null;
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Number(value.trim());
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-function dataIds(filter: unknown) {
-  return valueArray(readValue(filter, "dataId"))
-    .map((value) => String(value ?? "").trim())
-    .filter(Boolean);
+function finiteTemporalValue(value: unknown): number | null {
+  if (value instanceof Date) return finiteNumber(value.getTime());
+  const numeric = finiteNumber(value);
+  if (numeric !== null) return numeric;
+  if (typeof value === "string" && value.trim()) return finiteNumber(Date.parse(value.trim()));
+  return null;
 }
 
-function filterValue(filter: unknown, type: string): unknown {
-  const raw = readValue(filter, "value");
-  if (type === "range" || type === "timeRange" || type === "multiSelect") {
-    return valueArray(raw);
-  }
-  if (type === "select") {
-    const values = valueArray(raw);
-    return values.length <= 1 ? values[0] : values;
-  }
-  return raw;
+export function toFiniteHistogramValue(value: unknown, temporal: boolean) {
+  return temporal ? finiteTemporalValue(value) : finiteNumber(value);
 }
 
-function stableValue(value: unknown): string {
-  if (Array.isArray(value)) return JSON.stringify(value);
-  if (value && typeof value === "object") {
-    const array = collectionToArray(value);
-    if (array.length) return JSON.stringify(array);
-  }
-  return JSON.stringify(value ?? null);
+// The polygon's names are layer labels. Kepler resolves positions through the
+// original layer instances and intersects all addressed layers of this dataset.
+function spatialRule(filter: unknown, datasetId: string, context?: Context): HistogramFilterRule | null {
+  const container = readValue(context?.dataset, "dataContainer");
+  const ids = valueArray(readValue(filter, "layerId"));
+  const value = readValue(filter, "value");
+  const geometry = readValue(value, "geometry");
+  if (!container || !ids.length || !["Polygon", "MultiPolygon"].includes(geometry?.type) ||
+    !Array.isArray(geometry.coordinates) || !geometry.coordinates.length) return null;
+
+  const layers = collectionToArray(context?.layers).filter(layer =>
+    ids.includes(layer.id) && layer.config?.dataId === datasetId);
+  // getFilterFunction defaults to true for missing or unrecognized layers.
+  // Surface those as unsupported instead of silently presenting a global plot.
+  if (!layers.length || layers.some(layer =>
+    !["point", "icon", "line", "arc", "hexagonId", "geojson"].includes(layer.type) ||
+    typeof layer.getPositionAccessor !== "function" ||
+    (layer.type === "geojson" && typeof layer.isInPolygon !== "function"))) return null;
+
+  const predicate = getFilterFunction(null, datasetId,
+    { type: "polygon", layerId: ids, value } as Filter, layers, container);
+  const row = { index: 0, dataContainer: container };
+  return (_reader, index) => {
+    row.index = index;
+    return predicate(row);
+  };
 }
 
 export function compileOtherDatasetFilters(
@@ -57,80 +74,93 @@ export function compileOtherDatasetFilters(
   datasetId: string,
   excludedIndex: number,
   reader: DatasetTableReader,
+  context?: Context,
 ): CompiledHistogramRules {
-  const rules: HistogramFilterRule[] = [];
-  const signatureParts: string[] = [];
-  let unsupported = false;
+  const compiled: CompiledHistogramRules = {
+    rules: [], unsupported: false, cacheable: true, signature: "",
+  };
+  const signature: unknown[] = [datasetId];
+  const fields = collectionToArray(readValue(context?.dataset, "fields"));
+  const spatial: HistogramFilterRule[] = [];
+  const unsupported = () => {
+    compiled.unsupported = true;
+    compiled.cacheable = false;
+  };
 
   collectionToArray<unknown>(rawFilters).forEach((filter, index) => {
     if (index === excludedIndex || readValue(filter, "enabled") === false) return;
+    const slot = valueArray(readValue(filter, "dataId")).indexOf(datasetId);
+    if (slot < 0) return;
 
-    const filterDataIds = dataIds(filter);
-    if (filterDataIds.length !== 1 || filterDataIds[0] !== datasetId) return;
+    const type = readValue(filter, "type");
+    if (!type) return; // Pending field selection.
+    if (type === "polygon") {
+      // Both geometry and layer accessors can change with the same dataContainer.
+      compiled.cacheable = false;
+      try {
+        const rule = spatialRule(filter, datasetId, context);
+        if (!rule) return unsupported();
+        spatial.push(rule);
+      } catch {
+        unsupported();
+      }
+      return;
+    }
+    if (!["range", "timeRange", "select", "multiSelect"].includes(type)) return unsupported();
 
-    const type = String(readValue(filter, "type") ?? "");
-    const fieldName = firstString(readValue(filter, "name"));
-    if (!fieldName) return;
+    const values = valueArray(readValue(filter, "value"));
+    if (!values.length) return;
+    const name = valueArray(readValue(filter, "name"))[slot];
+    const column = valueArray(readValue(filter, "fieldIdx"))[slot];
+    const field = typeof column === "number" && Number.isInteger(column) && column >= 0
+      ? column : reader.fieldIndex(String(name ?? ""));
+    if (field < 0 || field >= reader.fieldNames.length) return unsupported();
 
-    const columnIndex = reader.fieldIndex(fieldName);
-    if (columnIndex < 0) return;
-
-    if (!["range", "timeRange", "select", "multiSelect"].includes(type)) {
-      unsupported = true;
-      signatureParts.push(`${index}:${type}:${fieldName}:unsupported`);
+    if (type === "range" || type === "timeRange") {
+      const temporal = type === "timeRange";
+      const convert = temporal ? finiteTemporalValue : finiteNumber;
+      const low = convert(values[0]);
+      const high = convert(values[1]);
+      if (low === null || high === null || values.length !== 2 || low > high) return unsupported();
+      const domain = valueArray(readValue(filter, "domain"));
+      // A full GPU range still rejects missing cells in Kepler's accessor.
+      if (!readValue(filter, "gpu") && low === convert(domain[0]) && high === convert(domain[1])) return;
+      const mapped = temporal && readValue(readValue(fields[field], "filterProps"), "mappedValue");
+      const format = temporal && readValue(fields[field], "format");
+      if (Array.isArray(mapped)) compiled.cacheable = false;
+      signature.push([type, field, low, high, format]);
+      compiled.rules.push((table, index) => {
+        const raw = mapped ? mapped[index] : table.valueAt(index, field);
+        const numeric = !mapped && format && (typeof raw === "string" || typeof raw === "number")
+          ? timeToUnixMilli(raw, format) : convert(raw);
+        return numeric !== null && numeric >= low && numeric <= high;
+      });
       return;
     }
 
-    const value = filterValue(filter, type);
-    rules.push({
-      columnIndex,
-      type: type as HistogramFilterRule["type"],
-      value,
-    });
-    signatureParts.push(`${index}:${type}:${fieldName}:${stableValue(value)}`);
+    // Kepler compares categorical values strictly. Preserve false and avoid
+    // repeatedly traversing every selected category for every row.
+    if (values.some(v => v !== null && typeof v !== "string" && typeof v !== "boolean" && !Number.isFinite(v))) return unsupported();
+    const selected = new Set(values);
+    signature.push([type, field, values]);
+    compiled.rules.push((table, index) => selected.has(table.valueAt(index, field)));
   });
 
-  return {
-    rules,
-    unsupported,
-    signature: signatureParts.join("|"),
-  };
-}
-
-function finiteNumber(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string" || value.trim() === "") return null;
-
-  const parsed = Number(value.trim());
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function finiteTemporalValue(value: unknown): number | null {
-  if (value instanceof Date) {
-    const time = value.getTime();
-    return Number.isFinite(time) ? time : null;
+  // Run inexpensive attribute filters before invoking layer accessors.
+  for (const rule of spatial) {
+    compiled.rules.push((table, index) => {
+      if (compiled.unsupported) return false;
+      try {
+        return rule(table, index);
+      } catch {
+        // The engine checks this flag again after the scan and discards partial results.
+        unsupported();
+        return false;
+      }
+    });
   }
-
-  const numeric = finiteNumber(value);
-  if (numeric !== null) return numeric;
-
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value.trim());
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  return null;
-}
-
-function categoricalValues(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  const array = collectionToArray<unknown>(value);
-  if (array.length) return array;
-  return value == null ? [] : [value];
-}
-
-function includesValue(values: unknown[], candidate: unknown) {
-  return values.some((value) => Object.is(value, candidate) || String(value) === String(candidate));
+  compiled.signature = JSON.stringify(signature);
+  return compiled;
 }
 
 export function rowPassesHistogramRules(
@@ -139,25 +169,7 @@ export function rowPassesHistogramRules(
   rules: readonly HistogramFilterRule[],
 ) {
   for (const rule of rules) {
-    const cell = reader.valueAt(rowIndex, rule.columnIndex);
-
-    if (rule.type === "range" || rule.type === "timeRange") {
-      const converter = rule.type === "timeRange" ? finiteTemporalValue : finiteNumber;
-      const pair = categoricalValues(rule.value).slice(0, 2).map(converter);
-      if (pair.length !== 2 || pair[0] === null || pair[1] === null) continue;
-      const numeric = converter(cell);
-      if (numeric === null || numeric < pair[0] || numeric > pair[1]) return false;
-      continue;
-    }
-
-    const selected = categoricalValues(rule.value);
-    if (!selected.length) continue;
-    if (!includesValue(selected, cell)) return false;
+    if (!rule(reader, rowIndex)) return false;
   }
-
   return true;
-}
-
-export function toFiniteHistogramValue(value: unknown, temporal: boolean) {
-  return temporal ? finiteTemporalValue(value) : finiteNumber(value);
 }

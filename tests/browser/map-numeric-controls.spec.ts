@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
+import { browserAssertFixture } from "./fixtures/esbuild-browser-assert";
 
 // Mounted production components with synthetic callback state. Full Kepler
 // rendering and save/reload remain covered by map-panel-minimal.spec.ts.
@@ -65,6 +66,7 @@ test.beforeAll(async () => {
     write: false,
     outfile: "numeric-controls-fixture.js",
     jsx: "automatic",
+    plugins: [browserAssertFixture],
     define: { "process.env.NODE_ENV": '"production"' },
     logLevel: "silent",
   });

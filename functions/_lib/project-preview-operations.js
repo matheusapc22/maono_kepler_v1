@@ -1,3 +1,6 @@
+export { usesLabLedger } from './lab-tiles-environment.js';
+import { checkLabPreviewActor, isLabPreview } from './lab-tiles-preview.js';
+export { authorizeLabPreviewRequest } from './lab-tiles-preview.js';
 import { logPreviewServerMetric } from './project-preview-metrics.js';
 import { normalizeRole } from './auth.js';
 import { can } from './permissions.js';
@@ -51,6 +54,9 @@ async function receiptFor(db, op) {
     AND EXISTS(SELECT 1 FROM project_config_revisions r WHERE r.save_operation_id=s.id
       AND r.project_id=s.project_id AND r.revision=? AND r.status='READY' AND r.checksum=?)`)
     .bind(op.save_operation_id || op.save_operation_key,op.organization_id,op.project_id,op.revision,op.config_checksum).first();
+  // Never accept a native points-only thumbnail for a territorial receipt.
+  if (save && (JSON.parse(save.domain_json || '{}').labTilesVersion === 1) !== isLabPreview(op))
+    throw previewError('LAB_PROJECT_PREVIEW_UNAVAILABLE',409);
   const receipt = save?.receipt_json ? JSON.parse(save.receipt_json) : null;
   if (!save || !receipt || receipt.operationId !== op.save_operation_key || Number(receipt.organizationId) !== op.organization_id ||
     Number(receipt.projectId) !== op.project_id || Number(receipt.publishedRevision) !== op.revision || receipt.checksum !== op.config_checksum ||
@@ -74,7 +80,9 @@ async function authorize(db,env,op) {
   if (actor.role !== 'super_admin' && (denials.results || []).some(r => r.permission === 'project.save')) throw previewError('PROJECT_PREVIEW_PERMISSION_REVOKED',403);
   if (!project || !project.active || (project.lifecycle_state != null && project.lifecycle_state !== 'ACTIVE')) throw previewError('PROJECT_PREVIEW_PROJECT_UNAVAILABLE',409);
   if (resolveEffectiveProjectMapRoute(actor,project).mode !== 'editor' || !(await can({...env,DB:db},actor,'project.save',{project,projectId:project.id,organizationId:op.organization_id})).allowed) throw previewError('PROJECT_PREVIEW_PERMISSION_REVOKED',403);
-  const grants = await db.prepare("SELECT expires_at FROM user_permissions WHERE user_id=? AND active=1 AND permission IN ('project.save','project.map.edit') AND expires_at IS NOT NULL").bind(actor.id).all();
+  const lab = await checkLabPreviewActor({...env,DB:db},actor,project,op);
+  const grants = await db.prepare(`SELECT expires_at FROM user_permissions WHERE user_id=? AND active=1 AND
+    permission IN ('project.save','project.map.edit'${lab ? ",'project.view','organization.projects.geojson.view'" : ""}) AND expires_at IS NOT NULL`).bind(actor.id).all();
   const deadlines = (grants.results || []).map(r => Date.parse(r.expires_at)).filter(t => Number.isFinite(t) && t > Date.now());
   return { actor,project,generation:Number(generation.version),validUntil:deadlines.length ? Math.min(...deadlines) : Number.MAX_SAFE_INTEGER };
 }
@@ -89,7 +97,8 @@ export async function registerPreviewOperation(env,{ actor,project,manifest:inpu
   await requirePreviewSchema(db);
   if (String(project.id) !== manifest.projectId || String(project.organization_id) !== manifest.organizationId) throw previewError('PROJECT_PREVIEW_SCOPE_MISMATCH',409);
   const candidate = { organization_id:Number(manifest.organizationId),project_id:Number(manifest.projectId),actor_user_id:number(actor.id,'PROJECT_PREVIEW_ACTOR_INVALID',1),
-    save_operation_key:manifest.saveOperationId,revision:manifest.revision,config_checksum:manifest.configChecksum };
+    save_operation_key:manifest.saveOperationId,revision:manifest.revision,config_checksum:manifest.configChecksum,
+    renderer_version:manifest.rendererVersion,capture_method:manifest.captureMethod };
   const auth = await authorize(db,env,candidate);
   const save = await receiptFor(db,candidate);
   const existing = await getPreviewOperation(env,{ organizationId:candidate.organization_id,projectId:candidate.project_id,actorUserId:candidate.actor_user_id,operationId:manifest.operationId });

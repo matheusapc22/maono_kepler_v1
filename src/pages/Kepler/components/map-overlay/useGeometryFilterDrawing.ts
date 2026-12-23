@@ -48,7 +48,11 @@ export function createGeometryFilterFeature(
 ): Feature | null {
   if (points.length < 3) return null;
 
-  const coordinates = points.map((point) => [point.longitude, point.latitude]);
+  const coordinates = points.filter((p,i) => i===0 || p.latitude!==points[i-1].latitude ||
+    p.longitude!==points[i-1].longitude).map((point) => [point.longitude, point.latitude]);
+  const last = coordinates[coordinates.length-1];
+  if (last[0]===coordinates[0][0] && last[1]===coordinates[0][1]) coordinates.pop();
+  if (coordinates.length<3) return null;
   coordinates.push([...coordinates[0]]);
 
   return {
@@ -87,12 +91,12 @@ export function useGeometryFilterDrawing(
     setPoints((current) => current.slice(0, -1));
   }, []);
 
-  const finish = useCallback(() => {
+  const finish = useCallback((accept?: (feature: Feature) => boolean) => {
     const feature = createGeometryFilterFeature(points);
-    if (!feature) return null;
+    if (!feature || (accept && !accept(feature))) return null;
 
+    // Keep the outline visible while the user chooses the target layers.
     setActive(false);
-    setPoints([]);
     return feature;
   }, [points]);
 

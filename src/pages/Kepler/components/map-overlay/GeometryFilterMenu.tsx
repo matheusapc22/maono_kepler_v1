@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { AddDataDockContext } from "../maono-map-shell/AddDataDockContext";
+import { SECTOR_FILTER_ID, sameSectorArea, sectorAreaForFeature } from "./sector-geometry-filter";
 import { useDispatch, useStore } from "react-redux";
 
 import type { Feature } from "@kepler.gl/types";
@@ -20,6 +22,7 @@ type GeometryFilterStatus = {
 
 type GeometryFilterMenuProps = {
   feature: Feature;
+  sectorLayerId?: string | null;
   sourceLayerId?: string | null;
   existingFilterId?: string | null;
   initialLayerIds?: string[] | null;
@@ -51,6 +54,7 @@ function normalizedIds(values: string[] | null | undefined) {
 
 export default function GeometryFilterMenu({
   feature,
+  sectorLayerId = null,
   sourceLayerId = null,
   existingFilterId = null,
   initialLayerIds = null,
@@ -63,6 +67,10 @@ export default function GeometryFilterMenu({
   const dispatch = useDispatch();
   const store = useStore();
   const { context } = useMapPanel();
+  const selection = useContext(AddDataDockContext)?.selection;
+  const controls = selection?.controls;
+  const drawn = useMemo(() => sectorLayerId ? sectorAreaForFeature(feature) : null, [feature,sectorLayerId]);
+  const acceptsArea = Boolean(drawn && controls);
   const [selectedLayerIds, setSelectedLayerIds] = useState<string[]>([]);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(
     existingFilterId,
@@ -71,8 +79,9 @@ export default function GeometryFilterMenu({
   const [status, setStatus] = useState<GeometryFilterStatus | null>(null);
 
   const layerOptions = useMemo(
-    () => geometryFilterLayerOptions(store.getState(), sourceLayerId),
-    [sourceLayerId, store],
+    () => geometryFilterLayerOptions(store.getState(), sourceLayerId).map(layer =>
+      layer.id===sectorLayerId ? {...layer,filterable:acceptsArea} : layer),
+    [sourceLayerId, store, sectorLayerId, acceptsArea],
   );
   const filterableLayerIds = useMemo(
     () => layerOptions.filter((layer) => layer.filterable).map((layer) => layer.id),
@@ -95,7 +104,6 @@ export default function GeometryFilterMenu({
   }, [
     existingFilterId,
     feature?.id,
-    initialLayerIds,
     initialSelectionKey,
     selectionKey,
   ]);
@@ -105,8 +113,14 @@ export default function GeometryFilterMenu({
     "filterByGeometry",
     "editFilters",
   );
+  const wantsSectors = !!sectorLayerId && selectedLayerIds.includes(sectorLayerId);
+  const ownsSectors = !!sectorLayerId && appliedLayerIds.includes(sectorLayerId) &&
+    sameSectorArea(drawn,controls?.area);
+  const waiting = (wantsSectors || ownsSectors) && selection?.view.status!=="ready";
+  const nativeId = activeFilterId===SECTOR_FILTER_ID ? null : activeFilterId;
   const canApply =
     authorization.ok &&
+    !waiting &&
     selectedLayerIds.length > 0 &&
     !sameLayerSelection(selectedLayerIds, appliedLayerIds);
 
@@ -151,28 +165,51 @@ export default function GeometryFilterMenu({
       return;
     }
 
-    const result = activeFilterId
+    if (!canApply) return;
+    // O Kepler filtra somente tabelas locais. O IBGE combina a área com as
+    // regras e IDs já ativos e devolve novos blocos, faixas, tabela e totais.
+    const localIds = selectedLayerIds.filter(id => id!==sectorLayerId);
+    if (wantsSectors && (!controls || !drawn)) {
+      setStatus({tone:"error",text:"Confira o polígono e aguarde a camada do IBGE."});
+      return;
+    }
+    const result = !localIds.length
+      ? nativeId ? removeGeometryFilter({
+          dispatch: action => dispatch(action as any),getState:()=>store.getState(),filterId:nativeId,
+        }) : null
+      : nativeId
       ? updateGeometryFilterLayers({
           dispatch: (action) => dispatch(action as any),
           getState: () => store.getState(),
-          filterId: activeFilterId,
-          targetLayerIds: selectedLayerIds,
+          filterId: nativeId,
+          targetLayerIds: localIds,
         })
       : applyGeometryFilter({
           dispatch: (action) => dispatch(action as any),
           getState: () => store.getState(),
           feature,
           sourceLayerId,
-          targetLayerIds: selectedLayerIds,
+          targetLayerIds: localIds,
         });
 
-    if (!result.ok) {
+    if (result && !result.ok) {
       setStatus({ tone: "error", text: result.reason });
       telemetry("map_panel_command_denied", result.code);
       return;
     }
 
-    const value = result.value;
+    if (wantsSectors || ownsSectors) {
+      const area = wantsSectors ? drawn : {mode:"territory" as const};
+      if (!area || !controls?.setArea(area)) {
+        setStatus({tone:"error",text:"O recorte não pôde ser enviado. Confira a camada do IBGE."});
+        return;
+      }
+      telemetry("map_panel_command_executed", "SECTOR_AREA_REQUESTED");
+      // A consulta é assíncrona. O resumo confirmado no mapa mostra o resultado.
+      onExit?.();
+      return;
+    }
+    const value = result?.value;
     if (!value) {
       setStatus({
         tone: "error",
@@ -207,18 +244,22 @@ export default function GeometryFilterMenu({
     }
 
     const id = activeFilterId;
-    const result = removeGeometryFilter({
+    const result = nativeId ? removeGeometryFilter({
       dispatch: (action) => dispatch(action as any),
       getState: () => store.getState(),
-      filterId: id,
-    });
+      filterId: nativeId,
+    }) : null;
 
-    if (!result.ok) {
+    if (result && !result.ok) {
       setStatus({ tone: "error", text: result.reason });
       telemetry("map_panel_command_denied", result.code);
       return;
     }
 
+    if (ownsSectors && !controls?.setArea({mode:"territory"})) {
+      setStatus({tone:"error",text:"Não foi possível limpar o recorte dos setores."});
+      return;
+    }
     setActiveFilterId(null);
     setAppliedLayerIds([]);
     setStatus({ tone: "success", text: "Filtro geométrico removido." });
@@ -236,7 +277,11 @@ export default function GeometryFilterMenu({
         <div>
           <small>Filtragem espacial</small>
           <strong>{title}</strong>
-          <span>{description}</span>
+          <span>{wantsSectors
+            ? "Entram os setores inteiros que tocam a área desenhada. Os demais filtros continuam ativos."
+            : description}</span>
+          {wantsSectors && !ownsSectors && controls?.area.mode!=="territory" &&
+            <span>Este desenho substituirá o recorte espacial anterior do IBGE.</span>}
         </div>
         <div className="maono-map-tooltip__filter-tools">
           <button
@@ -279,7 +324,7 @@ export default function GeometryFilterMenu({
                 />
                 <span className="maono-map-tooltip__layer-copy">
                   <strong>{layer.label}</strong>
-                  <small>{layer.type || "tipo desconhecido"}</small>
+                  <small>{layer.id===sectorLayerId ? "Setores censitários · IBGE" : layer.type || "tipo desconhecido"}</small>
                 </span>
                 <span
                   className={`maono-map-tooltip__layer-state${layer.source ? " is-source" : ""}`}
@@ -307,7 +352,7 @@ export default function GeometryFilterMenu({
           className={`maono-map-tooltip__filter-status${status ? ` is-${status.tone}` : ""}`}
           role={status?.tone === "error" ? "alert" : "status"}
         >
-          {status?.text ||
+          {status?.text || (waiting ? "Aguardando a consulta dos setores…" : "") ||
             (!authorization.ok
               ? authorization.reason
               : selectedLayerIds.length
@@ -329,7 +374,7 @@ export default function GeometryFilterMenu({
               type="button"
               className="maono-map-tooltip__remove-filter"
               onClick={removeCurrentFilter}
-              disabled={!authorization.ok}
+              disabled={!authorization.ok || (ownsSectors && selection?.view.status==="updating")}
             >
               Remover filtro
             </button>

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 import MapShellIcon from "./MapShellIcon";
 import type { MaonoMapPanelTab } from "./map-shell-events";
@@ -9,6 +9,7 @@ import {
 } from "./map-shell-panels";
 
 type MapPanelHostProps = {
+  hostRef?: Ref<HTMLDivElement>;
   available: boolean;
   open: boolean;
   activePanel: MaonoMapShellPanel;
@@ -19,6 +20,7 @@ type MapPanelHostProps = {
 };
 
 export default function MapPanelHost({
+  hostRef,
   available,
   open,
   activePanel,
@@ -42,6 +44,7 @@ export default function MapPanelHost({
 
   return (
     <div
+      ref={hostRef}
       className="maono-map-panel-host"
       data-active-panel={activePanel}
       data-active-tab={activeLayerTab}

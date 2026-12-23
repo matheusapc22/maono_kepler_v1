@@ -1,0 +1,38 @@
+.maono-map-runtime [data-maono-project-unavailable] {
+  position: absolute;
+  top: 16px;
+  right: 64px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: min(390px, calc(100% - 92px));
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #101a26;
+  color: #e7edf6;
+  border: 1px solid #8b713e;
+  box-shadow: 0 4px 24px #0004;
+  font-size: 13px;
+  line-height: 1.45;
+}
+[data-maono-project-unavailable] strong {
+  display: block;
+  color: #f7ca63;
+  font-size: 14px;
+  margin-bottom: 3px;
+}
+[data-maono-project-unavailable] button {
+  background: transparent;
+  border: 1px solid #dac18b;
+  color: #f7ca63;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+[data-maono-project-unavailable] button:hover,
+[data-maono-project-unavailable] button:focus-visible {
+  background: #f7ca63;
+  color: #101a26;
+}
