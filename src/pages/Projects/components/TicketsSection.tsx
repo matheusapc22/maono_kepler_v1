@@ -346,6 +346,8 @@ function TicketsSectionContent({
 
         if (!response.pagination.snapshot && response.pagination.page > response.pagination.totalPages) {
           const lastPage = Math.max(1, response.pagination.totalPages);
+          // The server reported a shorter result set. Earlier pages can still contain removed tickets.
+          cache.clear(ticketPrefix(debouncedFilters));
           response = await readTicketPage(cache, organizationId, debouncedFilters, lastPage, paging);
           if (requestSequence !== listRequestSequenceRef.current || requestRevision !== mutationRevision.current || !mounted.current || requestOrganizationKey !== organizationKeyRef.current) return;
         }
