@@ -52,6 +52,11 @@ on:
         required: false
         default: ""
         type: string
+      central350_receipt:
+        description: "Central 350 run only. Digest emitted by the protected preflight for the new enrollment."
+        required: false
+        default: ""
+        type: string
       confirmation:
         description: "preflight=PREPARE_PRODUCTION_ACCEPTANCE | run=RUN_PRODUCTION_ACCEPTANCE | closure=RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE"
         required: true
@@ -89,6 +94,118 @@ jobs:
       - name: Validate acceptance operator contracts
         run: node --test tests/production-acceptance-operator*.test.mjs
 
+  central-350-check:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'central-350-pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      release: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Validate new enrollment before requesting any credentials
+        id: pin
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          PRODUCT: ${{ inputs.expected_product_sha }}
+          SCOPE: ${{ inputs.organization_id }}
+          EXTRA: ${{ format('{0}{1}{2}{3}', inputs.project_slug, inputs.qa_user_ids, inputs.cc03_window, inputs.cc07_plan) }}
+          RECEIPT: ${{ inputs.central350_receipt }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = matheusapc22/maono_kepler_v1
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = matheusapc22
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "${RUNNER_DEBUG:-0}" != 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$SCOPE" = new
+          test -z "$EXTRA"
+          case "$MODE/$CONFIRMATION" in
+            run/RUN_PRODUCTION_ACCEPTANCE) [[ "$RECEIPT" =~ ^[a-f0-9]{64}$ ]] ;;
+            preflight/PREPARE_PRODUCTION_ACCEPTANCE|closure/RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE) test -z "$RECEIPT" ;;
+            *) exit 2 ;;
+          esac
+          [[ "$PRODUCT" =~ ^[a-f0-9]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$PRODUCT_BRANCH" --jq .commit.sha)" = "$PRODUCT"
+          echo "sha=$PRODUCT" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ steps.pin.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Require the dedicated registered suite on the pinned product
+        run: |
+          set -euo pipefail
+          node scripts/acceptance/operator.mjs --mode describe --suite central-350-pilot | jq -e '
+            .id == "central-350-pilot" and .version == 1 and .mutationMode == "controlled_mutation"
+            and .manualAdministration and .requiredProfiles == ["recipient"]'
+
+  central-350:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'central-350-pilot'
+    needs: central-350-check
+    name: 'Central 350 · ${{ inputs.mode }} · new · ${{ needs.central-350-check.outputs.release }}'
+    runs-on: ubuntu-24.04
+    environment: production-acceptance
+    timeout-minutes: 210
+    env:
+      VALIDATED_RELEASE_SHA: ${{ needs.central-350-check.outputs.release }}
+      MODE: ${{ inputs.mode }}
+      SUITE: ${{ inputs.suite }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      ORG_ID: ${{ inputs.organization_id }}
+      CENTRAL350_RECEIPT: ${{ inputs.central350_receipt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.central-350-check.outputs.release }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Recheck control and product after human review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$VALIDATED_RELEASE_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$PRODUCT_BRANCH" --jq .commit.sha)" = "$VALIDATED_RELEASE_SHA"
+      - name: Execute only the approved phase
+        id: pilot
+        timeout-minutes: 192
+        env:
+          MAONO_PAGES_WINDOW_OWNER: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
+          MAONO_350_PLAN_JSON: ${{ secrets.MAONO_350_PLAN_JSON }}
+          MAONO_350_PAGES_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN' || 'MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN'] }}
+          MAONO_350_EDGE_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_350_EDGE_READ_TOKEN' || 'MAONO_350_EDGE_TOKEN'] }}
+          MAONO_350_WORKER_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_350_WORKER_READ_TOKEN' || 'MAONO_350_WORKER_TOKEN'] }}
+          MAONO_350_D1_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN }}
+          MAONO_350_D1_CONTROL_TOKEN: ${{ inputs.mode != 'preflight' && secrets.MAONO_350_D1_CONTROL_TOKEN || '' }}
+          MAONO_350_RECIPIENT_JSON: ${{ inputs.mode == 'run' && secrets.MAONO_350_RECIPIENT_JSON || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/acceptance/operator.mjs --suite central-350-pilot --mode "$MODE" \
+            --organization-id new --expected-commit "$VALIDATED_RELEASE_SHA" \
+            --report .tmp/production-acceptance/report.json
+      - name: Retain only the sanitized pilot journal
+        if: always() && steps.pilot.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: central-350-${{ inputs.mode }}-${{ github.run_id }}
+          path: .tmp/production-acceptance/report*.json
+          if-no-files-found: error
+          retention-days: 14
+
   browser-setup-smoke:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -110,7 +227,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=no)"
 
   validate:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'central-350-pilot'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
