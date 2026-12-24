@@ -3,6 +3,8 @@ import {sha256Text} from './production-migration-lib.mjs';
 
 const reviewFile = 'scripts/migrations/references/central-337-runtime.json';
 const modeFile = 'scripts/migrations/references/central-337-mode.txt';
+const pilotFile = 'scripts/migrations/references/central-337-pilot-review.json';
+const pilotSha256 = '4c124ddc759de55f9cd74c4c5b7d094219e7b7be8a7f9e4ccc567e31013037e9';
 const reviewSha256 = '7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4';
 const digest = value => sha256Text(JSON.stringify(value));
 
@@ -27,7 +29,28 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   }
 
   // The review itself is mandatory. Never discover pins from the checkout.
-  const review = JSON.parse(source(reviewFile, reviewSha256));
+  const prior = JSON.parse(source(reviewFile, reviewSha256));
+  const pilot = JSON.parse(source(pilotFile, pilotSha256));
+  if (pilot.supersedes.review !== prior.review || pilot.supersedes.sha256 !== reviewSha256 ||
+      pilot.supersedes.previousEvidenceAndApprovalReusable !== false || pilot.operationalApproval !== false) drift(pilotFile);
+
+  // Extend only the named live sources. G1 snapshots and historical pins stay
+  // with the immutable order-3 review. A missing supplement never selects CC07.
+  const commonPins = {...prior.commonPins};
+  for (const [path, change] of Object.entries(pilot.replacements)) {
+    if (commonPins[path] !== change.from || change.from === change.to) drift(path);
+    commonPins[path] = change.to;
+  }
+  for (const [path, pin] of Object.entries(pilot.additions)) {
+    if (Object.hasOwn(commonPins, path)) drift(path);
+    commonPins[path] = pin;
+  }
+  const review = {
+    ...prior, review: pilot.review, productBase: pilot.productBase, supersedes: pilot.supersedes,
+    commonPins, serviceByMode: pilot.serviceByMode, reviewedEffects: pilot.reviewedEffects,
+    additionalRoots: [...prior.additionalRoots, ...pilot.additionalRoots],
+    supplementaryFiles: [...prior.supplementaryFiles, ...pilot.supplementaryFiles],
+  };
   if (review.v5 !== contractSha256 || review.v4 !== contract.supersedes.sha256 || review.operationalApproval !== false) drift(reviewFile);
   source(contract.supersedes.contract, review.v4);
   const tag = source(modeFile);
@@ -56,7 +79,8 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   for (const [path, pin] of Object.entries(active)) source(path, pin);
 
   const runtime = {
-    review: review.review, mode, reviewSha256, historicalSourceDigest: digest(contract.sourcePins),
+    review: review.review, mode, reviewSha256: pilotSha256, parentReviewSha256: reviewSha256,
+    historicalSourceDigest: digest(contract.sourcePins),
     historicalLocations: review.historicalLocations, activeSourceDigest: digest(active),
     operationalApproval: false,
   };

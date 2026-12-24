@@ -1,3 +1,4 @@
+import { pilotPolicy, pilotOrganization } from './central-337-pilot.js';
 import { getDb, getTableColumns } from './organizations.js';
 import { inspectTicketLegacyBackfill } from './ticket-legacy-inventory.js';
 
@@ -33,6 +34,7 @@ export async function prepareCentralCustomer(env, organizationId, creationKey, a
   if (!centralOnboardingEnabled(env) || centralOnboardingExcluded(organizationId)) return false;
   if (!(await hasColumn(env))) throw preparationError('Coluna da preparação não instalada.','CENTRAL_ONBOARDING_SCHEMA_REQUIRED');
   const db = getDb(env);
+  const pilotFence=pilotOrganization(pilotPolicy(env),'organizations');
   const inventory = await inspectTicketLegacyBackfill(env, organizationId);
   if (inventory.sourceCount !== 0 || inventory.excludedSourceCount !== 0) {
     throw preparationError('A preparação exige fonte legada vazia.','CENTRAL_ONBOARDING_LEGACY_PRESENT');
@@ -46,16 +48,16 @@ export async function prepareCentralCustomer(env, organizationId, creationKey, a
     ? 'NOT EXISTS (SELECT 1 FROM tickets t WHERE t.organization_id=organizations.id)'
     : "NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='tickets')";
   let row = await db.prepare(`SELECT central_prepared_at FROM organizations WHERE id=? AND management_create_key=?
-    AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation} AND ${originalActor} AND ${emptyLegacy}`)
+    AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation} AND ${originalActor} AND ${emptyLegacy}${pilotFence}`)
     .bind(organizationId,creationKey,actorId).first();
   if (!row) throw preparationError('A organização ou operação original não está pronta.','CENTRAL_ONBOARDING_NOT_READY');
   if (row.central_prepared_at === null) {
     await db.prepare(`UPDATE organizations SET central_prepared_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND management_create_key=?
       AND central_prepared_at IS NULL AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation}
-      AND ${originalActor} AND ${emptyLegacy}`).bind(organizationId,creationKey,actorId).run();
+      AND ${originalActor} AND ${emptyLegacy}${pilotFence}`).bind(organizationId,creationKey,actorId).run();
   }
   row = await db.prepare(`SELECT central_prepared_at FROM organizations WHERE id=? AND management_create_key=?
-    AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation} AND ${originalActor} AND ${emptyLegacy}
+    AND ${organizationReady} AND ${noBackfill} AND ${authorizedCreation} AND ${originalActor} AND ${emptyLegacy}${pilotFence}
     AND julianday(central_prepared_at) IS NOT NULL`).bind(organizationId,creationKey,actorId).first();
   if (!row) throw preparationError('A preparação não pôde ser confirmada.','CENTRAL_ONBOARDING_NOT_READY');
   return true;

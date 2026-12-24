@@ -153,22 +153,28 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   assert.deepEqual([...deployed, ...review.supplementaryFiles].sort(), Object.keys(active).sort());
   for (const path of Object.keys(active)) assert.equal(active[path], sha256Text(read(path)), path);
   for (const path of current.runtimeSources) assert.ok(deployed.includes(path), path);
-  assert.equal(deployed.length, 148);
-  assert.equal(Object.keys(active).length, 159);
-  assert.equal(runtime.review, 'central-337-order-3');
+  assert.equal(deployed.length, 150);
+  assert.ok(deployed.includes('workers/central-337-pilot.js'));
+  assert.ok(deployed.includes('functions/_lib/central-337-pilot.js'));
+  assert.equal(Object.keys(active).length, 162);
+  assert.equal(runtime.review, 'central-337-order-4');
+  assert.equal(runtime.parentReviewSha256, review.supersedes.sha256);
+  assert.equal(runtime.reviewSha256, sha256Text(read('scripts/migrations/references/central-337-pilot-review.json')));
   assert.deepEqual(review.supersedes, {
-    review: 'central-337-order-2',
-    sha256: '9e0560bf754a55ce8f3bf483d3aed1a4b536767e7a3b20063ba6a4f5204d8672',
+    review: 'central-337-order-3',
+    sha256: '7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',
     previousEvidenceAndApprovalReusable: false,
   });
-  assert.equal(review.supplementaryFiles.length, 11);
+  assert.equal(review.supplementaryFiles.length, 12);
+  assert.ok(review.supplementaryFiles.includes('wrangler.central-337-pilot.toml.example'));
   assert.equal(runtime.operationalApproval, false);
 });
 
 test('Central review rejects isolated drift in each historical and active input with the exact failing path', () => {
   const {contract, runtime, active} = verifiedDeletionSources(read);
   const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
-    'scripts/migrations/references/central-337-mode.txt', ...Object.keys(active),
+    'scripts/migrations/references/central-337-mode.txt', 'scripts/migrations/references/central-337-pilot-review.json',
+    ...Object.keys(active),
     ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
   for (const source of paths) {
     assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
@@ -213,4 +219,35 @@ test('the applied intake and Central have different ledger keys and the three Ce
     assert.deepEqual(state.earlierPending, []);
     applied.push(name);
   }
+});
+
+test('337 pilot review layers only the approved paths and rejects a return to the CC07 entry or its sources', () => {
+  const pilotPath = 'scripts/migrations/references/central-337-pilot-review.json';
+  const parentPath = 'scripts/migrations/references/central-337-runtime.json';
+  const pilot = JSON.parse(read(pilotPath));
+  const parent = JSON.parse(read(parentPath));
+  const { active, runtime, review } = verifiedDeletionSources(read);
+  assert.equal(sha256Text(read(parentPath)), pilot.supersedes.sha256);
+  assert.equal(pilot.operationalApproval, false);
+  assert.equal(runtime.operationalApproval, false);
+  assert.deepEqual(Object.keys(pilot.replacements), ['central-customer-preparation', 'central-notice-activation',
+    'ticket-access', 'ticket-center', 'ticket-commands', 'ticket-notifications'].map(name => 'functions/_lib/'+name+'.js'));
+  for (const [path, oldHash] of Object.entries(parent.commonPins)) {
+    const delta = pilot.replacements[path];
+    if (delta) assert.equal(delta.from, oldHash);
+    assert.equal(active[path], delta?.to ?? oldHash);
+  }
+  assert.deepEqual(pilot.additionalRoots, ['workers/central-337-pilot.js']);
+  assert.deepEqual(pilot.supplementaryFiles, ['wrangler.central-337-pilot.toml.example']);
+  assert.deepEqual(Object.keys(pilot.additions), ['functions/_lib/central-337-pilot.js',
+    ...pilot.additionalRoots, ...pilot.supplementaryFiles]);
+  assert.deepEqual(review.historicalLocations, parent.historicalLocations);
+  assert.notEqual(pilot.serviceByMode.publish, pilot.serviceByMode.suspend);
+  for (const path of [pilotPath, ...Object.keys(pilot.additions)]) {
+    assert.throws(() => verifiedDeletionSources(p => p === path ? undefined : read(p)),
+      {code:'HISTORICAL_SOURCE_DRIFT',source:path});
+  }
+  const entry = pilot.additionalRoots[0];
+  assert.throws(() => verifiedDeletionSources(p => read(p === entry ? 'workers/ticket-notifications.js' : p)),
+    {code:'HISTORICAL_SOURCE_DRIFT',source:entry});
 });

@@ -1,0 +1,60 @@
+{
+  "review": "central-337-order-4",
+  "operationalApproval": false,
+  "productBase": "abfe6de0de80cba3f9d7886447c81f7fda6c0bde",
+  "supersedes": {
+    "review": "central-337-order-3",
+    "sha256": "7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/central-customer-preparation.js": {
+      "from": "4445254adbbb9aa837b317ce3cfd969e56a5de4658f0169807952ddb61505ba0",
+      "to": "3b40f8fa82380662b12852bf75bbb16c44d0813855b0ea4a99f8698e1ee47afe"
+    },
+    "functions/_lib/central-notice-activation.js": {
+      "from": "4da9bd1d073646b9d608414afb2d7a53f951a88762fd0c4b70077fd70db81d47",
+      "to": "31b48cb92f12acc99b5db5a659fe0edab2ed2cc3f819771e3d8d420e7f7adcb3"
+    },
+    "functions/_lib/ticket-access.js": {
+      "from": "3a28a96654efe2d62ed120bb0534c416daf9091b5619f06b72d326069e8757c5",
+      "to": "d2ebb3a810509031cd2269317e86f13e72e9d46a875d68381814123808198814"
+    },
+    "functions/_lib/ticket-center.js": {
+      "from": "29b01cc0a06ae22c8142c89c0cb337c38b856142b8cf443914b8cf1f257f8db5",
+      "to": "39fa39e674bc05ae56385abef21426dafad85a2ea82d25c21392215394381ad3"
+    },
+    "functions/_lib/ticket-commands.js": {
+      "from": "67cc3963910580584d159197695f74b326966beae3ef25afd5c3396a491b642f",
+      "to": "edd3a9fc793f67d9506badd96d80f2b2a061dc874def0a7b4283d009d5e13c09"
+    },
+    "functions/_lib/ticket-notifications.js": {
+      "from": "dc89f2bbbfd824a37ace3f68e3d32588844419504d2e458d1c696523cbbf6777",
+      "to": "920856b70fceb30b53d6d681eed9ddfc6f7eec40003ef9b25d6661be47be0520"
+    }
+  },
+  "additions": {
+    "functions/_lib/central-337-pilot.js": "5b1fb02db2d67ce2917de7051b49fa5131ce6eb9cfca28caa3b0d5cfdbbc19a4",
+    "workers/central-337-pilot.js": "57c92c5889ff817d6b28abd27f0e6ac673151a5a91857e553a45055a1c09712d",
+    "wrangler.central-337-pilot.toml.example": "b1aa4430a6e0fd9e23bdcab13bf62ae21c3dd0ec10a6d6d6d961a5c3265e62ec"
+  },
+  "additionalRoots": [
+    "workers/central-337-pilot.js"
+  ],
+  "supplementaryFiles": [
+    "wrangler.central-337-pilot.toml.example"
+  ],
+  "serviceByMode": {
+    "publish": "db97c3687de63633d43e5a96a302f9f716a7368236c4d32f7304bb0be7e7dff8",
+    "suspend": "3d51fecf8bad5fd917d5e54081c024bf2291ec18c213e84b0858792974dbccd5"
+  },
+  "reviewedEffects": [
+    "Scope new customer reservations to a single approved identity, input and D1 window. Preserve idempotent replay, earlier mark-only operations and completion of an accepted enrollment when admissions close.",
+    "Require the approved enrollment for preparation and activation. Preserve the committed opening witness, security checks, preference fences and generation checks.",
+    "Preserve the integrated intake fields and replay hashes. Admit only the approved standard opening for the pilot. Protect its command reference against legacy and access writes.",
+    "Restrict claims, delivery, acknowledgement and inbox to one opening and recipient. Validate the lease using D1 time at the writes. Never reclaim processing automatically in the pilot.",
+    "Use a dedicated scheduled entry point in the same Worker. The closed configuration has no cron or public route. Keep the separate CC07 entry unchanged.",
+    "Keep the recovery helper unreachable from HTTP and cron. The protected operator and operational approval remain separate.",
+    "Both modes cover 150 modules and 12 supplementary files. Retain all historical V4 and V5 inputs and the order-3 review unchanged."
+  ]
+}

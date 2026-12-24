@@ -1,3 +1,4 @@
+import { ticketPilot, denyPilotMutation, pilotTarget, pilotQueue, pilotAssertion, requirePilot } from './central-337-pilot.js';
 import { centralNotificationEpochEnabled, openingWitness, stampCommand } from './central-notification-epoch.js';
 import { getTicketCommandCapability, isTicketCommandsEnabled } from "./ticket-command-readiness.js";
 import { ticketWipGuard } from "./ticket-flow.js";
@@ -198,6 +199,7 @@ function lifecycleForMutation(current, operation, timestamp, userId) {
 }
 async function mutate(env, organizationId, ticketId, user, payload, request, build) {
   await assertTicketCommandReady(env, organizationId);
+  await denyPilotMutation(getDb(env),env,organizationId);
   object(payload);
   const current = await getTicketOrThrow(env, organizationId, ticketId);
   await requireIfMatch(request, current);
@@ -297,6 +299,12 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
   if (prior) return replay(prior);
   const triageEnabled = await assertTicketTriageWriteReady(env, payload);
   const data = intake ? await validateTicketIntakeCreate(env, payload) : validateTicketCreatePayload(payload);
+  const pilot=await ticketPilot(db,env,organizationId);
+  const target=await pilotTarget(db,pilot,organizationId);
+  if(target || (pilot && (key===pilot.ticketKey || fingerprint===pilot.ticketHash))) {
+    requirePilot(target && !intake && user.id===pilot.managerId && data.assignedTo===pilot.recipientId &&
+      key===pilot.ticketKey && fingerprint===pilot.ticketHash);
+  }
   await assignee(env, organizationId, data.assignedTo);
   const timestamp = now();
   const triage = triageEnabled && !intake ? normalizeTicketTriage(payload, { creating: true, priority: data.priority, actorId: user.id, now: timestamp }) : { updates: {} };
@@ -314,6 +322,9 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
     next_action: string(payload.nextAction, "a próxima ação", { max: 1000 }),
   };
   const entries = Object.entries(values);
+  // In the dedicated pilot version other new openings cannot acquire
+  // proof for a future unrestricted consumer. Their commands still work.
+  const openingProof=pilot && !target ? '0' : openingWitness;
   const statements = [
     db.prepare(`INSERT INTO ticket_commands(id,organization_id,actor_user_id,operation,idempotency_key,request_hash,result_json,response_status,created_at)
       VALUES (?,?,?,'ticket.created',?,?,'{}',201,?)`).bind(commandId, organizationId, user.id, key, fingerprint, timestamp),
@@ -326,7 +337,7 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
     db.prepare(`UPDATE ticket_commands SET result_json = (SELECT ${resultSql(intake)} FROM organization_tickets t WHERE t.organization_id = ? AND t.last_command_id = ?) WHERE id = ?`).bind(organizationId, commandId, commandId),
     db.prepare(`INSERT INTO ticket_events(organization_id,ticket_id,event_type,actor_user_id,metadata,created_at,command_id,entity_version)
       SELECT organization_id,id,'ticket.created',?,json_object('after',${stateSql("organization_tickets", intake)}
-        ${centralNotificationEpochEnabled(env) ? `, 'centralOpeningV1',${openingWitness}` : ''}),?,?,version
+        ${centralNotificationEpochEnabled(env) ? `, 'centralOpeningV1',${openingProof}` : ''}),?,?,version
       FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(user.id, timestamp, commandId, organizationId, commandId),
     db.prepare(`INSERT INTO audit_logs(user_id,project_id,action,details,created_at)
       SELECT ?,NULL,'ticket.created',json_object('organizationId',organization_id,'resourceType','ticket','resourceId',id,'commandId',?,'result','success'),?
@@ -338,6 +349,10 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
       WHERE t.organization_id = ? AND t.last_command_id = ?`).bind(uuid(), commandId, timestamp, commandId, organizationId, commandId),
   ];
   if (centralNotificationEpochEnabled(env)) statements.push(stampCommand(db,commandId,organizationId,true));
+  // No partial command if the activation, identity, recipient or window
+  // changes. The existing command uniqueness constraint serializes replays.
+  if(target) statements.push(pilotAssertion(db,`EXISTS (SELECT 1 FROM ticket_command_outbox q
+    WHERE q.command_id=? AND q.organization_id=?${pilotQueue(pilot,'q.id')})`,commandId,organizationId));
   try { await db.batch(statements); }
   catch (error) {
     const winner = await existing();
