@@ -326,7 +326,7 @@ jobs:
         env:
           MAONO_PAGES_WINDOW_OWNER: ${{ vars.MAONO_PAGES_WINDOW_OWNER }}
           MAONO_350_PLAN_JSON: ${{ secrets.MAONO_350_PLAN_JSON }}
-          MAONO_350_PAGES_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN' || 'MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN'] }}
+          MAONO_350_PAGES_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_350_PAGES_READ_TOKEN' || 'MAONO_350_PAGES_TOKEN'] }}
           MAONO_350_EDGE_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_350_EDGE_READ_TOKEN' || 'MAONO_350_EDGE_TOKEN'] }}
           MAONO_350_WORKER_TOKEN: ${{ secrets[inputs.mode == 'preflight' && 'MAONO_350_WORKER_READ_TOKEN' || 'MAONO_350_WORKER_TOKEN'] }}
           MAONO_350_D1_READ_TOKEN: ${{ secrets.MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN }}
