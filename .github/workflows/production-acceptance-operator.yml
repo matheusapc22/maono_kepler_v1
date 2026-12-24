@@ -28,6 +28,10 @@ on:
         description: "Dedicated QA organization id"
         required: true
         type: string
+      expected_product_sha:
+        description: "Full product SHA, mandatory for RF20 and Central #337. Stop before approval if the canonical branch differs."
+        required: false
+        type: string
       qa_user_ids:
         description: "CC03/CC04 run: approved IDs in order manager,allowed,restricted (no credentials)"
         required: false
