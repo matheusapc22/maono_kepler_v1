@@ -81,10 +81,11 @@ test('dispatcher isolates just this suite from generic secrets and pins both rev
   assert.match(jobs,/environment: production-acceptance/);
   assert.doesNotMatch(jobs.slice(0,jobs.indexOf('Execute only the approved phase')),/secrets[.[]/);
   for(const s of ['refs/heads/main','branches/main','branches/$PRODUCT_BRANCH','review','central350_receipt',
+    "secrets[inputs.mode == 'preflight' && 'MAONO_350_PAGES_READ_TOKEN' || 'MAONO_350_PAGES_TOKEN']",
     'RUN_PRODUCTION_ACCEPTANCE','RESTORE_PRODUCTION_ACCEPTANCE_SAFE_STATE','MAONO_350_D1_READ_TOKEN',
     "inputs.mode != 'preflight' && secrets.MAONO_350_D1_CONTROL_TOKEN","inputs.mode == 'run' && secrets.MAONO_350_RECIPIENT_JSON"])
     assert.ok(jobs.includes(s),s);
-  assert.doesNotMatch(jobs,/MIGRATION|CC07_WORKER|QA_CREDENTIALS_JSON|MAONO_337_WORKER_READ_TOKEN/);
+  assert.doesNotMatch(jobs,/MAONO_ACCEPTANCE_CLOUDFLARE|MIGRATION|CC07_WORKER|QA_CREDENTIALS_JSON|MAONO_337_WORKER_READ_TOKEN/);
 });
 
 test('read-only preflight, explicit decision, one reservation sealed before completion, closure in order',async t=>{

@@ -1,6 +1,6 @@
 # Aceitação protegida da Central 350
 
-O produto fica em `mano_kepler_v1`. O controle parte de `main`. O commit de despacho se aplica isoladamente à branch de controle, que já tem a entrada `expected_product_sha`. Promover o controle requer revisão separada. Até que ambas as revisões estejam disponíveis, não despachar. Nenhum merge, aprovação de contrato ou piloto habilita a operação geral.
+O produto fica em `mano_kepler_v1`. O controle parte de `main`. Os dois commits de despacho e isolamento dos secrets Pages se aplicam juntos à branch de controle, que já tem a entrada `expected_product_sha`. Promover o controle requer revisão separada. Até que ambas as revisões estejam disponíveis, não despachar. Nenhum merge, aprovação de contrato ou piloto habilita a operação geral.
 
 ## Antes de reservar a janela
 
@@ -15,7 +15,7 @@ O secret `MAONO_350_PLAN_JSON` contém exatamente `productSha`, `pagesDeployment
 
 | Uso | Secrets no ambiente protegido |
 | --- | --- |
-| Pages | `MAONO_ACCEPTANCE_CLOUDFLARE_PAGES_READ_TOKEN` no diagnóstico e `MAONO_ACCEPTANCE_CLOUDFLARE_API_TOKEN` na janela e no recuo |
+| Pages | `MAONO_350_PAGES_READ_TOKEN` no diagnóstico e `MAONO_350_PAGES_TOKEN` na janela e no recuo |
 | Regras e listas | `MAONO_350_EDGE_READ_TOKEN` no diagnóstico e `MAONO_350_EDGE_TOKEN` na janela e no recuo |
 | Workers | `MAONO_350_WORKER_READ_TOKEN` com leitura de código no diagnóstico e `MAONO_350_WORKER_TOKEN` para versões, implantação, agenda e Tail na janela e no recuo. Ambos precisam ler a versão da recusa |
 | D1 | `MAONO_ACCEPTANCE_CC07_D1_READ_TOKEN` para consultas fixas. `MAONO_350_D1_CONTROL_TOKEN` independente só na janela e no recuo, para a chave com comparação de geração. Nunca usar o token de migrations |
