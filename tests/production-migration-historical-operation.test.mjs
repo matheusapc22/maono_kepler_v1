@@ -71,7 +71,8 @@ for(const [version,contractHash] of [
  assert.equal(oldBinding.contractSha256,contractHash);
  assert.equal(current.profile,'historical-deletion-operation-v5');
  assert.equal(current.runtime.operationalApproval,false);
- assert.equal(current.runtime.review,'central-337-order-3');
+ assert.equal(current.runtime.review,'central-337-order-4');
+ assert.equal(current.runtime.parentReviewSha256,'7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4');
  assert.notEqual(oldBinding.sourceDigest,current.sourceDigest);
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
