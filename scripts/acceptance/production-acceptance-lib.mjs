@@ -121,6 +121,10 @@ export function parseArgs(argv) {
   const suite = String(raw.suite || "").trim();
   if (!SAFE_ID.test(suite)) fail("SUITE_INVALID", "Suite inválida.");
   if (mode === "describe") return { mode, suite };
+  const enrollment = suite === "central-350-pilot";
+  if (enrollment && (raw["organization-id"] !== "new" || raw["qa-user-ids"] || raw["project-slug"])) {
+    fail("CENTRAL_350_SCOPE", "Somente um novo cadastro com identidades do plano protegido.");
+  }
   let qaUserIds = null;
   if (raw["qa-user-ids"] !== undefined) {
     if (!/^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$/.test(raw["qa-user-ids"])) fail("QA_IDENTITIES_INVALID", "Informe três IDs numéricos: manager,allowed,restricted.");
@@ -132,7 +136,7 @@ export function parseArgs(argv) {
     mode,
     suite,
     qaUserIds,
-    organizationId: positiveInt(raw["organization-id"], "organization-id"),
+    organizationId: enrollment ? "new" : positiveInt(raw["organization-id"], "organization-id"),
     projectSlug: raw["project-slug"] ? String(raw["project-slug"]).trim() : null,
     expectedCommit: expectedCommit(raw["expected-commit"]),
     reportPath: resolve(String(raw.report || "")),

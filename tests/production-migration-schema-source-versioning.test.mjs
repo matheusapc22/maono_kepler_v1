@@ -12,6 +12,7 @@ const v2Path = 'scripts/migrations/references/deletion-historical-safety-v2.json
 const v3Path = 'scripts/migrations/references/deletion-historical-safety-v3.json';
 const v4Path = 'scripts/migrations/references/deletion-historical-safety-v4.json';
 const v5Path = 'scripts/migrations/references/deletion-historical-safety-v5.json';
+const preferencePath = 'scripts/migrations/references/central-337-preference-review.json';
 const storageChanges = ["functions/_lib/dropbox.js","functions/_lib/organization-management-service.js","functions/api/admin/organizations/sync-dropbox.js"];
 const classifier = 'functions/_lib/project-internal-files.js';
 
@@ -157,12 +158,12 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   assert.ok(deployed.includes('workers/central-337-pilot.js'));
   assert.ok(deployed.includes('functions/_lib/central-337-pilot.js'));
   assert.equal(Object.keys(active).length, 162);
-  assert.equal(runtime.review, 'central-337-order-4');
+  assert.equal(runtime.review, 'central-337-order-5');
   assert.equal(runtime.parentReviewSha256, review.supersedes.sha256);
-  assert.equal(runtime.reviewSha256, sha256Text(read('scripts/migrations/references/central-337-pilot-review.json')));
+  assert.equal(runtime.reviewSha256, sha256Text(read(preferencePath)));
   assert.deepEqual(review.supersedes, {
-    review: 'central-337-order-3',
-    sha256: '7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',
+    review: 'central-337-order-4',
+    sha256: '4c124ddc759de55f9cd74c4c5b7d094219e7b7be8a7f9e4ccc567e31013037e9',
     previousEvidenceAndApprovalReusable: false,
   });
   assert.equal(review.supplementaryFiles.length, 12);
@@ -174,7 +175,7 @@ test('Central review rejects isolated drift in each historical and active input 
   const {contract, runtime, active} = verifiedDeletionSources(read);
   const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
     'scripts/migrations/references/central-337-mode.txt', 'scripts/migrations/references/central-337-pilot-review.json',
-    ...Object.keys(active),
+    preferencePath, ...Object.keys(active),
     ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
   for (const source of paths) {
     assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
@@ -226,24 +227,40 @@ test('337 pilot review layers only the approved paths and rejects a return to th
   const parentPath = 'scripts/migrations/references/central-337-runtime.json';
   const pilot = JSON.parse(read(pilotPath));
   const parent = JSON.parse(read(parentPath));
+  const preference = JSON.parse(read(preferencePath));
   const { active, runtime, review } = verifiedDeletionSources(read);
+  assert.deepEqual(pilot.supersedes, {
+    review: 'central-337-order-3',
+    sha256: '7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',
+    previousEvidenceAndApprovalReusable: false,
+  });
   assert.equal(sha256Text(read(parentPath)), pilot.supersedes.sha256);
+  assert.equal(sha256Text(read(pilotPath)), preference.supersedes.sha256);
+  assert.equal(preference.operationalApproval, false);
   assert.equal(pilot.operationalApproval, false);
   assert.equal(runtime.operationalApproval, false);
   assert.deepEqual(Object.keys(pilot.replacements), ['central-customer-preparation', 'central-notice-activation',
     'ticket-access', 'ticket-center', 'ticket-commands', 'ticket-notifications'].map(name => 'functions/_lib/'+name+'.js'));
-  for (const [path, oldHash] of Object.entries(parent.commonPins)) {
-    const delta = pilot.replacements[path];
+  const order4 = {...parent.commonPins, ...pilot.additions};
+  for (const [path, delta] of Object.entries(pilot.replacements)) {
+    assert.equal(delta.from, parent.commonPins[path]);
+    order4[path] = delta.to;
+  }
+  assert.deepEqual(Object.keys(preference.replacements), ['central-337-pilot',
+    'central-notice-recipient-preferences', 'ticket-notifications'].map(name => 'functions/_lib/'+name+'.js'));
+  for (const [path, oldHash] of Object.entries(order4)) {
+    const delta = preference.replacements[path];
     if (delta) assert.equal(delta.from, oldHash);
     assert.equal(active[path], delta?.to ?? oldHash);
   }
+  assert.deepEqual(review.serviceByMode, pilot.serviceByMode);
   assert.deepEqual(pilot.additionalRoots, ['workers/central-337-pilot.js']);
   assert.deepEqual(pilot.supplementaryFiles, ['wrangler.central-337-pilot.toml.example']);
   assert.deepEqual(Object.keys(pilot.additions), ['functions/_lib/central-337-pilot.js',
     ...pilot.additionalRoots, ...pilot.supplementaryFiles]);
   assert.deepEqual(review.historicalLocations, parent.historicalLocations);
   assert.notEqual(pilot.serviceByMode.publish, pilot.serviceByMode.suspend);
-  for (const path of [pilotPath, ...Object.keys(pilot.additions)]) {
+  for (const path of [preferencePath, pilotPath, ...Object.keys(pilot.additions)]) {
     assert.throws(() => verifiedDeletionSources(p => p === path ? undefined : read(p)),
       {code:'HISTORICAL_SOURCE_DRIFT',source:path});
   }

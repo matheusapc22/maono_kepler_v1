@@ -1,0 +1,30 @@
+{
+  "review": "central-337-order-5",
+  "operationalApproval": false,
+  "productBase": "34ab346de930d7cb89c0ec6ed37153f50722004f",
+  "supersedes": {
+    "review": "central-337-order-4",
+    "sha256": "4c124ddc759de55f9cd74c4c5b7d094219e7b7be8a7f9e4ccc567e31013037e9",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/central-337-pilot.js": {
+      "from": "5b1fb02db2d67ce2917de7051b49fa5131ce6eb9cfca28caa3b0d5cfdbbc19a4",
+      "to": "01f252df48a94cc6aee871ee3e78ba40098b6ecf31b47352ae32217f7300bd07"
+    },
+    "functions/_lib/central-notice-recipient-preferences.js": {
+      "from": "b637cf9d2534b563c234c9069a8f9684f166aadbad8813ee899277c9d4cc42ad",
+      "to": "44a42527bee9ebd1af6afbb3098eb3e3029f475b624d785d919a62e553d04ec5"
+    },
+    "functions/_lib/ticket-notifications.js": {
+      "from": "920856b70fceb30b53d6d681eed9ddfc6f7eec40003ef9b25d6661be47be0520",
+      "to": "6d1e042c4c6e39a96ef72caf540875b4ad9281ad1f0cd52010ab49c791d8b49e"
+    }
+  },
+  "reviewedEffects": [
+    "Permit the active pilot owner and selected recipient to pause and resume their own notices with ticket.view. Keep other inbox mutations and operator actions disabled.",
+    "Recheck authorization, enrollment, generation and the D1 window in the same batch as the membership preference and suppression of pending pilot candidates. Resuming does not release older work.",
+    "Allow stopped processing to be reconciled if the pending candidate was already suppressed on resume. Require the same expired claim and the absence of a physical notice.",
+    "Retain the order-4 roots, both service modes, worker entry points, all supplementary files and frozen V4 and V5 sources. This review grants no operational authority."
+  ]
+}

@@ -279,13 +279,15 @@ export async function listTicketNotifications(env, organizationId, user, { befor
   return {enabled:true,recipientState,...(preference?{preference}:{}),items,unread:Number(count?.total||0),nextCursor:rows.length>size ? String(items.at(-1).id):null};
 }
 export async function setTicketNoticePreference(env, organizationId, user, receivesNotices) {
-  if(notificationPilot(env)) throw notificationError('CENTRAL_PILOT_READ_ONLY',403);
+  const pilot=notificationPilot(env);
+  if(pilot) requirePilot(user.id===pilot.recipientId);
   if (typeof receivesNotices!=='boolean') throw notificationError('TICKET_NOTIFICATION_INPUT_INVALID',400);
   if (!centralNotificationEpochEnabled(env)) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
   const cutoff=await notificationInboxCutoff(env,organizationId);
+  if(pilot) requirePilot(cutoff!==null);
   if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
-  await inboxFilter(env,organizationId,user,cutoff);
-  const preference=await writeCentralNoticePreference(env,organizationId,user.id,receivesNotices);
+  const preference=await writeCentralNoticePreference(env,organizationId,user.id,receivesNotices,
+    () => inboxFilter(env,organizationId,user,cutoff));
   if (!preference) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
   return {preference};
 }
