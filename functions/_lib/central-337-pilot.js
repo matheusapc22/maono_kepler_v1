@@ -151,7 +151,7 @@ export async function reconcileStoppedPilot(env,observed) {
     WHERE q.id=? AND q.event_id=? AND q.notification_attempts=?
       ${pilotEvent(p,'q.id',`unixepoch()>=${p.end}`)}
       AND NOT EXISTS (SELECT 1 FROM ticket_notifications n WHERE n.outbox_id=q.id OR n.event_id=q.event_id)
-      AND ((q.status='processing' AND c.state='pending' AND q.notification_completed_at IS NULL
+      AND ((q.status='processing' AND c.state IN ('pending','suppressed') AND q.notification_completed_at IS NULL
         AND q.notification_token=? AND q.notification_lease_until=?
         AND julianday(q.notification_lease_until)<=julianday('now'))
       OR (q.status='delivered' AND c.state='suppressed' AND q.notification_error='PILOT_STOPPED'

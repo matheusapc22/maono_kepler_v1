@@ -1,4 +1,5 @@
 import { getDb } from './organizations.js';
+import { pilotAssertion, pilotOrganization, pilotPolicy, pilotQueue, pilotWindow, requirePilot } from './central-337-pilot.js';
 export { hasCentralRecipientPreferenceSchema } from './central-notice-activation.js';
 
 // Called in the delivery transaction as well as for candidate disposition.
@@ -29,16 +30,49 @@ export async function centralNoticePreference(env, organizationId, userId) {
   return row ? {receivesNotices:row.enabled===1} : null;
 }
 
-export async function writeCentralNoticePreference(env, organizationId, userId, receivesNotices) {
+// Snapshot before checking ticket.view. A changed grant, membership, generation
+// or window must roll back BOTH the preference and any pending suppression.
+async function pilotPreferenceGuard(db, pilot, organizationId, userId) {
+  requirePilot(userId===pilot.recipientId);
+  const snapshot=await db.prepare(`SELECT s.authorization_revision, s.generation, o.central_notice_epoch,
+      (SELECT MIN(expires_at) FROM user_permissions WHERE user_id=? AND active=1 AND permission='ticket.view'
+        AND ((organization_id IS NULL AND project_id IS NULL) OR organization_id=?)
+        AND expires_at>?) AS expires_at
+    FROM central_notice_settings s JOIN organizations o ON o.id=?
+    WHERE s.id=1 AND s.enabled=1 AND o.active=1`)
+    .bind(userId,organizationId,new Date().toISOString(),organizationId).first();
+  requirePilot(snapshot);
+  return pilotAssertion(db,`EXISTS (SELECT 1 ${member}
+    AND ${pilotWindow(pilot)}${pilotOrganization(pilot,'org')}
+    AND member.access_level='owner' AND org.central_notice_epoch=?
+    AND EXISTS (SELECT 1 FROM central_notice_settings WHERE id=1 AND enabled=1
+      AND generation=? AND authorization_revision=?)
+    AND (? IS NULL OR julianday(?)>julianday('now'))
+    AND EXISTS (SELECT 1 FROM organization_management_operation_items i
+      WHERE i.operation_id=substr(org.management_create_key,1,instr(org.management_create_key,':')-1)
+        AND i.item_index=0 AND i.state='succeeded' AND julianday(i.updated_at) IS NOT NULL
+        AND json_type(i.result_json,'$.id')='integer'
+        AND json_extract(i.result_json,'$.id')=org.id
+        AND json_type(i.result_json,'$.centralPrepared')='true'
+        AND json_type(i.result_json,'$.centralNoticesActivated')='true'))`,
+    organizationId,userId,snapshot.central_notice_epoch,snapshot.generation,snapshot.authorization_revision,
+    snapshot.expires_at,snapshot.expires_at);
+}
+
+export async function writeCentralNoticePreference(env, organizationId, userId, receivesNotices, authorize) {
   const enabled=receivesNotices?1:0;
   const db=getDb(env);
+  const pilot=env.MAONO_CENTRAL_337_PILOT_JSON===undefined ? null : pilotPolicy(env);
+  if (pilot) requirePilot(typeof authorize==='function' && typeof receivesNotices==='boolean');
+  const guard=pilot ? await pilotPreferenceGuard(db,pilot,organizationId,userId) : null;
+  if (authorize) await authorize();
   const change=db.prepare(`INSERT INTO central_notice_recipient_preferences(membership_id,enabled,resumed_at)
     SELECT member.id,?,NULL ${member}
     ON CONFLICT(membership_id) DO UPDATE SET enabled=excluded.enabled,
       resumed_at=CASE WHEN excluded.enabled=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE central_notice_recipient_preferences.resumed_at END
     WHERE central_notice_recipient_preferences.enabled<>excluded.enabled`).bind(enabled,organizationId,userId);
-  if (!enabled) await change.run();
-  else {
+  const writes=[];
+  if (enabled) {
     // Only a real disabled -> enabled transition retires undelivered work.
     // The delivery INSERT and candidate disposition both recheck this state.
     const retire=db.prepare(`UPDATE ticket_notification_candidates AS c SET state='suppressed'
@@ -47,8 +81,17 @@ export async function writeCentralNoticePreference(env, organizationId, userId, 
           WHERE p.membership_id=member.id AND p.enabled=0)
         AND EXISTS(SELECT 1 FROM ticket_command_outbox q
           WHERE q.id=c.outbox_id AND q.organization_id=member.organization_id
-            AND q.central_notice_epoch IS NOT NULL))`).bind(userId,organizationId,userId);
-    await db.batch([retire,change]);
+            AND q.central_notice_epoch IS NOT NULL${pilotQueue(pilot,'q.id')}))`).bind(userId,organizationId,userId);
+    writes.push(retire);
+  }
+  writes.push(change);
+  if (guard) writes.push(guard);
+  try {
+    if (writes.length===1) await change.run();
+    else await db.batch(writes);
+  } catch (error) {
+    if (guard && /CHECK constraint failed: verified\s*=\s*1/i.test(error.message)) requirePilot(false);
+    throw error;
   }
   return centralNoticePreference(env,organizationId,userId);
 }
