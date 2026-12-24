@@ -1,3 +1,4 @@
+import { pilotPolicy, pilotOrganization } from './central-337-pilot.js';
 import { getDb, getTableColumns, tableExists } from './organizations.js';
 
 export const centralNotificationEpochEnabled = env =>
@@ -71,7 +72,7 @@ export async function activateNewCentralCustomerNotices(env,id,creationKey) {
       WHERE m.id||':0'=organizations.management_create_key AND m.kind='create'
       AND (CASE WHEN json_valid(m.payload_json) THEN json_type(m.payload_json,'$[0].centralCustomer') END)='true'
       AND (CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json,'$[0].centralSetup') END)='activate'
-      AND u.active=1 AND u.role='super_admin')`;
+      AND u.active=1 AND u.role='super_admin')${pilotOrganization(pilotPolicy(env),'organizations')}`;
   await db.prepare(`UPDATE organizations SET central_notice_cutoff_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
     WHERE ${target} AND central_notice_cutoff_at IS NULL AND ${centralNoticeGate}
     AND julianday(central_prepared_at)<=julianday('now')`).bind(id,creationKey).run();

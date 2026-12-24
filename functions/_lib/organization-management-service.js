@@ -1,3 +1,4 @@
+import { pilotPolicy, pilotWindow, pilotOperation, pilotAssertion, requirePilot } from './central-337-pilot.js';
 import { activateNewCentralCustomerNotices, planCentralNotices } from './central-notice-activation.js';
 import { check, object, integer, text, createInput, changeInput, queryInput, requestHash, ManagementError } from './organization-management-contract.js';
 import { assertOrganizationNameAvailable, canonicalOrganizationName, organizationIdentity } from './organization-identity.js';
@@ -162,6 +163,9 @@ export async function startOperation(env, actor, key, input, auditContext) {
   const centralSetup = customer && (centralOnboardingEnabled(env) ? await planCentralNotices(env) : 'mark');
   check(!customer || centralSetup, 'Não foi possível verificar o estado dos avisos da Central.',
     503, 'CENTRAL_NOTIFICATION_SETTINGS_UNAVAILABLE', true);
+  const pilot=customer ? pilotPolicy(env) : null;
+  if(pilot) requirePilot(pilot.acceptNew && centralSetup==='activate' && actor.id===pilot.managerId &&
+    key===pilot.createKey && hash===pilot.createHash);
   const audited=operationAuditEnabled(env);
   if(audited) await requireOperationAuditReady(env);
   const context=auditContext || auditRequestContext(null,actor,{origin:'domain:organization-management'});
@@ -176,6 +180,8 @@ export async function startOperation(env, actor, key, input, auditContext) {
       await db(env).batch([
         ...(audited?targets.filter(Boolean).map(target=>db(env).prepare(`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM organization_deletions WHERE organization_id=?) THEN 1 ELSE 0 END`).bind(target.id)):[]),
         db(env).prepare(`INSERT INTO organization_management_operations(id,actor_id,idempotency_key,payload_hash,kind,payload_json) VALUES(?,?,?,?,?,?) ON CONFLICT(actor_id,idempotency_key) DO NOTHING`).bind(id,actor.id,key,hash,payload.kind,JSON.stringify(items)),
+        ...(pilot ? [pilotAssertion(db(env),`EXISTS (SELECT 1 FROM organization_management_operations pm
+          WHERE ${pilotWindow(pilot)} AND ${pilotOperation(pilot)} AND EXISTS (SELECT 1 FROM central_notice_settings WHERE id=1 AND enabled=1))`)] : []),
         ...(identity ? [db(env).prepare(`INSERT INTO organization_creation_identities(operation_id,suffix,slug,path) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM organization_management_operations WHERE id=?)`).bind(id,identity.suffix,identity.slug,identity.path,id)] : []),
         ...items.map((_,i) => db(env).prepare(`INSERT INTO organization_management_operation_items(operation_id,item_index) SELECT ?,? WHERE EXISTS(SELECT 1 FROM organization_management_operations WHERE id=?)`).bind(id,i,id)),
         ...(audited ? items.flatMap((input,i)=>['requested','authorized'].map(outcome=>auditFrameStatement(env,{
@@ -258,6 +264,11 @@ async function createItem(env,actor,payload,key,deps) {
     return {state:'partial',result:{id:saved.id,name:saved.name,storageStatus:saved.storage_status},code:e.code,
       error:'Organização cadastrada, mas o responsável está inativo. Reative o usuário e retome a preparação.',retryable:true};
   }
+  // A pre-pilot mark-only operation has no notice permissions to recover.
+  const pilot=payload.centralCustomer===true && payload.centralSetup!=='mark' ? pilotPolicy(env) : null;
+  if(pilot) requirePilot(owner.id===pilot.recipientId && actor.id===pilot.managerId &&
+    await one(env,`SELECT 1 FROM organization_management_operations pm
+      WHERE pm.id||':0'=? AND ${pilotOperation(pilot)}`,key));
   try {
     const result = await deps.createLifecycle(env,{name:payload.name,slug:payload.slug,description:payload.description,active:true},
       {correlationId:key,auditContext:auditRequestContext(deps.request,actor,{origin:'domain:organization-management'}),management:{actorId:actor.id,requestId:`${key}:lifecycle`,action:'organization.created',creationKey:key,reason:'Criação de organização confirmada'}});
@@ -266,6 +277,7 @@ async function createItem(env,actor,payload,key,deps) {
     row=await one(env,'SELECT * FROM organizations WHERE management_create_key=?',key);
     if(!row) throw e; storageError=e;
   }
+  if(pilot) requirePilot(!centralOnboardingExcluded(row.id) && row.management_create_key===key);
   const configured = await one(env,'SELECT 1 FROM organization_management_events WHERE organization_id=? AND request_id=?',row.id,`${key}:configured`);
   if(!configured) {
     try { await applyPolicy(env,actor,row,{version:row.management_version,plan:payload.plan,projectLimit:null,ownerId:owner.id},`${key}:configured`,deps,true); }
@@ -388,7 +400,16 @@ export async function stepOperation(env,actor,id,retry,deps) {
   const item=await one(env,`SELECT * FROM organization_management_operation_items WHERE operation_id=? AND (? IS NULL OR item_index=?) AND (state='pending' OR (state='running' AND lease_until<?) OR (?=1 AND state IN ('partial','failed') AND retryable=1) OR (?=1 AND state='partial' AND error_code='STORAGE_UNCONFIRMED'))${reconciledFence} ORDER BY item_index LIMIT 1`,id,selected,selected,timestamp,retry?1:0,recoverStorage);
   if(!item) return operation(env,actor,id);
   const token=crypto.randomUUID(), lease=new Date(Date.now()+5*60*1000).toISOString();
-  const claimStatement=db(env).prepare(`UPDATE organization_management_operation_items SET state='running',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE operation_id=? AND item_index=? AND attempts=? AND (state='pending' OR (state='running' AND lease_until<?) OR (?=1 AND state IN ('partial','failed') AND retryable=1) OR (?=1 AND state='partial' AND error_code='STORAGE_UNCONFIRMED'))${reconciledFence} RETURNING item_index`).bind(token,lease,timestamp,id,item.item_index,item.attempts,timestamp,retry?1:0,recoverStorage);
+  // Also applies to retries from the audit service. Closing admissions does
+  // not revoke the single reservation already made in this window.
+  const original=payload[item.item_index];
+  const pilot=op.kind==='create' && original?.centralCustomer===true &&
+    original.centralSetup!=='mark' ? pilotPolicy(env) : null;
+  if(pilot) requirePilot(item.item_index===0 && op.actor_id===pilot.managerId &&
+    op.idempotency_key===pilot.createKey && op.payload_hash===pilot.createHash);
+  const pilotFence=pilot ? ` AND EXISTS (SELECT 1 FROM organization_management_operations pm
+    WHERE pm.id=organization_management_operation_items.operation_id AND ${pilotOperation(pilot)})` : '';
+  const claimStatement=db(env).prepare(`UPDATE organization_management_operation_items SET state='running',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE operation_id=? AND item_index=? AND attempts=? AND (state='pending' OR (state='running' AND lease_until<?) OR (?=1 AND state IN ('partial','failed') AND retryable=1) OR (?=1 AND state='partial' AND error_code='STORAGE_UNCONFIRMED'))${reconciledFence}${pilotFence} RETURNING item_index`).bind(token,lease,timestamp,id,item.item_index,item.attempts,timestamp,retry?1:0,recoverStorage);
   const input=payload[item.item_index], key=`${id}:${item.item_index}`;
   const context=audited ? await operationAuditIdentity(env,actor,id,deps.request,{origin:'domain:organization-management',originalActorId:op.actor_id}) : null;
   const organization=audited ? await operationOrganization(env,op.kind,input,key) : null;
@@ -415,13 +436,18 @@ export async function stepOperation(env,actor,id,retry,deps) {
     const expected=e instanceof ManagementError || (e.status>=400 && e.status<600);
     outcome={state:'failed',error:e instanceof ManagementError?e.message:e.publicMessage||(e.status===401?'Sessão expirada.':e.status===403?'Operação não autorizada para este contexto.':'A operação não foi confirmada. Consulte seu estado antes de repetir.'),code:e.code||'ORGANIZATION_OPERATION_FAILED',retryable:expected?e.retryable===true:false,confirmedFailure:expected&&Number(e.status||e.statusCode)<500};
   }
-  const complete=db(env).prepare(`UPDATE organization_management_operation_items SET state=?,result_json=?,error_code=?,error_message=?,retryable=?,lease_token=NULL,lease_until=NULL,updated_at=? WHERE operation_id=? AND item_index=? AND lease_token=?`).bind(outcome.state,JSON.stringify(outcome.result??parse(item.result_json)),outcome.code||null,outcome.error||null,outcome.retryable?1:0,now(),id,item.item_index,token);
+  const complete=db(env).prepare(`UPDATE organization_management_operation_items SET state=?,result_json=?,error_code=?,error_message=?,retryable=?,lease_token=NULL,lease_until=NULL,updated_at=? WHERE operation_id=? AND item_index=? AND lease_token=?${outcome.state==='succeeded'?pilotFence:''}`).bind(outcome.state,JSON.stringify(outcome.result??parse(item.result_json)),outcome.code||null,outcome.error||null,outcome.retryable?1:0,now(),id,item.item_index,token);
   if(audited) {
     const currentOrganization=await operationOrganization(env,op.kind,input,key);
     await db(env).batch([
       auditFrameStatement(env,{...attemptFrame,organization:currentOrganization||organization||{},sourceEventId:`${token}:finished`,eventType:'attempt_finished',outcome:managementOutcome(outcome),code:outcome.code,
         details:{...attemptFrame.details,state:outcome.state}},
-        {sql:'EXISTS(SELECT 1 FROM organization_management_operation_items WHERE operation_id=? AND item_index=? AND lease_token=?)',args:[id,item.item_index,token]}),complete]);
+        {sql:'EXISTS(SELECT 1 FROM organization_management_operation_items WHERE operation_id=? AND item_index=? AND lease_token=?)',args:[id,item.item_index,token]}),complete,
+      ...(pilot && outcome.state==='succeeded' ? [pilotAssertion(db(env),`EXISTS (
+        SELECT 1 FROM organization_management_operations pm
+        JOIN organization_management_operation_items pi ON pi.operation_id=pm.id AND pi.item_index=0
+        WHERE pm.id=? AND pi.state='succeeded' AND json_extract(pi.result_json,'$.id')=?
+          AND ${pilotOperation(pilot)})`,id,outcome.result.id)] : [])]);
   } else await complete.run();
   if(deniedError) throw deniedError;
   return operation(env,actor,id);

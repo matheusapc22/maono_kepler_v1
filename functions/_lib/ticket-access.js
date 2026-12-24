@@ -1,3 +1,5 @@
+import { denyPilotMutation } from './central-337-pilot.js';
+
 const REQUIRED_TABLES = Object.freeze([
   "ticket_access_groups",
   "ticket_access_group_members",
@@ -523,6 +525,8 @@ async function hasPolicyAllow(env, organizationId, policyIds) {
 
 export async function replaceTicketAccessConfiguration(env, organizationId, ticketId, payload, actorId) {
   await assertTicketSelectiveAccessReady(env);
+  // An ACL rewrite clears last_command_id, invalidating the pilot event proof.
+  await denyPilotMutation(getDb(env), env, organizationId);
   const ticket = await requireTicketExistsForAdmin(env, organizationId, ticketId);
   const visibility = normalizeVisibility(payload?.visibility);
   const rawAcl = payload?.acl || [];

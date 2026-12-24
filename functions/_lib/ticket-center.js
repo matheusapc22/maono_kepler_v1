@@ -1,3 +1,4 @@
+import { denyPilotMutation } from './central-337-pilot.js';
 import { isTicketFlowEnabled, ticketQuerySnapshot, readQueuePolicies } from "./ticket-flow.js";
 import { ticketHistoryScope } from "./ticket-timeline.js";
 import {
@@ -493,6 +494,7 @@ export async function migrateLegacyTickets(
   organizationId,
   fallbackUserId,
 ) {
+  await denyPilotMutation(getDb(env),env,organizationId);
   try {
     if (!(await tableExists(env, "tickets"))) {
       return { migrated: 0, skipped: 0 };
@@ -1198,6 +1200,7 @@ export async function createTicket(
   request,
 ) {
   if (isTicketCommandsEnabled(env)) return (await executeTicketCreate(env, organizationId, user, payload, request)).ticket;
+  await denyPilotMutation(getDb(env),env,organizationId);
   // A lost response followed by a flag change must never fall back to a second
   // non-idempotent creation. Old clients without a key retain CC-02 behavior.
   if (request?.headers?.has("Idempotency-Key")) await assertTicketCommandReady(env, organizationId);
@@ -1273,6 +1276,7 @@ export async function updateTicket(
   request,
 ) {
   if (isTicketCommandsEnabled(env)) return (await executeTicketUpdate(env, organizationId, ticketId, user, payload, request)).ticket;
+  await denyPilotMutation(getDb(env),env,organizationId);
   if (request?.headers?.has("If-Match")) await assertTicketCommandReady(env, organizationId);
   const triageEnabled = await assertTicketTriageWriteReady(env, payload);
   const current = await getTicketOrThrow(env, organizationId, ticketId);
