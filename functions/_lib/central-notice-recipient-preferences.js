@@ -19,9 +19,17 @@ const recipientFence = additional => `EXISTS (
     ) ELSE pref.resumed_at IS NULL OR julianday(queued.created_at)>julianday(pref.resumed_at) END)`;
 
 export const centralRecipientPreferenceFence=recipientFence('');
+// This read is mandatory for permanent notices even when the shared
+// permission resolver treats a failed denial lookup as optional. The fixed
+// SQL aliases come only from the two membership queries and inbox filter.
+export const customerViewFence=(user,org)=>`(${user}.role='super_admin' OR NOT EXISTS (
+  SELECT 1 FROM user_permission_denials denied WHERE denied.user_id=${user}.id
+    AND denied.organization_id=${org} AND denied.permission='ticket.view'))`;
+
 // Recheck both the original and the current assignee in the same transaction.
 // A reassignment followed by a return cannot bring an obsolete notice back.
 export const customerRecipientPreferenceFence=recipientFence(`
+    AND ${customerViewFence('recipient','member.organization_id')}
     AND EXISTS (SELECT 1 FROM organization_tickets dest
       JOIN ticket_events source ON source.id=queued.event_id AND source.ticket_id=dest.id
         AND source.organization_id=dest.organization_id
@@ -56,7 +64,7 @@ export async function centralNoticePreference(env, organizationId, userId) {
 async function preferenceGuard(db, pilot, organizationId, userId) {
   if (pilot) requirePilot(userId===pilot.recipientId);
   const scope=pilot ? `${pilotWindow(pilot)}${pilotOrganization(pilot,'org')} AND member.access_level='owner'`
-    : customerEnrollment('org');
+    : `${customerEnrollment('org')} AND ${customerViewFence('u','org.id')}`;
   const snapshot=await db.prepare(`SELECT s.authorization_revision, s.generation, o.central_notice_epoch,
       (SELECT MIN(expires_at) FROM user_permissions WHERE user_id=? AND active=1 AND permission='ticket.view'
         AND ((organization_id IS NULL AND project_id IS NULL) OR organization_id=?)

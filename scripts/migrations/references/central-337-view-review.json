@@ -1,0 +1,24 @@
+{
+  "review": "central-337-order-7",
+  "operationalApproval": false,
+  "productBase": "99f9d8b54cd73e2e7db41a7137cd324de129347b",
+  "supersedes": {
+    "review": "central-337-order-6",
+    "sha256": "f193540e63e8b3f7c1b801dbdbff7d38cf723f3a31aff066f7441d8ff7583dcc",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/central-notice-recipient-preferences.js": {
+      "from": "440b4f56f93fe928a8fb821a42b15d17bdd0f304a231336603e43e489b2c0a3a",
+      "to": "367a35f4f68b1abd8dec3d81a8518455524593f1c4205bf8b944f2e2982ce170"
+    },
+    "functions/_lib/ticket-notifications.js": {
+      "from": "15b28bbea9808a8d318c869675d7926fd3b4a86bfb05979e0f2b377ddbbfbf6c",
+      "to": "45b9d793ef7cb5c322f573cf7ca35a70841ac0a1337fbd88ff04a2c5f8cae6db"
+    }
+  },
+  "reviewedEffects": [
+    "Require the explicit ticket.view denial check in D1 itself for permanent in-app delivery, candidate disposition, inbox access and recipient preference writes. A failed query cannot authorize access.",
+    "Retain the super_admin contract, membership, existing ACLs, activation and pause fences, both service modes and all historical review files. No operational authority."
+  ]
+}

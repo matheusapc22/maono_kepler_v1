@@ -1,5 +1,5 @@
 import { customerRelease, customerPages, customerEnrollment, pilotPolicy, pilotWindow, pilotCommand, pilotOrganization, pilotQueue, pilotAssertion, requirePilot } from './central-337-pilot.js';
-import { centralNoticePreference, centralRecipientPreferenceFence, customerRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
+import { customerViewFence, centralNoticePreference, centralRecipientPreferenceFence, customerRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
 import { confirmedOpening, centralNotificationEpochEnabled, centralNotificationEpochPredicate, hasCentralNotificationEpochSchema, centralNotificationDeliveryOpen, centralNotificationOrganizationCutoff, readCentralNoticeAuthorization, centralNoticeAuthorizationGuard } from './central-notification-epoch.js';
 import {feedbackDeliveryAllowed,feedbackFence} from './ticket-feedback.js';
 import { getDb, getTableColumns, tableExists } from './organizations.js';
@@ -298,7 +298,8 @@ async function inboxFilter(env, organizationId, user, cutoff) {
   // Fresh membership and role, never trust a caller's recipient/role payload.
   const member = await db.prepare(`SELECT u.id,u.role FROM users u JOIN organization_users ou ON ou.user_id=u.id
     JOIN organizations org ON org.id=ou.organization_id AND org.active=1
-    WHERE u.id=? AND ou.organization_id=? AND u.active=1`).bind(user.id,organizationId).first();
+    WHERE u.id=? AND ou.organization_id=? AND u.active=1
+      ${customerPages(env) ? `AND ${customerViewFence('u','ou.organization_id')}` : ''}`).bind(user.id,organizationId).first();
   if (!member) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
   const actor = { ...member, activeOrganizationId: organizationId };
   if (!(await can(env,actor,'ticket.view',scope(organizationId))).allowed) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
@@ -309,6 +310,8 @@ async function inboxFilter(env, organizationId, user, cutoff) {
       WHERE origin.id=n.outbox_id AND origin.organization_id=n.organization_id AND origin.ticket_id=t.id
       AND origin.event_id=n.event_id AND origin.central_notice_epoch IS NOT NULL AND origin.central_notice_global_epoch IS NOT NULL
       ${customerPages(env) ? `AND origin.status='delivered' AND n.audience='ticket' AND n.channel='in_app'
+        AND EXISTS (SELECT 1 FROM users viewer WHERE viewer.id=n.recipient_id AND viewer.active=1
+          AND ${customerViewFence('viewer','n.organization_id')})
         ${customerEvent('origin','n.recipient_id')}` : ''})`: '';
   return { sql: `n.organization_id=? AND n.recipient_id=? AND t.active=1
     AND (n.audience='ticket' OR ?=1) AND (${access.sql})${epochHistory}${pilotQueue(pilot,'n.outbox_id')}

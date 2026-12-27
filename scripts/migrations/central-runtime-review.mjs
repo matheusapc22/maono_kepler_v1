@@ -6,6 +6,8 @@ const modeFile = 'scripts/migrations/references/central-337-mode.txt';
 const pilotFile = 'scripts/migrations/references/central-337-pilot-review.json';
 const preferenceFile = 'scripts/migrations/references/central-337-preference-review.json';
 const rolloutFile = 'scripts/migrations/references/central-337-rollout-review.json';
+const viewFile = 'scripts/migrations/references/central-337-view-review.json';
+const viewSha256 = 'd356901fcf6bd91023c8ba600209716148aa9261d78092df8c1ceeadca42de99';
 const rolloutSha256 = 'f193540e63e8b3f7c1b801dbdbff7d38cf723f3a31aff066f7441d8ff7583dcc';
 const preferenceSha256 = '260413344dcbc10d97799022215ec8f9683ba3946b2b63f18e85e73494bb3daf';
 const pilotSha256 = '4c124ddc759de55f9cd74c4c5b7d094219e7b7be8a7f9e4ccc567e31013037e9';
@@ -44,6 +46,8 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   const preference = supplement(preferenceFile, preferenceSha256, pilot, pilotSha256);
   const rollout = supplement(rolloutFile, rolloutSha256, preference, preferenceSha256);
 
+  const view = supplement(viewFile, viewSha256, rollout, rolloutSha256);
+
   // Extend only the named live sources. G1 snapshots and historical pins stay
   // with the immutable order-3 review. A missing supplement never selects CC07.
   const commonPins = {...prior.commonPins};
@@ -67,6 +71,7 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   // service. Neither the pilot nor CC07 may stand in for the new entry point.
   replacePins(rollout.replacements);
   addPins(rollout.additions);
+  replacePins(view.replacements);
   const serviceByMode = {};
   for (const key of ['publish', 'suspend']) {
     const change = rollout.serviceByMode[key];
@@ -76,9 +81,9 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   }
   if (serviceByMode.publish === serviceByMode.suspend) drift(rolloutFile);
   const review = {
-    ...prior, review: rollout.review, productBase: rollout.productBase, supersedes: rollout.supersedes,
+    ...prior, review: view.review, productBase: view.productBase, supersedes: view.supersedes,
     commonPins, serviceByMode,
-    reviewedEffects: [...pilot.reviewedEffects, ...preference.reviewedEffects, ...rollout.reviewedEffects],
+    reviewedEffects: [...pilot.reviewedEffects, ...preference.reviewedEffects, ...rollout.reviewedEffects, ...view.reviewedEffects],
     additionalRoots: [...prior.additionalRoots, ...pilot.additionalRoots, ...rollout.additionalRoots],
     supplementaryFiles: [...prior.supplementaryFiles, ...pilot.supplementaryFiles],
   };
@@ -110,7 +115,7 @@ export function verifyCentralRuntime(contract, contractSha256, read) {
   for (const [path, pin] of Object.entries(active)) source(path, pin);
 
   const runtime = {
-    review: review.review, mode, reviewSha256: rolloutSha256, parentReviewSha256: preferenceSha256,
+    review: review.review, mode, reviewSha256: viewSha256, parentReviewSha256: rolloutSha256,
     historicalSourceDigest: digest(contract.sourcePins),
     historicalLocations: review.historicalLocations, activeSourceDigest: digest(active),
     operationalApproval: false,

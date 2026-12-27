@@ -13,6 +13,7 @@ const v3Path = 'scripts/migrations/references/deletion-historical-safety-v3.json
 const v4Path = 'scripts/migrations/references/deletion-historical-safety-v4.json';
 const v5Path = 'scripts/migrations/references/deletion-historical-safety-v5.json';
 const preferencePath = 'scripts/migrations/references/central-337-preference-review.json';
+const viewPath = 'scripts/migrations/references/central-337-view-review.json';
 const rolloutPath = 'scripts/migrations/references/central-337-rollout-review.json';
 const customerWorker = 'workers/central-customers.js';
 const storageChanges = ["functions/_lib/dropbox.js","functions/_lib/organization-management-service.js","functions/api/admin/organizations/sync-dropbox.js"];
@@ -164,10 +165,15 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   assert.ok(deployed.includes('workers/central-337-pilot.js'));
   assert.ok(deployed.includes('functions/_lib/central-337-pilot.js'));
   assert.equal(Object.keys(active).length, 163);
-  assert.equal(runtime.review, 'central-337-order-6');
+  assert.equal(runtime.review, 'central-337-order-7');
   assert.equal(runtime.parentReviewSha256, review.supersedes.sha256);
-  assert.equal(runtime.reviewSha256, sha256Text(read(rolloutPath)));
+  assert.equal(runtime.reviewSha256, sha256Text(read(viewPath)));
   assert.deepEqual(review.supersedes, {
+    review: 'central-337-order-6',
+    sha256: 'f193540e63e8b3f7c1b801dbdbff7d38cf723f3a31aff066f7441d8ff7583dcc',
+    previousEvidenceAndApprovalReusable: false,
+  });
+  assert.deepEqual(JSON.parse(read(rolloutPath)).supersedes, {
     review: 'central-337-order-5',
     sha256: '260413344dcbc10d97799022215ec8f9683ba3946b2b63f18e85e73494bb3daf',
     previousEvidenceAndApprovalReusable: false,
@@ -186,7 +192,7 @@ test('Central review rejects isolated drift in each historical and active input 
   const {contract, runtime, active} = verifiedDeletionSources(read);
   const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
     'scripts/migrations/references/central-337-mode.txt', 'scripts/migrations/references/central-337-pilot-review.json',
-    preferencePath, rolloutPath, ...Object.keys(active),
+    preferencePath, rolloutPath, viewPath, ...Object.keys(active),
     ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
   for (const source of paths) {
     assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
@@ -240,6 +246,13 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
   const parent = JSON.parse(read(parentPath));
   const preference = JSON.parse(read(preferencePath));
   const rollout = JSON.parse(read(rolloutPath));
+  const view = JSON.parse(read(viewPath));
+  assert.equal(view.operationalApproval, false);
+  assert.equal(view.productBase, '99f9d8b54cd73e2e7db41a7137cd324de129347b');
+  assert.equal(view.supersedes.sha256, sha256Text(read(rolloutPath)));
+  assert.deepEqual(Object.keys(view.replacements), [
+    'functions/_lib/central-notice-recipient-preferences.js', 'functions/_lib/ticket-notifications.js',
+  ]);
   const { active, runtime, review } = verifiedDeletionSources(read);
   assert.deepEqual(pilot.supersedes, {
     review: 'central-337-order-3',
@@ -273,7 +286,13 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
       assert.equal(next.from, order5);
       assert.notEqual(next.to, next.from);
     }
-    assert.equal(active[path], next?.to ?? order5, path);
+    const order6 = next?.to ?? order5;
+    const current = view.replacements[path];
+    if (current) {
+      assert.equal(current.from, order6);
+      assert.notEqual(current.from, current.to);
+    }
+    assert.equal(active[path], current?.to ?? order6, path);
   }
   assert.deepEqual(Object.keys(rollout.serviceByMode), ['publish', 'suspend']);
   for (const mode of ['publish', 'suspend']) {
@@ -292,7 +311,7 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
     ...pilot.additionalRoots, ...pilot.supplementaryFiles]);
   assert.deepEqual(review.historicalLocations, parent.historicalLocations);
   assert.notEqual(pilot.serviceByMode.publish, pilot.serviceByMode.suspend);
-  for (const path of [rolloutPath, customerWorker, preferencePath, pilotPath, ...Object.keys(pilot.additions)]) {
+  for (const path of [viewPath, rolloutPath, customerWorker, preferencePath, pilotPath, ...Object.keys(pilot.additions)]) {
     assert.throws(() => verifiedDeletionSources(p => p === path ? undefined : read(p)),
       {code:'HISTORICAL_SOURCE_DRIFT',source:path});
   }
