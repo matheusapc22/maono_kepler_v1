@@ -68,7 +68,8 @@ BEGIN
       WHERE t.project_id=NEW.project_id AND t.version=NEW.trash_version
       AND t.organization_id=NEW.organization_id_snapshot AND o.active=1 AND u.active=1 AND u.role='super_admin')
     OR EXISTS (SELECT 1 FROM organization_deletions WHERE organization_id=NEW.organization_id_snapshot)
-    OR EXISTS (SELECT 1 FROM project_change_requests WHERE project_id=NEW.project_id);
+    OR EXISTS (SELECT 1 FROM project_change_requests WHERE project_id=NEW.project_id)
+    OR EXISTS (SELECT 1 FROM audit_logs WHERE project_id=NEW.project_id AND action LIKE 'ticket.%');
 END;
 
 CREATE TRIGGER project_deletion_started AFTER INSERT ON project_deletions
@@ -125,6 +126,15 @@ WHEN EXISTS (SELECT 1 FROM project_deletions WHERE project_id=NEW.project_id)
 BEGIN SELECT RAISE(ABORT,'PROJECT_DELETION_LOCKED'); END;
 CREATE TRIGGER project_deletion_block_change BEFORE INSERT ON project_change_requests
 WHEN EXISTS (SELECT 1 FROM project_deletions WHERE project_id=NEW.project_id)
+BEGIN SELECT RAISE(ABORT,'PROJECT_DELETION_LOCKED'); END;
+-- SET NULL on audit_logs cannot update append-only ticket history.
+CREATE TRIGGER project_deletion_lock_ticket_audit_insert BEFORE INSERT ON audit_logs
+WHEN NEW.project_id IS NOT NULL AND NEW.action LIKE 'ticket.%'
+ AND EXISTS (SELECT 1 FROM project_deletions WHERE project_id=NEW.project_id)
+BEGIN SELECT RAISE(ABORT,'PROJECT_DELETION_LOCKED'); END;
+CREATE TRIGGER project_deletion_lock_ticket_audit_update BEFORE UPDATE OF project_id,action ON audit_logs
+WHEN NEW.project_id IS NOT NULL AND NEW.action LIKE 'ticket.%'
+ AND EXISTS (SELECT 1 FROM project_deletions WHERE project_id=NEW.project_id)
 BEGIN SELECT RAISE(ABORT,'PROJECT_DELETION_LOCKED'); END;
 CREATE TRIGGER project_deletion_lock_target BEFORE UPDATE ON projects
 WHEN EXISTS (SELECT 1 FROM project_deletions WHERE project_id=OLD.id AND state<>'COMPLETED')

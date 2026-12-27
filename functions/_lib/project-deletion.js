@@ -74,7 +74,7 @@ async function begin(env, admin, projectId, command) {
       AND t.version=? AND p.metadata_version=? AND p.config_revision IS ?
       AND NOT EXISTS (SELECT 1 FROM project_deletion_attempts WHERE actor_id=? AND command_key=?)
       AND ${fence.sql}`).bind(id, actorId, key, payloadHash, inventoryHash, snapshot.dependencyHash,
-        JSON.stringify(summary.dependencies), snapshot.virtualFileId ?? null, Number(snapshot.hasFavorites),
+        JSON.stringify({ ...summary.dependencies, access: snapshot.access }), snapshot.virtualFileId ?? null, Number(snapshot.hasFavorites),
         summary.exclusive, projectId, organizationId, confirmationName, expectedTrashVersion,
         summary.metadataVersion, summary.configRevision, actorId, key, ...fence.args);
   const items = snapshot.items.map(({ path, id, rev, kind, disposition }) => [path, id, rev, kind, disposition]);
@@ -167,8 +167,9 @@ async function execute(env, admin, op, key) {
       FROM project_deletion_items WHERE operation_id=? ORDER BY ordinal`).bind(op.id).all();
     const work = items.filter(item => item.disposition === "exclusive");
     if (work.length !== op.total) throw conflict();
+    const approvedAccess = new Set(JSON.parse(op.dependencies).access);
     const authorize = async () => {
-      await verifyDependencies(env, admin, op.project_id, op.dependency_hash, items);
+      await verifyDependencies(env, admin, op.project_id, op.dependency_hash, approvedAccess, items);
       const row = await db.prepare(`UPDATE project_deletions SET lease_until=unixepoch()+?
         WHERE ${lock.sql} RETURNING id`).bind(leaseSeconds, ...lock.args).first();
       if (!row) throw conflict();

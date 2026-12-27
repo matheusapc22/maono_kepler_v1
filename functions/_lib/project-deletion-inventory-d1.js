@@ -74,7 +74,7 @@ export async function readDependencies(env, admin, project, items) {
     grants: byProject("SELECT * FROM user_permissions WHERE project_id=? ORDER BY id"),
     reservations: byProject("SELECT id,organization_id,status FROM organization_resource_reservations WHERE project_id=? ORDER BY id"),
     changes: byProject("SELECT id,status,ticket_id FROM project_change_requests WHERE project_id=? ORDER BY id"),
-    audit: byProject("SELECT id FROM audit_logs WHERE project_id=? ORDER BY id"),
+    audit: byProject("SELECT id,action LIKE 'ticket.%' AS protected_ticket FROM audit_logs WHERE project_id=? ORDER BY id"),
     favorites: favorites ? byProject("SELECT * FROM favorite_projects WHERE project_id=? ORDER BY user_id")
       : db.prepare("SELECT NULL WHERE 0"),
     projects: db.prepare(`SELECT id,organization_id,organization_file_id,dropbox_root_path,default_config_file
@@ -119,7 +119,7 @@ export async function readDependencies(env, admin, project, items) {
       /\bREFERENCES\s+["`\[']?(projects|organization_files|project_config_revisions)\b/i.test(sql))) {
     blockers.add("INVENTORY_INCOMPLETE");
   }
-  if (rows.changes.length) blockers.add("CHANGE_HISTORY");
+  if (rows.changes.length || rows.audit.some(row => row.protected_ticket)) blockers.add("CHANGE_HISTORY");
   if (rows.projects.length || rows.aliases.length || rows.sourceAliases.length) blockers.add("UNCERTAIN_OWNERSHIP");
   const pendingOperations =
     rows.saves.filter(row => !["PUBLISHED", "CONFLICT", "FAILED_FINAL"].includes(row.state)).length +
@@ -147,6 +147,14 @@ export async function readDependencies(env, admin, project, items) {
     members: rows.members.length, permissions: rows.grants.length, favorites: rows.favorites.length,
     changeRequests: rows.changes.length, pendingOperations,
   };
-  const dependencyHash = await sha256Hex(stable([1, rows, virtualFileId]));
-  return { rows, blockers, dependencies, virtualFileId, dependencyHash, hasFavorites: Boolean(favorites) };
+  // Confirmation covers every dependency. Once confirmed, revocations and
+  // ordinary audit entries may occur during a pause. Finalization links all
+  // current audit IDs. New access and changes to storage must still fail closed.
+  const { members, grants, audit, favorites: stars, ...material } = rows;
+  const access = [...members.map(row => ["member", row]),
+    ...grants.filter(row => row.active).map(row => ["grant", row]),
+    ...stars.map(row => ["favorite", row])].map(stable);
+  const dependencyHash = await sha256Hex(stable([1, material, virtualFileId]));
+  const reviewHash = await sha256Hex(stable([dependencyHash, members, grants, stars, audit]));
+  return { rows, blockers, dependencies, virtualFileId, dependencyHash, reviewHash, access, hasFavorites: Boolean(favorites) };
 }

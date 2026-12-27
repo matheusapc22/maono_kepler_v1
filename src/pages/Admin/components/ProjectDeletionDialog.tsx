@@ -8,7 +8,7 @@ import {
 } from "./project-permanent-deletion";
 
 const blockers = new Map([
-  ["CHANGE_HISTORY", "Há histórico de solicitações protegido na Central de Chamados."],
+  ["CHANGE_HISTORY", "Há histórico protegido de solicitações ou auditoria na Central de Chamados."],
   ["PENDING_OPERATIONS", "Aguarde a conclusão das operações pendentes."],
   ["UNCERTAIN_OWNERSHIP", "Não foi possível confirmar a titularidade de todos os arquivos."],
   ["STORAGE_MISMATCH", "Os arquivos encontrados divergem dos registros do projeto."],

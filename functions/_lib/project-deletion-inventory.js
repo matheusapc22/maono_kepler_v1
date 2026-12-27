@@ -227,19 +227,20 @@ export async function inventory(env, admin, projectId) {
     const file = files.get(item.path);
     return [item, file.size, file.content_hash, file.has_explicit_shared_members, Boolean(file.sharing_info)];
   });
-  const inventoryHash = await sha256Hex(JSON.stringify([1, dependencyHash, physical, states]));
+  const inventoryHash = await sha256Hex(JSON.stringify([1, d1.reviewHash, physical, states]));
   return {
     projectId, organizationId: project.organization_id, organizationName: project.organization_name,
     name: project.name, trashVersion: project.trash_version, metadataVersion: project.metadata_version,
     configRevision: project.config_revision, items, blockers: states, dependencies,
-    virtualFileId, hasFavorites, dependencyHash, inventoryHash,
+    virtualFileId, hasFavorites, dependencyHash, inventoryHash, access: d1.access,
   };
 }
 
-export async function verifyDependencies(env, admin, projectId, dependencyHash, items) {
+export async function verifyDependencies(env, admin, projectId, dependencyHash, approvedAccess, items) {
   const project = requireTrashed(await targetQuery(visibilityDb(env), admin, projectId).first());
   const current = await readDependencies(env, admin, project, items);
-  if (current.blockers.size || current.dependencyHash !== dependencyHash) throw changed();
+  if (current.blockers.size || current.dependencyHash !== dependencyHash ||
+      current.access.some(entry => !approvedAccess.has(entry))) throw changed();
   return true;
 }
 

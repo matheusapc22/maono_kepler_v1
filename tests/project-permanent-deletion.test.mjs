@@ -57,6 +57,13 @@ test("RF-12 • authorized deletion reconciles a lost provider receipt without r
   const blocked = await parse(await preview({ env: f.env, params: { id: "81" },
     request: request(f, "/api/admin/projects/81/permanent-deletion/preview", { userId: 3 }) }));
   assert.ok(blocked.data.blockers.includes("CHANGE_HISTORY"));
+  f.db.exec(`INSERT INTO projects(id,organization_id,name,slug,dropbox_root_path,active)
+    VALUES(83,1,'History','history','/offline/a/history',1);
+    INSERT INTO audit_logs(user_id,project_id,action) VALUES(3,83,'ticket.example');`);
+  f.db.prepare(insertEvent).run(...values(1, { actor: 3, project: 83, org: 1 }));
+  const legacy = await parse(await preview({ env: f.env, params: { id: "83" },
+    request: request(f, "/api/admin/projects/83/permanent-deletion/preview", { userId: 3 }) }));
+  assert.ok(legacy.data.blockers.includes("CHANGE_HISTORY"));
   const first = await call(preview);
   assert.equal(first.status, 200);
   assert.deepEqual(first.data.blockers, []);
@@ -81,6 +88,10 @@ test("RF-12 • authorized deletion reconciles a lost provider receipt without r
   assert.equal(writes, 1);
   assert.throws(() => transition(2), /PROJECT_DELETION_LOCKED/);
   assert.equal((await call(start, body, key)).data.operationId, paused.operationId);
+  assert.throws(() => f.db.prepare("INSERT INTO audit_logs(user_id,project_id,action) VALUES(3,?,'ticket.example')")
+    .run(id), /PROJECT_DELETION_LOCKED/);
+  assert.ok(f.db.prepare("DELETE FROM user_projects WHERE project_id=?").run(id).changes);
+  f.db.prepare("INSERT INTO audit_logs(user_id,project_id,action) VALUES(3,?,'admin.access.delete')").run(id);
   const result = await call(resume, { organizationId: 1, operationId: paused.operationId });
   assert.equal(result.data.status, "COMPLETED");
   assert.equal(result.data.removed, 1);
@@ -88,7 +99,7 @@ test("RF-12 • authorized deletion reconciles a lost provider receipt without r
   assert.equal(writes, 1);
   assert.equal(f.db.prepare("SELECT count(*) n FROM projects WHERE id=?").get(id).n, 0);
   assert.equal(f.db.prepare("SELECT count(*) n FROM projects WHERE id IN (81,82)").get().n, 2);
-  assert.equal(f.db.prepare("SELECT count(*) n FROM project_deletion_audit_links").get().n, links);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM project_deletion_audit_links").get().n, links + 1);
   assert.equal(f.db.prepare("SELECT count(*) n FROM project_trash_events WHERE project_id=?").get(id).n, 1);
   assert.equal(f.objects.size, 1);
   assert.ok(f.objects.has(sharedPath));
