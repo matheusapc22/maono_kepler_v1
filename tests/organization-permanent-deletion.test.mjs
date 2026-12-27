@@ -159,8 +159,11 @@ test('real routes stay below Free D1 invocation budget with bounded read batches
   f.env.DB={...original,prepare(sql){const result=original.prepare(sql);for(const method of ['first','all','run']){const execute=result[method];result[method]=function(...args){calls++;return execute.apply(this,args);};}return result;},batch(statements){calls++;batchSizes.push(statements.length);return original.batch(statements);}};
   async function measured(label,run){calls=0;batchSizes=[];const value=await run();assert.ok(calls<50,`${label}: ${calls} D1 calls exceed Free invocation budget`);assert.ok(batchSizes.every(size=>size<=64),`${label}: oversized batch`);t.diagnostic(`${label}: ${calls} D1 calls; batches ${batchSizes.join(',')}`);return value;}
   const tables=f.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
-  assert.equal(tables.filter(name=>name!=='project_trash_events').length,111);
-  assert.equal(tables.filter(name=>name==='project_trash_events').length,1);
+  // Keep the pre-0049 baseline fixed and account for each addition in 0049 and 0053.
+  const projectHistory = ['project_trash_events','project_deletions','project_deletion_items',
+    'project_deletion_events','project_deletion_audit_links','project_deletion_attempts'];
+  assert.equal(tables.filter(name=>!projectHistory.includes(name)).length,111);
+  for(const name of projectHistory) assert.equal(tables.filter(table=>table===name).length,1,name);
   const p=await measured('preview',()=>f.call('/organizations/3/deletion-preview'));assert.equal(p.data.eligible,true);
   const d=await measured('start',()=>f.start());
   assert.equal((await measured('step with real Dropbox adapter',()=>f.step(d))).state,'completed');
