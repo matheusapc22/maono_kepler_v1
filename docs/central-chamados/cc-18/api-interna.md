@@ -1,4 +1,4 @@
-# API interna — CC18 v1.1
+# API interna — CC18 v1.2
 
 O [inventário OpenAPI 3.0.3](openapi.json) descreve 53 caminhos e 84 operações. Os campos `x-domain-sources` apontam para a implementação das validações de domínio.
 
@@ -82,18 +82,23 @@ Use apenas GET em `/attachments/uploads`. O PATCH do anexo legado gera conflito 
 
 ## Leitura da revisão-base de uma solicitação
 
-A versão documental `cc18-v1.1` mantém `review.contractVersion = 2`. A rota `GET /api/projects/{slug}/change-requests/{id}/review` devolve o contexto de revisão em `{ok, review}`. Exige sessão, `project.view`, acesso ao editor e `project.map.edit`. A solicitação precisa pertencer ao projeto e à organização autorizados.
+A versão documental `cc18-v1.2` mantém `review.contractVersion = 2`. O `GET /api/projects/{slug}/change-requests/{id}/review` devolve o contexto em `{ok, review}`. Exige sessão, `project.view`, acesso ao editor e `project.map.edit`. O servidor confere se a solicitação pertence ao projeto e à organização autorizados.
 
-O campo `review.base.delivery.transport` indica como obter a revisão-base, que pode ser anterior à versão atual do mapa.
+Use `review.base.delivery.transport` para obter a revisão histórica da solicitação. Ela pode ser anterior à revisão atual do mapa.
 
-| Transporte | Leitura do mapa |
-| --- | --- |
-| `direct` | Buscar o JSON completo pela URL HTTPS temporária de `downloadUrl` com credenciais omitidas. |
-| `assembled` | O descritor não inclui URL. Repetir o GET na mesma origem com `?delivery=assembled`, sem seguir redirecionamentos. Enviar `X-Maono-Expected-Project-Id` e `X-Maono-Expected-Config-Revision` com os valores de `review.base.delivery.projectId` e `review.base.delivery.revision`. |
+| Transporte | Quando se aplica | Como ler |
+| --- | --- | --- |
+| `direct` | Arquivo único com a proteção da lixeira desligada | Buscar a URL HTTPS temporária de `downloadUrl` com credenciais omitidas. |
+| `assembled` | Revisão segmentada | Usar o GET autenticado abaixo. O servidor verifica cada parte e informa `verified-parts`. |
+| `guarded-stream` | Arquivo único com `PROJECT_TRASH_WRITE_GUARD_V1=true` | Usar o mesmo GET autenticado. O servidor confere a contagem de bytes ao final e informa `server-eof-byte-count`. |
 
-Na segunda requisição o servidor revalida a autorização, o vínculo e o histórico da revisão. A ausência ou divergência dos identificadores resulta em HTTP 409 com `CHANGE_REQUEST_BASE_REVISION_CHANGED`. A resposta bem-sucedida contém o JSON original do mapa diretamente no corpo, sem expor o índice ou os caminhos dos blocos. O cliente confere `X-Maono-Config-Transport: assembled`, `X-Maono-Stream-Integrity-Mode: verified-parts`, o projeto, a revisão e o tamanho em bytes antes de usar o mapa. Se o fluxo for interrompido, descartar o conteúdo parcial e manter a identidade da revisão em qualquer nova tentativa.
+Os dois fluxos autenticados omitem `downloadUrl`. Repita o GET na mesma origem com `?delivery=assembled` em ambos os casos. Não siga redirecionamentos. Envie `X-Maono-Expected-Project-Id` e `X-Maono-Expected-Config-Revision` com os valores de `review.base.delivery.projectId` e `review.base.delivery.revision`. A ausência ou divergência desses identificadores retorna HTTP 409 com `CHANGE_REQUEST_BASE_REVISION_CHANGED`.
 
-Os dois modos usam `Cache-Control: private, no-store, max-age=0` na rota de revisão. O POST continua devolvendo o contexto após a ação autorizada. A aplicação e a consulta do recibo permanecem na rota separada `/apply`.
+Com a proteção ligada, o servidor revalida sessão, permissões e vínculo depois de consultar o provedor e antes de entregar o corpo. Projetos na lixeira ficam indisponíveis. Uma mudança de revisor, organização, versão da lixeira, referência ou soma de verificação durante a leitura cancela a entrega. O contexto inclui `review.project.trashVersion` para preservar a versão de origem ao aplicar a proposta.
+
+A resposta de `?delivery=assembled` contém o JSON do mapa. Confira `X-Maono-Config-Transport` contra o descritor e `X-Maono-Stream-Integrity-Mode` contra o modo correspondente na tabela. Confira também `X-Maono-Project-Id`, `X-Maono-Config-Revision` e `X-Maono-Config-Size`. Descarte o conteúdo parcial se o fluxo for interrompido ou divergir do tamanho esperado. Em nova tentativa, mantenha o projeto e a revisão de origem.
+
+A rota de revisão usa `Cache-Control: private, no-store, max-age=0`. O POST continua devolvendo o contexto após a ação autorizada. A aplicação e a consulta do recibo permanecem na rota separada `/apply`.
 
 ## Manter o contrato
 

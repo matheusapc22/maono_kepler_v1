@@ -9,6 +9,7 @@ export type SaveManifest = {
   operationId: string;
   operation: "create" | "update" | "change_request";
   expectedConfigRevision: number;
+  trashVersion?: number;
   payloadBytes: number;
   contentHash: string;
   checksumAlgorithm: "dropbox-content-hash";

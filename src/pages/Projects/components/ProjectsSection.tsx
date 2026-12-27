@@ -206,15 +206,17 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
     }
 
     if (
-      editingProject &&
+      editingProject && !loading &&
       !visibleProjects.some(
-        (project) => project.slug === editingProject.slug,
+        (project) => project.slug === editingProject.slug && project.id === editingProject.id && canProjectEdit(project) && project.canEditMetadata !== false,
       )
     ) {
       setEditingProject(null);
     }
   }, [
     actionsOpenSlug,
+    canProjectEdit,
+    loading,
     editingProject,
     visibleProjects,
     openingSlug,
@@ -337,6 +339,10 @@ const ProjectsSection: React.FC<ProjectsSectionProps> = ({
         canEdit={canEditMetadata}
         returnFocusRef={returnFocusRef}
         onView={openProject}
+        suspended={Boolean(editingProject && !visibleProjects.some(item =>
+          item.id === editingProject.id && item.slug === editingProject.slug && canEditMetadata(item)
+        ))}
+        onAccessLost={onRetry}
         onClose={() => setEditingProject(null)}
         onUpdated={(metadata) => {
           // A cleared description is SQL NULL and is omitted from the PATCH JSON.

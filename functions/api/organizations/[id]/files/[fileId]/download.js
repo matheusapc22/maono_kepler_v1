@@ -1,3 +1,4 @@
+import { trashGuardEnabled } from "../../../../../_lib/project-trash-write-guard.js";
 import { can, requireOrganizationPermission } from "../../../../../_lib/permissions.js";
 import {
   fileDownloadHeaders,
@@ -217,6 +218,19 @@ export async function onRequestGet({ env, request, params }) {
 
     const dropboxResponse = await openLinkedConfig(env, user, organizationId, file) ??
       await downloadOrganizationBinary(env, dropboxPath);
+    if (trashGuardEnabled(env)) {
+      try {
+        const current = await findOrganizationDocument(env, organizationId, fileId);
+        if (!current || getFileDropboxPath(current) !== dropboxPath) {
+          throw Object.assign(new Error("Arquivo não encontrado."), {
+            status: 404, code: "ORGANIZATION_FILE_NOT_FOUND", stage: "file.lookup",
+          });
+        }
+      } catch (error) {
+        try { await dropboxResponse.body?.cancel(); } catch { /* best effort */ }
+        throw error;
+      }
+    }
 
     await recordOrganizationFileAudit(env, {
       request,

@@ -72,8 +72,8 @@ for(const [version,contractHash] of [
  assert.equal(oldBinding.contractSha256,contractHash);
  assert.equal(current.profile,'historical-deletion-operation-v5');
  assert.equal(current.runtime.operationalApproval,false);
- assert.equal(current.runtime.review,'central-337-order-7');
- assert.equal(current.runtime.parentReviewSha256,'f193540e63e8b3f7c1b801dbdbff7d38cf723f3a31aff066f7441d8ff7583dcc');
+ assert.equal(current.runtime.review,'central-337-order-8');
+ assert.equal(current.runtime.parentReviewSha256,'d356901fcf6bd91023c8ba600209716148aa9261d78092df8c1ceeadca42de99');
  assert.notEqual(oldBinding.sourceDigest,current.sourceDigest);
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
@@ -83,7 +83,7 @@ for(const [version,contractHash] of [
  assert.equal(current.candidateSha256,'b04a164e85fe09d292dd8e81ac744ce4deec8927290d38cff326c77e030354fa');
 });
 
-test('Central orders 4, 5, 6 and 7 reject prior evidence and approval under identical V5 inputs',t=>{
+test('Central orders 4 to 8 reject prior evidence and approval under identical V5 inputs',t=>{
  const current=evaluateHistoricalOperation(evidence(db(t)),context);
  const hash=value=>sha256Text(JSON.stringify(value));
  const {active,runtime,review}=verifiedDeletionSources(read);
@@ -92,7 +92,12 @@ test('Central orders 4, 5, 6 and 7 reject prior evidence and approval under iden
  // Recover the two exact pre-rollout source maps, including their insertion order.
  // Orders 4 and 5 shared the service pair and had no customer Worker.
  const view=JSON.parse(read('scripts/migrations/references/central-337-view-review.json'));
- const sources6={...active};
+ const trash=JSON.parse(read('scripts/migrations/references/central-337-project-trash-review.json'));
+ const sources7={...active};
+ for(const path of Object.keys(trash.additions))delete sources7[path];
+ for(const [path,change] of Object.entries(trash.replacements))sources7[path]=change.from;
+ assert.equal(Object.keys(sources7).length,163);
+ const sources6={...sources7};
  for(const [path,change] of Object.entries(view.replacements))sources6[path]=change.from;
  const sources5={...sources6};
  delete sources5['workers/central-customers.js'];
@@ -113,15 +118,17 @@ test('Central orders 4, 5, 6 and 7 reject prior evidence and approval under iden
   parentReviewSha256:'7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',activeSourceDigest:hash(sources4)};
  const order5={...runtime,review:'central-337-order-5',reviewSha256:rollout.supersedes.sha256,
   parentReviewSha256:order4.reviewSha256,activeSourceDigest:hash(sources5)};
- const order6={...runtime,review:'central-337-order-6',reviewSha256:runtime.parentReviewSha256,
+ const order6={...runtime,review:'central-337-order-6',reviewSha256:view.supersedes.sha256,
   parentReviewSha256:order5.reviewSha256,activeSourceDigest:hash(sources6)};
+ const order7={...runtime,review:'central-337-order-7',reviewSha256:runtime.parentReviewSha256,
+  parentReviewSha256:order6.reviewSha256,activeSourceDigest:hash(sources7)};
  const binding=Object.fromEntries(['profile','phase','migration','candidateSha256','contractSha256','sourceDigest',
   'runtime','metadataDigest','ledgerDigest','gitSha','pendingDigest'].map(k=>[k,current[k]]));
  assert.equal(hash(binding),current.digest);
  const bind=runtime=>({...binding,runtime,sourceDigest:hash({contractSha256:current.contractSha256,runtime})});
  assert.deepEqual(bind(runtime),binding);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
- for(const [earlier,later] of [[order4,order5],[order4,order6],[order5,order6],[order4,runtime],[order5,runtime],[order6,runtime]]){
+ for(const [earlier,later] of [[order4,order5],[order4,order6],[order5,order6],[order4,runtime],[order5,runtime],[order6,runtime],[order6,order7],[order7,runtime]]){
   const before=bind(earlier),after=bind(later);
   assert.notEqual(before.sourceDigest,after.sourceDigest);
   assert.notEqual(hash(before),hash(after));

@@ -211,7 +211,7 @@ test("conflito não sobrescreve e oferece carregar versão atual", () => {
 });
 
 test("salvar atualiza o card e fecha após sucesso", () => {
-  assert.match(panelSource, /const canSave = !!metadata && dirty && !nameError && !descriptionError &&\s*!denied/);
+  assert.match(panelSource, /const canSave = !suspended && !!metadata && dirty && !nameError && !descriptionError &&\s*!denied/);
   assert.match(panelSource, /form=\{id \+ "-form"\} disabled=\{!canSave\}/);
   assert.match(panelSource, /if \(!metadata \|\| !canSave \|\| savingRef\.current\) return;\s*savingRef\.current = true;/);
   assert.match(panelSource, /onUpdated\(updated\)/);

@@ -9,7 +9,7 @@ import {
 } from "../_lib/auth.js";
 import { projectEventTimes } from "../_lib/project-instant.js";
 import { PERMISSIONS } from "../_lib/permissions.js";
-import { listProjectsForUser, publicProject } from "../_lib/projects.js";
+import { listProjectsForUser, publicProject } from "../_lib/visible-projects.js";
 
 const ROLE_ALIASES = {
   client: "owner",

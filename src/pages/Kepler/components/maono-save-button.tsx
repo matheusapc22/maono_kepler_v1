@@ -41,6 +41,9 @@ function emitSaveTelemetry(event: string, details: Parameters<typeof emitMapPane
   try { emitMapPanelTelemetry(event, details); } catch { /* Telemetry never changes a committed result. */ }
 }
 function getSaveFailureMessage(error: unknown) {
+  if (error instanceof DurableSaveError && (error.data?.error?.code ?? error.data?.operation?.errorCode) === "PROJECT_TRASH_VERSION_CONFLICT") {
+    return "O projeto mudou de situação. Preserve suas alterações e reabra o mapa antes de salvar.";
+  }
   // Keep central classification, but no provider text, IDs or recovery instructions in public copy.
   const presentation = normalizeUserError(error instanceof DurableSaveError && !error.code ? buildApiError(error.response, error.data) : error);
   if (error instanceof DurableSaveError && (error.code === "SAVE_OPERATION_CONFLICT" || (error.data?.operation?.state ?? error.data?.state) === "CONFLICT" || (error.response.status === 409 && /REVISION|VERSION_CONFLICT|PROJECT_IDENTITY_CHANGED/.test(String(error.data?.error?.code ?? ""))))) {
@@ -71,8 +74,9 @@ const MaonoSaveButton: React.FC = () => {
   const editGeneration = useRef(0);
   // The latest receipt also covers a layer added and saved without reopening the map.
   const publishedTerritory = useRef<{ route: string; revision: number; present: boolean } | null>(null);
-  const expectedRevisionRef = useRef<{ route: string; revision: number } | null>(null);
-  if (context?.capabilities?.saveMap && expectedRevisionRef.current?.route !== routeKey) expectedRevisionRef.current = { route: routeKey, revision: Number(context?.version ?? context?.project?.configRevision ?? 0) };
+  // Pin both versions at editor entry. A context refresh cannot rebase an old draft.
+  const expectedRevisionRef = useRef<{ route: string; revision: number; trashVersion?: number } | null>(null);
+  if (context?.capabilities?.saveMap && expectedRevisionRef.current?.route !== routeKey) expectedRevisionRef.current = { route: routeKey, trashVersion: context.trashVersion, revision: Number(context?.version ?? context?.project?.configRevision ?? 0) };
   const operationInFlightRef = useRef(false);
   const previewCaptures = useRef(new Map<string, PreparedPreviewCapture & { handoff: { confirmed: boolean } }>());
   const previewMessageOwnerRef = useRef<PreviewMessageOwner | null>(null);
@@ -310,7 +314,7 @@ const MaonoSaveButton: React.FC = () => {
     const remote = snapshot.manifest.labTilesVersion === 1;
     const matches = confirmationMatchesEditor(snapshot, editorSessionId.current, editGeneration.current) &&
       currentRevision === revision && (!remote || (readProject?.().status === "ready" && !blockedNow()));
-    if (expectedRevisionRef.current?.route === route && canAdvanceOwnSaveBase(snapshot, editorSessionId.current, expectedRevisionRef.current.revision, result.data)) expectedRevisionRef.current = { route, revision };
+    if (expectedRevisionRef.current?.route === route && canAdvanceOwnSaveBase(snapshot, editorSessionId.current, expectedRevisionRef.current.revision, result.data)) expectedRevisionRef.current = { ...expectedRevisionRef.current, route, revision };
     if (expectedRevisionRef.current?.route === route && expectedRevisionRef.current.revision === revision && currentRevision === revision) {
       publishedTerritory.current = { route, revision, present: remote };
     }
@@ -425,7 +429,7 @@ const MaonoSaveButton: React.FC = () => {
       clickedOperationId = attempt.saveId;
       prepareClickedPreview(clicked, attempt.saveId, route);
       emitSaveTelemetry("map_save_requested", { operation: "update", saveId: attempt.saveId, correlationId: attempt.correlationId });
-      const snapshot = await prepareProjectUpdateSnapshot({ attempt, scope: { actorId, organizationId, projectKey: `project:${projectId}`, projectId }, projectSlug, config: clicked.config, labTilesRemoved: clicked.labTilesRemoved, expectedConfigRevision: expectedRevisionRef.current!.revision, editorSessionId: editorSessionId.current, editGeneration: clicked.generation });
+      const snapshot = await prepareProjectUpdateSnapshot({ attempt, scope: { actorId, organizationId, projectKey: `project:${projectId}`, projectId }, projectSlug, config: clicked.config, labTilesRemoved: clicked.labTilesRemoved, expectedConfigRevision: expectedRevisionRef.current!.revision, trashVersion: expectedRevisionRef.current!.trashVersion, editorSessionId: editorSessionId.current, editGeneration: clicked.generation });
       if (contextRef.current !== route) return;
       await defaultDurableSaveStore.put(snapshot); snapshotPersisted = true;
       emitSaveTelemetry("map_save_serialized", { operation: "update", saveId: attempt.saveId, payloadBytes: snapshot.manifest.payloadBytes, serializeDurationMs: snapshot.serialized.serializeDurationMs, expectedRevision: snapshot.expectedConfigRevision });

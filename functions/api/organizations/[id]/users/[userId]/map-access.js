@@ -1,3 +1,4 @@
+import { visibleProjectSql } from "../../../../../_lib/project-trash-visibility.js";
 import { normalizeRole, requireSession } from "../../../../../_lib/auth.js";
 import { getAccessGovernanceCapabilities } from "../../../../../_lib/access-governance.js";
 import {
@@ -89,7 +90,7 @@ async function listProjectRoutes(env, orgId, userId) {
      FROM user_projects up
      INNER JOIN projects p ON p.id = up.project_id
      WHERE up.user_id = ?
-       AND p.organization_id = ?
+       AND p.organization_id = ?${visibleProjectSql(env, "p.id")}
        AND (p.lifecycle_state = 'ACTIVE' OR (p.lifecycle_state IS NULL AND p.active = 1))
      ORDER BY p.name ASC`,
   )
@@ -149,7 +150,7 @@ async function setProjectRoute(env, request, actor, orgId, target, payload) {
     `SELECT up.id, up.access_level, p.slug
      FROM user_projects up
      INNER JOIN projects p ON p.id = up.project_id
-     WHERE up.user_id = ? AND up.project_id = ? AND p.organization_id = ?
+     WHERE up.user_id = ? AND up.project_id = ? AND p.organization_id = ?${visibleProjectSql(env, "p.id")}
      LIMIT 1`,
   )
     .bind(target.id, projectId, orgId)

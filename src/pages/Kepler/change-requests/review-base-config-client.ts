@@ -33,7 +33,7 @@ function validateDescriptor(review: ProjectChangeReview) {
   }
   const descriptor = review.base.delivery;
   if (
-    (descriptor?.transport !== "direct" && descriptor?.transport !== "assembled") ||
+    (descriptor?.transport !== "direct" && descriptor?.transport !== "assembled" && descriptor?.transport !== "guarded-stream") ||
     Number(descriptor.revision) !== Number(review.base.revision) ||
     !Number.isInteger(Number(descriptor.sizeBytes)) ||
     Number(descriptor.sizeBytes) <= 0
@@ -43,7 +43,7 @@ function validateDescriptor(review: ProjectChangeReview) {
       "CHANGE_REQUEST_BASE_DESCRIPTOR_INVALID",
     );
   }
-  if (descriptor.transport === "assembled") {
+  if (descriptor.transport !== "direct") {
     if ("downloadUrl" in descriptor ||
         !Number.isSafeInteger(descriptor.projectId) || descriptor.projectId <= 0 ||
         !Number.isSafeInteger(descriptor.revision) || descriptor.revision <= 0 ||
@@ -158,7 +158,7 @@ async function downloadDescriptor(
   let response: Response;
   try {
     // Credentials are allowed only on the application route derived locally.
-    response = descriptor.transport === "assembled" ? await fetch(reviewBaseConfigUrl(projectSlug, changeRequestId), {
+    response = descriptor.transport !== "direct" ? await fetch(reviewBaseConfigUrl(projectSlug, changeRequestId), {
       method: "GET",
       credentials: "same-origin",
       mode: "same-origin",
@@ -192,9 +192,9 @@ async function downloadDescriptor(
       response.status >= 500 || [408, 425, 429].includes(response.status),
     );
   }
-  if (descriptor.transport === "assembled" && (
-    response.headers.get("X-Maono-Config-Transport") !== "assembled" ||
-    response.headers.get("X-Maono-Stream-Integrity-Mode") !== "verified-parts" ||
+  if (descriptor.transport !== "direct" && (
+    response.headers.get("X-Maono-Config-Transport") !== descriptor.transport ||
+    response.headers.get("X-Maono-Stream-Integrity-Mode") !== (descriptor.transport === "assembled" ? "verified-parts" : "server-eof-byte-count") ||
     response.headers.get("X-Maono-Project-Id") !== String(descriptor.projectId) ||
     response.headers.get("X-Maono-Config-Revision") !== String(descriptor.revision) ||
     response.headers.get("X-Maono-Config-Size") !== String(descriptor.sizeBytes)

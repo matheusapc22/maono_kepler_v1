@@ -1,5 +1,7 @@
 import { labRequest, labOrganization } from "../../../_lib/lab-tiles-environment.js";
 import { labReceiptHeaders } from "../../../_lib/lab-tiles-receipt.js";
+import { verifyProjectDelivery } from "../../../_lib/project-delivery.js";
+import { trashGuardEnabled } from "../../../_lib/project-trash-write-guard.js";
 import {
   errorResponse,
   errorResponseFromError,
@@ -11,7 +13,7 @@ import {
   normalizeMaonoError,
 } from "../../../_lib/maono-error.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../_lib/visible-projects.js";
 import { can, recordAuditLog } from "../../../_lib/permissions.js";
 import { getDropboxClient } from "../../../_lib/dropbox-client.js";
 import {
@@ -605,18 +607,24 @@ async function preparePublishedUpstream(env, project, published) {
 // Also used by the review route after it has reauthorized a pinned base revision.
 // Only logical map bytes and allowlisted response headers cross this boundary.
 export async function assembledConfigResponse(env, {
-  project, storageRef, checksum, sizeBytes, revision, schemaName, schemaVersion, correlationId,
+  project, storageRef, checksum, sizeBytes, revision, schemaName, schemaVersion, correlationId, providerHash,
 }) {
   assertMapConfigStorageRef(storageRef, project.id, revision, organizationId(project));
-  if (!isSegmentedMapConfigRef(storageRef) || !positiveInteger(sizeBytes) || !positiveInteger(revision) ||
+  const segmented = isSegmentedMapConfigRef(storageRef);
+  if ((!segmented && !trashGuardEnabled(env)) || !positiveInteger(sizeBytes) || !positiveInteger(revision) ||
       !positiveInteger(organizationId(project)) || !/^[0-9a-f]{64}$/.test(checksum)) {
     throw streamError("A revisão do mapa é inválida.", 409, "PROJECT_CONFIG_STORAGE_INTEGRITY_MISMATCH");
   }
   let upstream;
   try {
-    upstream = await withStreamStartDeadline(() =>
-      openSegmentedMapConfig(env, { project, revision, storageRef, checksum, sizeBytes }),
-    );
+    if (segmented) {
+      upstream = await withStreamStartDeadline(() =>
+        openSegmentedMapConfig(env, { project, revision, storageRef, checksum, sizeBytes }),
+      );
+    } else {
+      const fileName = resolveMapConfigStorageFileName({ project, revision, storageRef });
+      ({ upstream } = await preparePublishedUpstream(env, project, { fileName, sizeBytes, providerHash }));
+    }
   } catch (error) {
     if (error?.code === "PROJECT_CONFIG_STREAM_START_TIMEOUT") throw error;
     const mismatch = Number(error?.status) === 409;
@@ -645,8 +653,8 @@ export async function assembledConfigResponse(env, {
       "X-Content-Type-Options": "nosniff",
       "Cross-Origin-Resource-Policy": "same-origin",
       "X-Correlation-Id": correlationId,
-      "X-Maono-Config-Transport": "assembled",
-      "X-Maono-Stream-Integrity-Mode": "verified-parts",
+      "X-Maono-Config-Transport": segmented ? "assembled" : "guarded-stream",
+      "X-Maono-Stream-Integrity-Mode": segmented ? "verified-parts" : "server-eof-byte-count",
       "X-Maono-Project-Id": String(project.id),
       "X-Maono-Config-Revision": String(revision),
       "X-Maono-Config-Size": String(sizeBytes),
@@ -746,6 +754,7 @@ export async function onRequest(context) {
         revision: published.revision, sizeBytes: published.sizeBytes,
         schemaName: published.schemaName, schemaVersion: published.schemaVersion,
       });
+      await verifyProjectDelivery(env, request, user, project, response.body);
       scheduleAudit(context, auditStream(env, request, user, project, slug, "success", {
         permission: "project.view", correlationId, configRevision: published.revision,
         expectedRevision, sizeBytes: published.sizeBytes, transport: "assembled", integrity: "verified-parts",
@@ -754,7 +763,7 @@ export async function onRequest(context) {
       return response;
     }
 
-    if (directDeliveryRequested(request)) {
+    if (directDeliveryRequested(request) && !trashGuardEnabled(env)) {
       const temporary = await withStreamStartDeadline(() =>
         createDropboxTemporaryLink(
           env,
@@ -836,6 +845,7 @@ export async function onRequest(context) {
       providerRequestId,
     } = await preparePublishedUpstream(env, project, published);
 
+    await verifyProjectDelivery(env, request, user, project, upstream.body);
     const body = withStreamInactivityWatchdog(
       upstream.body,
       STREAM_INACTIVITY_TIMEOUT_MS,
@@ -879,7 +889,7 @@ export async function onRequest(context) {
       "X-Content-Type-Options": "nosniff",
       "X-Correlation-Id": correlationId,
       ...labHeaders,
-      "X-Maono-Config-Transport": "stream",
+      "X-Maono-Config-Transport": directDeliveryRequested(request) ? "guarded-stream" : "stream",
       "X-Maono-Stream-Integrity-Mode":
         sizeBytes > 0 ? "server-eof-byte-count" : "size-unavailable",
       "X-Maono-Project-Id": String(project.id),

@@ -47,7 +47,7 @@ type ErrorOptions = {
 };
 
 type DirectDescriptor = {
-  downloadUrl: string;
+  downloadUrl: string | null;
   projectId: number | null;
   revision: number;
   sizeBytes: number;
@@ -441,6 +441,24 @@ async function readConfigDescriptor(response: Response): Promise<DirectDescripto
       schemaName: response.headers.get("X-Maono-Config-Schema"),
       schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version", true),
     };
+  }
+  // Only the explicit guarded transport can carry the bytes in this response.
+  // Continue rejecting legacy proxies and malformed descriptors.
+  if (transport === "guarded-stream") {
+    const revision = headerInteger(response.headers, "X-Maono-Config-Revision");
+    const sizeBytes = headerInteger(response.headers, "X-Maono-Config-Size", true);
+    const projectId = headerInteger(response.headers, "X-Maono-Project-Id", true);
+    if (revision !== null && sizeBytes !== null && projectId !== null) {
+      return {
+        downloadUrl: null,
+        projectId,
+        revision,
+        sizeBytes,
+        schemaName: response.headers.get("X-Maono-Config-Schema") || null,
+        schemaVersion: headerInteger(response.headers, "X-Maono-Config-Schema-Version"),
+        ...trace,
+      };
+    }
   }
   if (transport !== "direct") {
     try {

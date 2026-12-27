@@ -1,0 +1,83 @@
+{
+  "review": "central-337-order-8",
+  "operationalApproval": false,
+  "productBase": "2e1f0aba5d6d9557f35b4234b88d748f1345d155",
+  "supersedes": {
+    "review": "central-337-order-7",
+    "sha256": "d356901fcf6bd91023c8ba600209716148aa9261d78092df8c1ceeadca42de99",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/change-project-context.js": {
+      "from": "3156331f862b522ec3860216089096bb9d6a3a1e12e7f896f22864a64dd667a6",
+      "to": "d95a0a34041d5cbf6175327de795763faca86aaacb52df5fa63ce2afbb54767c"
+    },
+    "functions/_lib/geojson-access.js": {
+      "from": "b2cff4c4ab437f738ba8c944c47758038462ff8757f229b1c96398ce179e1c49",
+      "to": "450a49cd96ef9694e6cc820dac9fa7c200ae05b135f41a2a0d7ea5206a1d0f3c"
+    },
+    "functions/_lib/lab-tiles-catalog.js": {
+      "from": "cc5c9d05145bd0dab698743f8eb9135d4c12ca0eab532e98ad1351f7c46977aa",
+      "to": "2ad3c9812ae2d68fdcaa07d03deb09ddd0f68f21fb2db8985960b37efaf0e17a"
+    },
+    "functions/_lib/map-config-parts.js": {
+      "from": "b48bc98206f9a9a54eaec51473a8a5993c49c63ed08a5ef3f3dd92105c7afaad",
+      "to": "52c83ebec67aca163b46337ec62e519bfb1bc5b298b28052c6667926121aa0a4"
+    },
+    "functions/_lib/map-panel-service.js": {
+      "from": "9ab4a314b35e9e6d35ecd7f32ee380f3e256f1a2e876a2ef1ae7fca52c6e7067",
+      "to": "3f70e9eebdcba419045856b5571a168edc3daa929ed61604cbdf1b7b4534ab08"
+    },
+    "functions/_lib/organization-files.js": {
+      "from": "34a30896fae384b6f5d99ded26991e23019c4c472805a611b803eabb34d11f7e",
+      "to": "b451e7d50e7a1e0f54e196a29ac38ecf4829122d82f0c14eb9393d1f2f1c4332"
+    },
+    "functions/_lib/project-change-request-review.js": {
+      "from": "1e27d757d458a736c756e78b8ad21c4f73f1554a6c1e565c8f69c5c65bc5ebc7",
+      "to": "17def170ed5acde94623270d5b1df6281c77a1c64248793594b2ab8940a07e55"
+    },
+    "functions/_lib/project-change-requests.js": {
+      "from": "6ab5585842ee606c4ec0b8b730ec66bbe4a09d8fc52f5dfa36311a0bb5b4cb95",
+      "to": "12a1a9d7b0bf549fd6fcdb5a2afe46eaff93d2ff8d5da7e121a4799dde2981dc"
+    },
+    "functions/_lib/project-config-revision-direct-delivery.js": {
+      "from": "95c7553bfddc97a2c6d9f1295bc35b46b9a145822df77fc17026a27d2e4d500c",
+      "to": "2e129bf7998a5ecad294dd7c68fe13482b44450a470df35b3a90529a01854e38"
+    },
+    "functions/_lib/project-save-domain-adapter.js": {
+      "from": "6a738a46af39362b9eeb7b2d39d7d5512a851e1020544584ac0f6e8ce8affa9a",
+      "to": "5873a7edee35baed02d52c9588edb006f82955f04456896dce2697bf70b583a2"
+    },
+    "functions/_lib/project-save-operation-payload.js": {
+      "from": "bd29f6412ff0ddfac72e4c95b83c2af753be136336f583b0c3f3278feafbeda4",
+      "to": "0499b9bde5e4090aade12c689fcf7d4743e64dcc2a3779b14802f5ba5743f501"
+    },
+    "functions/_lib/project-save-operations.js": {
+      "from": "0ad83064e8ed0257516de9497159ac6a62ec574c64b5ab01e344180ac40c1784",
+      "to": "61568743433e79238653fab7f59fc7c316a0a157a7209dc6014f2f32e1380650"
+    },
+    "src/pages/Kepler/map-panel/types.ts": {
+      "from": "bb977506ab745988d0a92bcf8591e92ad3eae6654013ebc387f69ad1280f1ce3",
+      "to": "6fc5eaa23af80a8ccea34088d7cbaaa83d38d0bd41bd7eaad332a3b911b296dd"
+    },
+    "src/pages/Kepler/thumbnail/preview-contract.ts": {
+      "from": "46036908be01e7d1f02c4e23ebcb23c3d2a47f2e09dfb33282277139ccb6ac1c",
+      "to": "1fcf6cbaf03cb892add49838369f96a91530c8fac5679acac8a5dc7eda9fe6eb"
+    },
+    "src/pages/Kepler/thumbnail/thumbnail-api.ts": {
+      "from": "a60748851afcf468b8dcc0478cd96c7ce1568e76bd04251a8b65b479f5a9b3c5",
+      "to": "398eaf392e6fa982ed6c91d5d2fb68fc742acb7a5a7bfc9f29b76591842b3d6c"
+    }
+  },
+  "additions": {
+    "functions/_lib/project-file-protection.js": "687745668b31f401ac2d1b9f0049d82504025bb1e3a41f0700a37c4abefd1f81",
+    "functions/_lib/project-trash-visibility.js": "fa257ab65676472ce44b28ff34a14386a720a805ca903c7746e4b51744c435db",
+    "functions/_lib/project-trash-write-guard.js": "ae5754be4d9b9425db68f08a5722523ac5fc448b0de86ef8f8d96edea3985bdf",
+    "functions/_lib/visible-projects.js": "cbe98ca643eab990269a49c4ebe7d240dc9449f1b7404277dbe2b5b64074035c"
+  },
+  "reviewedEffects": [
+    "Limit project visibility to the current trash generation on map, document, ticket and change-request paths. Retain the access checks and the original historical contracts.",
+    "Carry the opening generation through durable save and preview operations. Reject stale publication, including after restoration. Keep Central distribution and Roadmap governance unchanged.",
+    "No production migration, deletion or activation is authorized. All earlier approvals remain unusable."
+  ]
+}

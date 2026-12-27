@@ -33,3 +33,13 @@
 @media (max-width: 600px) { .maono-admin-workspace .admin-projects-filters { grid-template-columns: minmax(0, 1fr); } .maono-admin-workspace .admin-projects-pagination nav { gap: 6px; width: 100%; justify-content: space-between; } }
 @media (max-width: 960px), (pointer: coarse) { .maono-admin-workspace .admin-projects :is(input, select, button, summary, .admin-projects-destinations a) { min-height: 44px; } }
 @media (forced-colors: active) { .maono-admin-workspace .admin-projects :is(input, select, button, a, summary, [tabindex]):focus-visible { outline-color: Highlight; } }
+
+.maono-admin-workspace .admin-project-trash { margin-top: 16px; padding: 0 14px; border: 1px solid var(--admin-border); border-radius: 8px; overflow-wrap: anywhere; }
+.maono-admin-workspace .admin-project-trash[open] { padding-bottom: 14px; }
+.maono-admin-workspace .admin-project-trash summary { min-height: 44px; padding: 12px 0; font-size: 14px; font-weight: 650; cursor: pointer; color: var(--maono-accent-bright); }
+.maono-admin-workspace .admin-project-trash ul { max-height: 50dvh; overflow: auto; margin: 10px 0; padding: 0 4px; list-style: none; }
+.maono-admin-workspace .admin-project-trash li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 0; border-top: 1px solid var(--admin-border); font-size: 14px; }
+.maono-admin-workspace .admin-projects .admin-project-trash-move { margin-top: 8px; white-space: normal; }
+.project-trash-form { overflow-wrap: anywhere; }
+.project-trash-form strong { white-space: pre-wrap; }
+.project-trash-form input { font-size: 16px; }

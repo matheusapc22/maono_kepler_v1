@@ -1,6 +1,6 @@
 import { errorResponseFromError } from "../../../_lib/http.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../_lib/visible-projects.js";
 import { assertProjectPersistenceRoute } from "../../../_lib/project-map-route-policy.js";
 import { retiredSaveProtocolResponse } from "../../../_lib/project-save-protocol.js";
 

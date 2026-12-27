@@ -1,3 +1,4 @@
+import { visibleProjectSql, visibilityDb } from "../functions/_lib/project-trash-visibility.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ function harness({ status, rows = [] } = {}) {
   const reads = [], permissions = [];
   const env = { DB: { prepare(sql) { const entry = { sql, bindings: [] }; reads.push(entry); return { bind(...bindings) { entry.bindings = bindings; return this; }, async all() { return { results: rows }; } }; } } };
   const deps = {
+    visibleProjectSql, visibilityDb,
     errorResponse: (message, status, code) => Response.json({ ok: false, error: { message, code } }, { status }),
     jsonResponse: data => Response.json(data), methodNotAllowed: () => new Response('', { status: 405 }),
     readJsonBody: () => { throw Error('Unexpected body'); }, requireSession: () => { throw Error('Unexpected session mutation path'); },

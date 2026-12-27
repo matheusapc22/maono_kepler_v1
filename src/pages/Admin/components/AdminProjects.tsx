@@ -12,6 +12,8 @@ import {
   projectLifecycle, projectUnavailableReason, readProjectQuery,
   type AdminProject, type ProjectFilters, type ProjectOrganization,
 } from "./admin-projects-model";
+import { useProjectTrash } from "./project-trash";
+import ProjectTrash from "./ProjectTrash";
 import "./admin-projects.css";
 
 type RegionState = { pending: boolean; loaded: boolean; error: string };
@@ -23,6 +25,7 @@ type Props = {
   user: MaonoUser | null;
   structurePending: boolean;
   contentPending: boolean;
+  onRefresh: () => void;
 };
 
 function ProjectFiltersForm({ value, organizations, states, onApply, onClear }: {
@@ -61,7 +64,7 @@ function ProjectFiltersForm({ value, organizations, states, onApply, onClear }: 
   </form>;
 }
 
-export default function AdminProjects({ projects, organizations, state, organizationsState, user, structurePending, contentPending }: Props) {
+export default function AdminProjects({ projects, organizations, state, organizationsState, user, structurePending, contentPending, onRefresh }: Props) {
   const [params, setParams] = useAdminParams();
   const query = readProjectQuery(params);
   const filtered = filterProjects(projects, query);
@@ -84,9 +87,11 @@ export default function AdminProjects({ projects, organizations, state, organiza
     setParams(next);
   }
   const ready = state.loaded && !contentPending;
+  const trash = useProjectTrash(user, ready && !state.pending && !state.error, onRefresh);
   return <section className="mm-card mm-section-card admin-projects" aria-labelledby="admin-projects-title">
-    <h2 id="admin-projects-title"><StaticLoadingText pending={structurePending}>Projetos e Mapas</StaticLoadingText></h2>
+    <h2 id="admin-projects-title" tabIndex={-1}><StaticLoadingText pending={structurePending}>Projetos e Mapas</StaticLoadingText></h2>
     <p><StaticLoadingText pending={structurePending}>Consulte o estado dos projetos e abra os espaços de trabalho disponíveis.</StaticLoadingText></p>
+    <ProjectTrash trash={trash} organizationName={organizations.find(item => item.id === trash.organizationId)?.name} />
     <ProjectFiltersForm key={JSON.stringify([query.search, query.organization, query.lifecycle])} value={query} organizations={availableOrganizations} states={states}
       onApply={value => update({ projectSearch: value.search.trim(), projectOrganization: value.organization === "all" ? "" : value.organization, projectLifecycle: value.lifecycle === "all" ? "" : value.lifecycle, projectPage: "" })}
       onClear={() => { const next = new URLSearchParams(params); filterKeys.forEach(key => next.delete(key)); setParams(next); }} />
@@ -127,7 +132,13 @@ export default function AdminProjects({ projects, organizations, state, organiza
               <Link to={`${destination}/manage`}>Gerenciar</Link>
               {can(user, "project.save", context) && <Link to={`${destination}/requests`}>Solicitações</Link>}
               <span className="admin-projects-secondary">Visualização direta indisponível: este perfil usa o modo Editor.</span>
-            </nav>}</td>
+            </nav>}
+            {!unavailable && project.active && trash.inventory?.canMove && project.organizationId === trash.organizationId &&
+              <button type="button" className="mm-btn admin-project-trash-move" aria-haspopup="dialog"
+                onClick={() => trash.select({ projectId: project.id, organizationId: trash.organizationId, name: project.name, action: "trash" })}>
+                Mover para a lixeira<span className="admin-projects-sr-only"> {project.name} #{project.id}</span>
+              </button>}
+            </td>
           </tr>;
         })}</tbody>
       </table>

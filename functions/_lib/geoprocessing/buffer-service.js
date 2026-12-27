@@ -7,7 +7,7 @@ import {
 import {
   getActiveOrganizationId,
   getAuthorizedProject,
-} from "../projects.js";
+} from "../visible-projects.js";
 import {
   createBufferError,
   normalizeBufferInput,

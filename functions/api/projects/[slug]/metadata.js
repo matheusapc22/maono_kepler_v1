@@ -6,11 +6,11 @@ import {
 } from "../../../_lib/http.js";
 import { projectEventTimes } from "../../../_lib/project-instant.js";
 import { requireSession } from "../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../_lib/visible-projects.js";
 import {
   getProjectMetadataBySlug,
   updateProjectMetadata,
-} from "../../../_lib/project-service.js";
+} from "../../../_lib/visible-project-metadata.js";
 import {
   can,
   recordAuditLog,
@@ -287,6 +287,7 @@ export async function onRequest(context) {
 
     if (request.method === "GET") {
       const metadata = await getProjectMetadataBySlug(env, {
+        user, projectId: project.id,
         slug: project.slug,
         organizationId,
       });
@@ -332,8 +333,10 @@ export async function onRequest(context) {
       1,
     );
     const updated = await updateProjectMetadata(env, {
+      user, slug: project.slug,
       projectId: project.id,
       organizationId,
+      trashVersion: project.trash_version,
       patch: body,
       actor: {
         id: user.id,

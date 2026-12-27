@@ -337,7 +337,13 @@ function AdminWorkspace({ user, logout }: { user: MaonoUser | null; logout: () =
   }
 
   function renderProjects() {
-    return <AdminProjects projects={projects} organizations={organizations} state={regions.projects} organizationsState={regions.organizations} user={user} structurePending={structurePending} contentPending={projectPresentation.contentPending} />;
+    return <AdminProjects projects={projects} organizations={organizations} state={regions.projects} organizationsState={regions.organizations} user={user} structurePending={structurePending} contentPending={projectPresentation.contentPending}
+      onRefresh={() => {
+        // Never fall back to a pre-transition inventory when the new read fails.
+        setProjects([]);
+        setRegions(current => ({ ...current, projects: initialRegions().projects }));
+        void refreshAdminData();
+      }} />;
   }
 
   function renderRequests() {

@@ -1,3 +1,4 @@
+import { assertOperationVersion } from '../../functions/_lib/project-trash-write-guard.js';
 import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { fixture as saveFixture,stored,process,localStorage } from './project-save-operation-fixture.mjs';
@@ -42,7 +43,7 @@ export function endpoint(source,dependencies) {
 }
 export function requestHandler(f,overrides={},file='index') {
   const source=readFileSync(new URL(`../../functions/api/projects/[slug]/thumbnail/${file}.js`,import.meta.url),'utf8');
-  return endpoint(source,{...operations,...payload,...pngTools,...http,...preview,...dropbox,requireSession:async()=>({id:1,role:'owner'}),
+  return endpoint(source,{assertOperationVersion,...operations,...payload,...pngTools,...http,...preview,...dropbox,requireSession:async()=>({id:1,role:'owner'}),
     getAuthorizedProject:async()=>f.project(),requireProjectPermission:async()=>{},...overrides});
 }
 export async function request(f,method='GET',query='',body=null,overrides={},headers={}) {

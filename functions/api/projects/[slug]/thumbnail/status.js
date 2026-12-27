@@ -1,3 +1,4 @@
+import { assertOperationVersion } from "../../../../_lib/project-trash-write-guard.js";
 import { getPreviewOperation, publicPreviewOperation, previewDatabase, authorizeLabPreviewRequest } from "../../../../_lib/project-preview-operations.js";
 import {
   errorResponse,
@@ -5,7 +6,7 @@ import {
   methodNotAllowed,
 } from "../../../../_lib/http.js";
 import { requireSession } from "../../../../_lib/auth.js";
-import { getAuthorizedProject } from "../../../../_lib/projects.js";
+import { getAuthorizedProject } from "../../../../_lib/visible-projects.js";
 import { requireProjectPermission } from "../../../../_lib/permissions.js";
 import {
   getProjectPreviewState,
@@ -91,6 +92,7 @@ export async function onRequest(context) {
       const operation = await getPreviewOperation(env, { organizationId: getProjectOrganizationId(project), projectId: project.id, actorUserId: user.id, operationId });
       if (!operation) return errorResponse("Operação não encontrada.", 404, "PROJECT_PREVIEW_OPERATION_NOT_FOUND");
       await authorizeLabPreviewRequest(env,request,user,state,operation,{probe:true});
+      await assertOperationVersion(env, operation);
       return jsonResponse({ ok: true, operation: publicPreviewOperation(operation) }, { headers: { "Cache-Control": "no-store" } });
     }
     const lab=await authorizeLabPreviewRequest(env,request,user,state,null,{probe:true});

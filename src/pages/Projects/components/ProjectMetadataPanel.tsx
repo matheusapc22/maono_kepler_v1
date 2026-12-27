@@ -25,6 +25,8 @@ import "./project-metadata-panel.css";
 type ProjectMetadataPanelProps = {
   project: ProjectListItem | null;
   open: boolean;
+  suspended?: boolean;
+  onAccessLost?: () => void;
   onClose: () => void;
   onUpdated: (project: ProjectListItem) => void;
   onView: (project: ProjectListItem) => void;
@@ -86,6 +88,12 @@ function accessLost(error: unknown) {
   return error instanceof ProjectMetadataApiError && [401, 403, 404].includes(error.status);
 }
 
+// Archiving hides the project behind a 404. A denied metadata action or an
+// inconsistent response must keep the dialog, draft and original card intact.
+function requiresCatalogRefresh(error: unknown) {
+  return error instanceof ProjectMetadataApiError && (error.status === 401 || error.status === 404);
+}
+
 function ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {
   const active = metadata.active;
   return (
@@ -139,7 +147,7 @@ function MetadataEditIcon() {
   );
 }
 
-function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdit, returnFocusRef }: DialogProps) {
+function MetadataDialog({ project: selection, suspended, onAccessLost, onClose, onUpdated, onView, canEdit, returnFocusRef }: DialogProps) {
   // The list receives a fresh object after PATCH. Only opening a new dialog starts a GET.
   const [project] = useState(selection);
   const closeRef = useRef(onClose);
@@ -168,7 +176,7 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
     ? "A descrição deve ter no máximo 1.000 caracteres." : "";
   const busy = status === "saving" || status === "success";
   const denied = status === "denied" || !canEdit(selection) || (!!metadata && !canEdit(metadata));
-  const canSave = !!metadata && dirty && !nameError && !descriptionError &&
+  const canSave = !suspended && !!metadata && dirty && !nameError && !descriptionError &&
     !denied && (status === "ready" || status === "error");
 
   const applyMetadata = useCallback((next: ProjectMetadata) => {
@@ -203,8 +211,9 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
       if (controller.signal.aborted) return;
       setStatus(accessLost(requestFailure) ? "denied" : reconciling ? "conflict" : "error");
       setNotice(normalizeUserError(requestFailure).message);
+      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();
     }
-  }, [applyMetadata, project]);
+  }, [applyMetadata, onAccessLost, project]);
 
   // Native modal inertness also covers portalled menus and the map workspace.
   useLayoutEffect(() => {
@@ -232,8 +241,8 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
   }, [loadMetadata]);
 
   useLayoutEffect(() => {
-    if (metadata && !denied && !busy) nameInputRef.current?.focus();
-  }, [metadata, denied, busy]);
+    if (metadata && !denied && !busy && !suspended) nameInputRef.current?.focus();
+  }, [metadata, denied, busy, suspended]);
 
   useLayoutEffect(() => {
     if (notice || denied) {
@@ -330,6 +339,7 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
         setStatus(accessLost(requestFailure) ? "denied" : "error");
       }
       setNotice(normalizeUserError(requestFailure).message);
+      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();
     } finally {
       savingRef.current = false;
     }
@@ -345,7 +355,8 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
     }
   }
 
-  const opening = status === "opening";
+  // Preserve the local draft in state, but hide all project data during reauthorization.
+  const opening = suspended || status === "opening";
   const content = opening ? (
     <UniversalLoader accessibleLabel="Carregando informações do projeto" />
   ) : (
@@ -452,7 +463,7 @@ function MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdi
       aria-modal="true"
       aria-label={opening ? DIALOG_TITLE : undefined}
       aria-labelledby={opening ? undefined : id + "-title"}
-      data-project-slug={metadata?.slug}
+      data-project-slug={suspended ? undefined : metadata?.slug}
       aria-busy={opening || status === "loading" || status === "saving"}
       onCancel={event => { event.preventDefault(); requestClose(); }}
       onKeyDown={handleDialogKeyDown}

@@ -1,3 +1,4 @@
+import { restoreProjectTrashVisibility } from './helpers/project-trash-visibility-preservation.mjs';
 import { restoreAdminProjectsProgressiveLoading } from "./helpers/admin-projects-progressive-preservation.mjs";
 import { restoreLintModuleExtraction } from './helpers/lint-module-extraction-preservation.mjs';
 import { restoreApprovedThumbnailReliability } from "./helpers/project-thumbnail-preservation.mjs";
@@ -145,7 +146,7 @@ function restoreApprovedDocumentTitleDelta(path, source) {
 for (const [path, expected] of Object.entries(preserved)) {
   test(`preserves original source: ${path}`, () => {
     if (path === panelPath) {
-      assert.equal(sha256(read(path)), modalSha256, 'RF-20 modal source differs from its reviewed revision');
+      assert.equal(sha256(restoreProjectTrashVisibility(path, read(path))), modalSha256, 'RF-20 modal source differs from its reviewed revision');
     } else {
       assert.equal(sha256(restoreApprovedThumbnailReliability(path, restoreApprovedDocumentTitleDelta(path, restoreTicketVisualExtraction(path, restoreApprovedDocumentHelperRemoval(path, restoreMaonoSelect(restoreTicketDocumentsProgressiveLoading(path, restoreLintModuleExtraction(path, read(path))))))))), expected, 'only exact approved deltas may differ, including the separately authorized thumbnail reliability fix; unrelated presentation, metadata and endpoints stay unchanged');
     }

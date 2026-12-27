@@ -1,3 +1,4 @@
+import { trashGuardEnabled } from "./project-trash-write-guard.js";
 import { getDropboxClient } from "./dropbox-client.js";
 import { joinDropboxPath } from "./dropbox.js";
 import { isLocalStorageMode } from "./local-storage.js";
@@ -56,19 +57,21 @@ function assertLedger(project, ledger, revision, provider = "dropbox") {
   return { projectId, revision: expectedRevision };
 }
 
-// Never issue a provider link to a manifest. The workspace receives only the
-// logical descriptor. Its authenticated byte request rechecks this same ledger.
+// An application stream is mandatory for segmented files and, once the
+// trash guard is active, for all review bases. Never issue a provider link
+// that could outlive the current grant or the project's active version.
 export function assembledReviewDescriptor(env, { project, ledger, revision, correlationId }) {
   const identity = assertLedger(project, ledger, revision, isLocalStorageMode(env) ? "local-d1" : "dropbox");
-  if (!isSegmentedMapConfigRef(ledger.storage_ref) ||
-      assertMapConfigStorageRef(ledger.storage_ref, project.id, revision, project.organization_id).operationId !== ledger.save_operation_id ||
+  const segmented = isSegmentedMapConfigRef(ledger.storage_ref);
+  if ((!segmented && !trashGuardEnabled(env)) ||
+      (segmented && (ledger.checksum_algorithm !== "dropbox-content-hash" ||
+        assertMapConfigStorageRef(ledger.storage_ref, project.id, revision, project.organization_id).operationId !== ledger.save_operation_id)) ||
       Number(ledger.project_id) !== identity.projectId || Number(ledger.revision) !== identity.revision ||
-      !positiveInteger(ledger.size_bytes) || !ledger.published_at ||
-      ledger.checksum_algorithm !== "dropbox-content-hash" || !/^[0-9a-f]{64}$/.test(ledger.checksum)) {
+      !positiveInteger(ledger.size_bytes) || !ledger.published_at || !/^[0-9a-f]{64}$/.test(ledger.checksum)) {
     throw deliveryError("A revisão-base não está disponível.", 409, "CHANGE_REQUEST_BASE_REVISION_UNAVAILABLE");
   }
   return {
-    transport: "assembled",
+    transport: segmented ? "assembled" : "guarded-stream",
     ...identity,
     sizeBytes: Number(ledger.size_bytes),
     schemaName: String(ledger.schema_name || "legacy-kepler"),
@@ -81,7 +84,7 @@ export async function createProjectConfigRevisionDirectDescriptor(
   env,
   { project, ledger, revision, correlationId = null },
 ) {
-  if (isSegmentedMapConfigRef(ledger?.storage_ref)) {
+  if (isSegmentedMapConfigRef(ledger?.storage_ref) || trashGuardEnabled(env)) {
     return assembledReviewDescriptor(env, { project, ledger, revision, correlationId });
   }
   const identity = assertLedger(project, ledger, revision);

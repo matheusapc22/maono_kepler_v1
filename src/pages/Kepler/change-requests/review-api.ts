@@ -74,6 +74,7 @@ export type ProjectChangeReview = {
     slug: string;
     name: string;
     currentRevision: number;
+    trashVersion?: number;
   };
   base: {
     revision: number;
@@ -82,7 +83,7 @@ export type ProjectChangeReview = {
     schemaVersion?: number;
     delivery: (
       | { transport: "direct"; downloadUrl: string }
-      | { transport: "assembled" }
+      | { transport: "assembled" | "guarded-stream" }
     ) & {
       projectId: number;
       revision: number;
@@ -167,7 +168,7 @@ function assertSupportedContract(review: ProjectChangeReview) {
     );
   }
   if (
-    (review.base.delivery.transport !== "direct" && review.base.delivery.transport !== "assembled") ||
+    !["direct", "assembled", "guarded-stream"].includes(review.base.delivery.transport) ||
     Number(review.base.delivery.revision) !== Number(review.base.revision)
   ) {
     throw new ProjectChangeRequestApiError(

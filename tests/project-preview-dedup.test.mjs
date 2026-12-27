@@ -5,6 +5,7 @@ import * as dropbox from '../functions/_lib/dropbox.js';
 import * as http from '../functions/_lib/http.js';
 import * as pngTools from '../functions/_lib/project-preview-png.js';
 import * as payload from '../functions/_lib/project-preview-payload.js';
+import { visibleProjectSql } from '../functions/_lib/project-trash-visibility.js';
 import {
   acquirePreviewUpload, markPreviewPayloadStored, reconcilePreviewOperations
 } from '../functions/_lib/project-preview-operations.js';
@@ -18,7 +19,7 @@ const put = (f, op, bytes = f.bytes) => request(f, 'PUT', '?operationId=' + op.o
 async function inventory(f) {
   const source = readFileSync(new URL('../functions/api/admin/project-previews/reconcile.js', import.meta.url), 'utf8');
   const handler = endpoint(source, {
-    ...dropbox, ...http, ...payload, ...pngTools,
+    ...dropbox, ...http, ...payload, ...pngTools, visibleProjectSql,
     requireSession: async () => ({ role: 'super_admin' }), getActiveOrganizationId: () => 1,
   });
   const response = await handler({ env: f.env, request: new Request('https://test.invalid/', { method: 'POST', body: '{}' }) });
