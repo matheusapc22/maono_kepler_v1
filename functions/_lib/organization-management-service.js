@@ -1,4 +1,4 @@
-import { pilotPolicy, pilotWindow, pilotOperation, pilotAssertion, requirePilot } from './central-337-pilot.js';
+import { customerPages, pilotPolicy, pilotWindow, pilotOperation, pilotAssertion, requirePilot } from './central-337-pilot.js';
 import { activateNewCentralCustomerNotices, planCentralNotices } from './central-notice-activation.js';
 import { check, object, integer, text, createInput, changeInput, queryInput, requestHash, ManagementError } from './organization-management-contract.js';
 import { assertOrganizationNameAvailable, canonicalOrganizationName, organizationIdentity } from './organization-identity.js';
@@ -160,7 +160,14 @@ export async function startOperation(env, actor, key, input, auditContext) {
   // Server-owned execution plan, like the reserved slug. The logical request
   // hash and the idempotent replay above never depend on current settings.
   const customer = automatic && payload.items[0].centralCustomer === true;
-  const centralSetup = customer && (centralOnboardingEnabled(env) ? await planCentralNotices(env) : 'mark');
+  const permanent=customer && customerPages(env);
+  // Admission and its generation come from one snapshot. Recheck that snapshot
+  // inside the reservation batch. Replays above retain the original identity.
+  const gate=permanent && await one(env,'SELECT enabled,generation FROM central_notice_settings WHERE id=1');
+  check(!permanent || (gate?.enabled===1 && Number.isSafeInteger(gate.generation) && gate.generation>0),
+    'Novos cadastros de Cliente estão suspensos.',409,'CENTRAL_ADMISSION_CLOSED');
+  const centralSetup = permanent ? 'activate' :
+    customer && (centralOnboardingEnabled(env) ? await planCentralNotices(env) : 'mark');
   check(!customer || centralSetup, 'Não foi possível verificar o estado dos avisos da Central.',
     503, 'CENTRAL_NOTIFICATION_SETTINGS_UNAVAILABLE', true);
   const pilot=customer ? pilotPolicy(env) : null;
@@ -175,11 +182,15 @@ export async function startOperation(env, actor, key, input, auditContext) {
   let persisted = false;
   for (let attempt = 0; attempt < (automatic ? 12 : 1); attempt++) {
     const id = crypto.randomUUID(), identity = automatic ? organizationIdentity(payload.items[0].name) : null;
-    const items = identity ? [{...payload.items[0], slug: identity.slug, ...(customer ? {centralSetup} : {})}] : payload.items;
+    const items = identity ? [{...payload.items[0], slug: identity.slug, ...(customer ? {centralSetup} : {}),
+      ...(permanent ? {centralRelease:'customers-v1',centralGeneration:gate.generation} : {})}] : payload.items;
     try {
       await db(env).batch([
         ...(audited?targets.filter(Boolean).map(target=>db(env).prepare(`INSERT INTO organization_management_assertions(ok) SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM organization_deletions WHERE organization_id=?) THEN 1 ELSE 0 END`).bind(target.id)):[]),
         db(env).prepare(`INSERT INTO organization_management_operations(id,actor_id,idempotency_key,payload_hash,kind,payload_json) VALUES(?,?,?,?,?,?) ON CONFLICT(actor_id,idempotency_key) DO NOTHING`).bind(id,actor.id,key,hash,payload.kind,JSON.stringify(items)),
+        ...(permanent ? [pilotAssertion(db(env),`EXISTS (SELECT 1 FROM central_notice_settings s
+          JOIN users u ON u.id=? AND u.active=1 AND u.role='super_admin'
+          WHERE s.id=1 AND s.enabled=1 AND s.generation=?)`,actor.id,gate.generation)] : []),
         ...(pilot ? [pilotAssertion(db(env),`EXISTS (SELECT 1 FROM organization_management_operations pm
           WHERE ${pilotWindow(pilot)} AND ${pilotOperation(pilot)} AND EXISTS (SELECT 1 FROM central_notice_settings WHERE id=1 AND enabled=1))`)] : []),
         ...(identity ? [db(env).prepare(`INSERT INTO organization_creation_identities(operation_id,suffix,slug,path) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM organization_management_operations WHERE id=?)`).bind(id,identity.suffix,identity.slug,identity.path,id)] : []),
@@ -192,6 +203,8 @@ export async function startOperation(env, actor, key, input, auditContext) {
       ]);
       persisted = true; break;
     } catch (e) {
+      if (permanent && /CHECK constraint failed: verified\s*=\s*1/i.test(e.message))
+        check(false,'Admissão de Cliente interrompida.',409,'CENTRAL_ADMISSION_CLOSED');
       if (!automatic || !/organization_creation_identities\.|ORGANIZATION_IDENTITY_COLLISION/.test(String(e))) throw e;
     }
   }
@@ -405,6 +418,9 @@ export async function stepOperation(env,actor,id,retry,deps) {
   const original=payload[item.item_index];
   const pilot=op.kind==='create' && original?.centralCustomer===true &&
     original.centralSetup!=='mark' ? pilotPolicy(env) : null;
+  if(op.kind==='create' && original?.centralCustomer===true && original.centralSetup!=='mark' && customerPages(env))
+    requirePilot(item.item_index===0 && op.actor_id===actor.id && original.centralRelease==='customers-v1' &&
+      original.centralSetup==='activate' && Number.isSafeInteger(original.centralGeneration) && original.centralGeneration>0);
   if(pilot) requirePilot(item.item_index===0 && op.actor_id===pilot.managerId &&
     op.idempotency_key===pilot.createKey && op.payload_hash===pilot.createHash);
   const pilotFence=pilot ? ` AND EXISTS (SELECT 1 FROM organization_management_operations pm

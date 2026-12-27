@@ -1,5 +1,5 @@
-import { pilotPolicy, pilotWindow, pilotCommand, pilotOrganization, pilotQueue, pilotAssertion, requirePilot } from './central-337-pilot.js';
-import { centralNoticePreference, centralRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
+import { customerRelease, customerPages, customerEnrollment, pilotPolicy, pilotWindow, pilotCommand, pilotOrganization, pilotQueue, pilotAssertion, requirePilot } from './central-337-pilot.js';
+import { customerViewFence, centralNoticePreference, centralRecipientPreferenceFence, customerRecipientPreferenceFence, hasCentralRecipientPreferenceSchema, writeCentralNoticePreference } from './central-notice-recipient-preferences.js';
 import { confirmedOpening, centralNotificationEpochEnabled, centralNotificationEpochPredicate, hasCentralNotificationEpochSchema, centralNotificationDeliveryOpen, centralNotificationOrganizationCutoff, readCentralNoticeAuthorization, centralNoticeAuthorizationGuard } from './central-notification-epoch.js';
 import {feedbackDeliveryAllowed,feedbackFence} from './ticket-feedback.js';
 import { getDb, getTableColumns, tableExists } from './organizations.js';
@@ -36,6 +36,12 @@ export function notificationOrganizations(env) {
   return ids;
 }
 export async function notificationReady(env, consumer = false) {
+  if (customerRelease(env)) {
+    if (!consumer) customerPages(env);
+    else if (env.MAONO_TICKET_NOTIFICATIONS_ENABLED!=='false' ||
+        env.MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED!=='true')
+      throw notificationError('CENTRAL_NOTIFICATION_MODES_CONFLICT');
+  }
   if (!enabled(env[consumer ? 'MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED' : 'MAONO_TICKET_NOTIFICATIONS_ENABLED'])) return false;
   if (centralNotificationEpochEnabled(env)) {
     if (env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON) throw notificationError('CENTRAL_NOTIFICATION_MODES_CONFLICT');
@@ -75,63 +81,109 @@ async function recipientAllowed(env, event, userId) {
   catch (error) { if ([403,404].includes(error.status)) return false; throw error; }
   return true;
 }
+// The first assignee of a new ticket may be selected on opening or later
+// by intake. Never manufacture a recipient, replay an earlier assignment or
+// use an edit to turn an old opening into an eligible one. Aliases are fixed.
+function customerEvent(q,recipient=null) {
+  return ` AND ${q}.event_type IN ('ticket.created','ticket.updated')
+    AND EXISTS (SELECT 1 FROM ticket_events ce
+      JOIN organizations co ON co.id=ce.organization_id
+      JOIN organization_tickets ct ON ct.id=ce.ticket_id AND ct.organization_id=co.id
+      WHERE ce.id=${q}.event_id AND ce.command_id=${q}.command_id
+        AND ce.ticket_id=${q}.ticket_id AND ce.organization_id=${q}.organization_id
+        AND ce.event_type=${q}.event_type AND ce.audience='ticket'
+        AND ${customerEnrollment('co')}
+        AND json_type(ce.metadata,'$.after.assignedToId')='integer'
+        ${recipient ? `AND json_extract(ce.metadata,'$.after.assignedToId')=${recipient}` : ''}
+        AND ce.actor_user_id<>json_extract(ce.metadata,'$.after.assignedToId')
+        AND (ce.event_type='ticket.created' OR (
+          json_type(ce.metadata,'$.before.assignedToId')='null'
+          AND EXISTS (SELECT 1 FROM ticket_events first_event
+            JOIN ticket_command_outbox first_q ON first_q.event_id=first_event.id
+              AND first_q.command_id=first_event.command_id AND first_q.organization_id=co.id
+              AND first_q.ticket_id=ct.id AND first_q.event_type='ticket.created'
+            WHERE first_event.ticket_id=ct.id AND first_event.organization_id=co.id
+              AND first_event.event_type='ticket.created' AND first_event.id<ce.id
+              AND json_extract(first_event.metadata,'$.centralOpeningV1')=1
+              AND json_type(first_event.metadata,'$.after.assignedToId')='null'
+              AND first_q.central_notice_global_epoch=${q}.central_notice_global_epoch
+              AND first_q.central_notice_epoch=${q}.central_notice_epoch)
+          AND NOT EXISTS (SELECT 1 FROM ticket_events prev
+            WHERE prev.organization_id=co.id AND prev.ticket_id=ct.id AND prev.id<ce.id
+              AND json_extract(prev.metadata,'$.after.assignedToId') IS NOT NULL)
+        )))`;
+}
+
 // Every write is fenced; a reclaimed or expired worker cannot deliver or ACK.
 const leaseSql = `EXISTS (SELECT 1 FROM ticket_command_outbox o WHERE o.id=?
   AND o.status='processing' AND o.notification_token=? AND o.notification_lease_until>?)`;
-export async function consumeTicketNotifications(env, { now = Date.now, batchSize = 10 } = {}) {
+export async function consumeTicketNotifications(env, { now = Date.now, batchSize = 10, customerWorker=false } = {}) {
+  if (customerRelease(env)!==customerWorker) throw notificationError('CENTRAL_NOTIFICATION_WRONG_ENTRY');
   if (!(await notificationReady(env, true))) return { enabled: false, claimed: 0 };
   const policy=notificationAcceptancePolicy(env,now()),guard=notificationAcceptanceScope(policy);
   const epochMode=centralNotificationEpochEnabled(env);
   const pilot=notificationPilot(env);
-  const scoped=alias=>pilotQueue(pilot,alias+'.id');
+  const permanent=customerRelease(env);
+  const scoped=alias=>permanent ? customerEvent(alias) : pilotQueue(pilot,alias+'.id');
   if (epochMode && policy) throw notificationError('CENTRAL_NOTIFICATION_MODES_CONFLICT');
   if (epochMode && !(await centralNotificationDeliveryOpen(env))) return {enabled:false,claimed:0};
   const epoch=alias=>epochMode?centralNotificationEpochPredicate(alias):'1=1';
-  // A pilot batch may wait after completedAt was captured. Recheck at each D1 write.
-  const liveLease = deadline => pilot ? ` AND julianday(${deadline})>julianday('now')` : '';
+  // A batch may wait after completedAt was captured. Recheck at each D1 write.
+  const liveLease = deadline => (pilot || permanent) ? ` AND julianday(${deadline})>julianday('now')` : '';
+  // In the permanent Worker the authority over expiry is D1 alone. Retain
+  // the old parameter positions for pilot and CC07 queries.
+  const threshold=permanent ? "strftime('%Y-%m-%dT%H:%M:%fZ','now')" : '?';
+  const thresholdArgs=at=>permanent ? [] : [at];
+  const preference=permanent ? customerRecipientPreferenceFence : centralRecipientPreferenceFence;
   const deliveryLease=epochMode?`EXISTS (SELECT 1 FROM ticket_command_outbox o WHERE o.id=?
-    AND o.status='processing' AND o.notification_token=? AND o.notification_lease_until>?${liveLease('o.notification_lease_until')} AND ${epoch('o')}${scoped('o')})`:leaseSql;
+    AND o.status='processing' AND o.notification_token=? AND o.notification_lease_until>${threshold}${liveLease('o.notification_lease_until')} AND ${epoch('o')}${scoped('o')})`:leaseSql;
   if(policy&&!policy.active)return {enabled:false,claimed:0,windowClosed:true};
   const db=getDb(env), start=epochMode?'':notificationStart(env);
   const organizations=epochMode?[]:notificationOrganizations(env);
-  const configuredScope=pilot?pilotCommand(pilot):epochMode?'1=1':`organization_id IN (${organizations.map(()=>'?').join(',')})`;
-  const limit = pilot ? 1 : policy ? policy.batchSize : Math.max(1, Math.min(25, Number.isInteger(batchSize) ? batchSize : 10));
+  const configuredScope=permanent
+    ? `central_notice_global_epoch=(SELECT generation FROM central_notice_settings WHERE id=1 AND enabled=1)
+      AND event_type IN ('ticket.created','ticket.updated')`
+    : pilot?pilotCommand(pilot):epochMode?'1=1':`organization_id IN (${organizations.map(()=>'?').join(',')})`;
+  const limit = (pilot || permanent) ? 1 : policy ? policy.batchSize : Math.max(1, Math.min(25, Number.isInteger(batchSize) ? batchSize : 10));
   if(policy){
     const inventory=await db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN ${guard.sql} THEN 0 ELSE 1 END) AS unrelated
       FROM ticket_command_outbox WHERE organization_id=? AND created_at>=?`).bind(...guard.values,policy.organizationId,start).first();
     if(Number(inventory.total)>policy.maxEvents||Number(inventory.unrelated)>0)throw notificationError('TICKET_NOTIFICATION_ACCEPTANCE_DRIFT');
   }
   const stamp = iso(now());
+  // Use the database clock for the entire production lease, including reclaim.
+  const deadline=permanent ? "strftime('%Y-%m-%dT%H:%M:%fZ','now','+120 seconds')" : '?';
   // In the pilot, lease_until <= NULL can never match. Leave interrupted
   // claims to explicit reconciliation, including at the atomic claim step.
   const reclaimThrough = at => pilot ? null : at;
+  const expired=threshold;
+  const reclaimArgs=at=>permanent ? [] : [reclaimThrough(at)];
   // Expired final attempts become observable failures, never an infinite reclaim loop.
   const exhausted = await db.prepare(`UPDATE ticket_command_outbox SET status='failed',notification_error='LEASE_EXHAUSTED',
     notification_token=NULL,notification_lease_until=NULL
     WHERE id IN (SELECT id FROM ticket_command_outbox aged WHERE ${configuredScope} AND created_at>=? AND status='processing'
-      AND notification_lease_until<=? AND notification_attempts>=5 AND (${guard.sql}) AND ${epoch('aged')}${scoped('aged')} ORDER BY created_at LIMIT 25)`)
-    .bind(...organizations,start, reclaimThrough(stamp),...guard.values).run();
+      AND notification_lease_until<=${expired} AND notification_attempts>=5 AND (${guard.sql}) AND ${epoch('aged')}${scoped('aged')} ORDER BY created_at LIMIT 25)`)
+    .bind(...organizations,start,...reclaimArgs(stamp),...guard.values).run();
   const rows = (await db.prepare(`SELECT o.id FROM ticket_command_outbox o
     WHERE (${configuredScope}) AND o.created_at>=? AND o.notification_attempts<5
     AND (${guard.sql}) AND ${epoch('o')}${scoped('o')} AND EXISTS (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=o.id)
     AND ((o.status='pending' AND (o.notification_next_at IS NULL OR o.notification_next_at<=?))
-      OR (o.status='processing' AND o.notification_lease_until<=?))
-    ORDER BY o.created_at,o.id LIMIT ?`).bind(...organizations,start,...guard.values,stamp,reclaimThrough(stamp),limit).all()).results || [];
+      OR (o.status='processing' AND o.notification_lease_until<=${expired}))
+    ORDER BY o.created_at,o.id LIMIT ?`).bind(...organizations,start,...guard.values,stamp,...reclaimArgs(stamp),limit).all()).results || [];
   const report = { enabled: true, claimed: 0, delivered: 0, suppressed: 0, failed: Number(exhausted.meta?.changes || 0), retried: 0, lostLease: 0 };
   for (const row of rows) {
     if(policy&&!notificationAcceptancePolicy(env,now()).active)break;
     const token = crypto.randomUUID(), claimAt = iso(now());
     const claim = await db.prepare(`UPDATE ticket_command_outbox SET status='processing',notification_token=?,
-      notification_lease_until=?,notification_attempts=notification_attempts+1
+      notification_lease_until=${deadline},notification_attempts=notification_attempts+1
       WHERE id=? AND notification_attempts<5 AND ${epoch('ticket_command_outbox')}${scoped('ticket_command_outbox')} AND (? IS NULL OR (SELECT COALESCE(SUM(notification_attempts),0) FROM ticket_command_outbox WHERE organization_id=? AND created_at>=?)<?)
       AND ((status='pending' AND (notification_next_at IS NULL OR notification_next_at<=?))
-      OR (status='processing' AND notification_lease_until<=?)) RETURNING *`)
-      .bind(token,iso(Math.min(now()+120000,policy?Date.parse(policy.endAt):Infinity)),row.id,policy?.maxAttempts??null,policy?.organizationId??0,start,policy?.maxAttempts??null,claimAt,reclaimThrough(claimAt)).first();
+      OR (status='processing' AND notification_lease_until<=${expired})) RETURNING *`)
+      .bind(token,...(permanent ? [] : [iso(Math.min(now()+120000,policy?Date.parse(policy.endAt):Infinity))]),row.id,policy?.maxAttempts??null,policy?.organizationId??0,start,policy?.maxAttempts??null,claimAt,...reclaimArgs(claimAt)).first();
     if (!claim) continue;
     report.claimed++;
-    const retirePilot=async () => {
-      // Only this still-owned B may be retired on epoch drift. A closed
-      // window or a different recipient leaves the row for reconciliation.
+    const retireClaim=async () => {
+      // Retire only a claim we still own within its original scope.
       const retired=await db.prepare(`UPDATE ticket_command_outbox
         SET status='failed',notification_error='CENTRAL_EPOCH_INELIGIBLE',notification_token=NULL,notification_lease_until=NULL
         WHERE id=? AND status='processing' AND notification_token=?
@@ -141,6 +193,7 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
     };
     try {
       const event = await db.prepare(`SELECT e.audience,e.event_type,o.organization_id,o.ticket_id,o.event_id
+        ${permanent ? ",json_extract(e.metadata,'$.after.assignedToId') AS notice_recipient" : ''}
         FROM ticket_command_outbox o JOIN ticket_events e ON e.id=o.event_id
           AND e.organization_id=o.organization_id AND e.ticket_id=o.ticket_id
         WHERE o.id=?`).bind(row.id).first();
@@ -151,28 +204,30 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
       const feedbackGuard = event.event_type === 'ticket.feedback.invited' ? await feedbackFence(db,candidates.map(c=>c.recipient_id)) : null;
       const authorization = epochMode ? await readCentralNoticeAuthorization(db,row.id,event.organization_id) : null;
       const decisions = [];
-      for (const candidate of candidates) decisions.push({ id: candidate.recipient_id, allowed: await recipientAllowed(env,event,candidate.recipient_id) });
+      for (const candidate of candidates) decisions.push({ id: candidate.recipient_id, allowed:
+        (!permanent || candidate.recipient_id===event.notice_recipient) &&
+        await recipientAllowed(env,event,candidate.recipient_id) });
       const completedAt = iso(now()), writes = feedbackGuard ? [...feedbackGuard.statements] : [], deliveryIndexes = [], candidateIndexes = [];
-      if (authorization) writes.push(centralNoticeAuthorizationGuard(db,authorization,deliveryLease,[row.id,token,completedAt]));
+      if (authorization) writes.push(centralNoticeAuthorizationGuard(db,authorization,deliveryLease,[row.id,token,...thresholdArgs(completedAt)]));
       for (const decision of decisions) {
         if (decision.allowed) { deliveryIndexes.push(writes.length); writes.push(db.prepare(`INSERT INTO ticket_notifications
           (outbox_id,organization_id,ticket_id,event_id,recipient_id,audience,created_at)
-          SELECT ?,?,?,?,?,?,? WHERE ${deliveryLease}${epochMode?` AND ${centralRecipientPreferenceFence}`:''}
+          SELECT ?,?,?,?,?,?,? WHERE ${deliveryLease}${epochMode?` AND ${preference}`:''}
           ON CONFLICT(event_id,recipient_id,channel) DO NOTHING`)
-          .bind(row.id,event.organization_id,event.ticket_id,event.event_id,decision.id,event.audience,completedAt,row.id,token,completedAt,
+          .bind(row.id,event.organization_id,event.ticket_id,event.event_id,decision.id,event.audience,completedAt,row.id,token,...thresholdArgs(completedAt),
             ...(epochMode?[row.id,decision.id]:[]))); }
         const fenced=epochMode&&decision.allowed;
-        const state=fenced?`CASE WHEN ${centralRecipientPreferenceFence} THEN 'delivered' ELSE 'suppressed' END`:'?';
+        const state=fenced?`CASE WHEN ${preference} THEN 'delivered' ELSE 'suppressed' END`:'?';
         candidateIndexes.push(writes.length);
         writes.push(db.prepare(`UPDATE ticket_notification_candidates SET state=${state}
           WHERE outbox_id=? AND recipient_id=? AND ${deliveryLease}${epochMode?' RETURNING state':''}`)
-          .bind(...(fenced?[row.id,decision.id]:[decision.allowed?'delivered':'suppressed']),row.id,decision.id,row.id,token,completedAt));
+          .bind(...(fenced?[row.id,decision.id]:[decision.allowed?'delivered':'suppressed']),row.id,decision.id,row.id,token,...thresholdArgs(completedAt)));
       }
       const ackIndex=writes.length;
       writes.push(db.prepare(`UPDATE ticket_command_outbox SET status='delivered',notification_completed_at=?,
         notification_error=NULL,notification_token=NULL,notification_lease_until=NULL,notification_next_at=NULL
-        WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>?${liveLease('notification_lease_until')} AND ${epoch('ticket_command_outbox')}${scoped('ticket_command_outbox')}`)
-        .bind(completedAt,row.id,token,completedAt));
+        WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>${threshold}${liveLease('notification_lease_until')} AND ${epoch('ticket_command_outbox')}${scoped('ticket_command_outbox')}`)
+        .bind(completedAt,row.id,token,...thresholdArgs(completedAt)));
       // The ACK clears the lease. Recheck its original deadline and the window before commit.
       if(pilot) writes.push(pilotAssertion(db,`EXISTS (SELECT 1 FROM ticket_command_outbox q
         JOIN ticket_notification_candidates c ON c.outbox_id=q.id AND c.recipient_id=?
@@ -183,6 +238,15 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
               AND n.ticket_id=q.ticket_id AND n.organization_id=q.organization_id
               AND n.recipient_id=c.recipient_id AND n.channel='in_app' AND n.audience='ticket'))))`,
         pilot.recipientId,row.id,completedAt,claim.notification_lease_until));
+      if(permanent) writes.push(pilotAssertion(db,`EXISTS (SELECT 1 FROM ticket_command_outbox q
+        WHERE q.id=? AND q.status='delivered' AND q.notification_completed_at=?${liveLease('?')}
+          AND ${epoch('q')}${scoped('q')}
+          AND NOT EXISTS (SELECT 1 FROM ticket_notification_candidates c WHERE c.outbox_id=q.id
+            AND (c.state='pending' OR (c.state='delivered' AND (c.recipient_id<>? OR NOT EXISTS (
+              SELECT 1 FROM ticket_notifications n WHERE n.outbox_id=q.id AND n.event_id=q.event_id
+                AND n.organization_id=q.organization_id AND n.ticket_id=q.ticket_id
+                AND n.recipient_id=c.recipient_id AND n.channel='in_app' AND n.audience='ticket'))))))`,
+        row.id,completedAt,claim.notification_lease_until,event.notice_recipient));
       const result = await db.batch(writes);
       if (result[ackIndex]?.meta?.changes) {
         report.delivered += deliveryIndexes.reduce((total,index)=>total+Number(result[index]?.meta?.changes||0),0);
@@ -193,14 +257,14 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
         // still-owned, now-ineligible event; old untouched queue rows stay intact.
         const retired=epochMode&&await db.prepare(`UPDATE ticket_command_outbox
           SET status='failed',notification_error='CENTRAL_EPOCH_INELIGIBLE',notification_token=NULL,notification_lease_until=NULL
-          WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>?
-            ${scoped('ticket_command_outbox')} AND NOT (${epoch('ticket_command_outbox')})`).bind(row.id,token,completedAt).run();
+          WHERE id=? AND status='processing' AND notification_token=? AND notification_lease_until>${threshold}${liveLease('notification_lease_until')}
+            ${scoped('ticket_command_outbox')} AND NOT (${epoch('ticket_command_outbox')})`).bind(row.id,token,...thresholdArgs(completedAt)).run();
         if(retired?.meta?.changes) report.epochBlocked=(report.epochBlocked||0)+1;
         else report.lostLease++;
       }
     } catch {
       // Do not persist exceptions: DB errors can contain private SQL/parameters.
-      if(pilot && await retirePilot()) {
+      if((pilot || permanent) && await retireClaim()) {
         report.epochBlocked=(report.epochBlocked||0)+1;
         continue;
       }
@@ -209,7 +273,7 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
       const result = await db.prepare(`UPDATE ticket_command_outbox SET status=?,notification_next_at=?,
         notification_error='DELIVERY_FAILED',notification_token=NULL,notification_lease_until=NULL
         WHERE id=? AND notification_token=? AND status='processing'${scoped('ticket_command_outbox')}
-          ${pilot ? `AND notification_lease_until>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND ${epoch('ticket_command_outbox')}` : ''}`)
+          ${(pilot || permanent) ? `AND notification_lease_until>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND ${epoch('ticket_command_outbox')}` : ''}`)
         .bind(terminal?'failed':'pending',retryAt,row.id,token).run();
       if (result.meta?.changes) report[terminal?'failed':'retried']++; else report.lostLease++;
     }
@@ -220,6 +284,8 @@ export async function consumeTicketNotifications(env, { now = Date.now, batchSiz
 async function notificationInboxCutoff(env, organizationId) {
   if (!(await notificationReady(env))) return null;
   const pilot=notificationPilot(env);
+  if(customerPages(env) && !await getDb(env).prepare(`SELECT 1 FROM organizations co
+    WHERE co.id=? AND co.active=1 AND ${customerEnrollment('co')}`).bind(organizationId).first()) return null;
   if(pilot && !await getDb(env).prepare(`SELECT 1 FROM organizations po WHERE po.id=? AND po.active=1 AND ${pilotWindow(pilot)}
     ${pilotOrganization(pilot,'po')}`).bind(organizationId).first()) return null;
   return centralNotificationEpochEnabled(env) ? centralNotificationOrganizationCutoff(env,organizationId)
@@ -232,7 +298,8 @@ async function inboxFilter(env, organizationId, user, cutoff) {
   // Fresh membership and role, never trust a caller's recipient/role payload.
   const member = await db.prepare(`SELECT u.id,u.role FROM users u JOIN organization_users ou ON ou.user_id=u.id
     JOIN organizations org ON org.id=ou.organization_id AND org.active=1
-    WHERE u.id=? AND ou.organization_id=? AND u.active=1`).bind(user.id,organizationId).first();
+    WHERE u.id=? AND ou.organization_id=? AND u.active=1
+      ${customerPages(env) ? `AND ${customerViewFence('u','ou.organization_id')}` : ''}`).bind(user.id,organizationId).first();
   if (!member) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
   const actor = { ...member, activeOrganizationId: organizationId };
   if (!(await can(env,actor,'ticket.view',scope(organizationId))).allowed) throw notificationError('TICKET_NOTIFICATION_FORBIDDEN',403);
@@ -241,7 +308,11 @@ async function inboxFilter(env, organizationId, user, cutoff) {
   const epochHistory=centralNotificationEpochEnabled(env)
     ? ` AND ${confirmedOpening('t')} AND EXISTS(SELECT 1 FROM ticket_command_outbox origin
       WHERE origin.id=n.outbox_id AND origin.organization_id=n.organization_id AND origin.ticket_id=t.id
-      AND origin.event_id=n.event_id AND origin.central_notice_epoch IS NOT NULL AND origin.central_notice_global_epoch IS NOT NULL)`: '';
+      AND origin.event_id=n.event_id AND origin.central_notice_epoch IS NOT NULL AND origin.central_notice_global_epoch IS NOT NULL
+      ${customerPages(env) ? `AND origin.status='delivered' AND n.audience='ticket' AND n.channel='in_app'
+        AND EXISTS (SELECT 1 FROM users viewer WHERE viewer.id=n.recipient_id AND viewer.active=1
+          AND ${customerViewFence('viewer','n.organization_id')})
+        ${customerEvent('origin','n.recipient_id')}` : ''})`: '';
   return { sql: `n.organization_id=? AND n.recipient_id=? AND t.active=1
     AND (n.audience='ticket' OR ?=1) AND (${access.sql})${epochHistory}${pilotQueue(pilot,'n.outbox_id')}
     ${pilot ? `AND n.channel='in_app' AND n.audience='ticket' AND n.recipient_id=${pilot.recipientId}
@@ -340,6 +411,7 @@ export async function markTicketNotification(env, organizationId, user, notifica
   return {ok:true};
 }
 export async function requireNotificationOperator(env, organizationId, user) {
+  if(customerRelease(env)) throw notificationError('CENTRAL_CUSTOMER_OPERATOR_DISABLED',403);
   if(notificationPilot(env)) throw notificationError('CENTRAL_PILOT_READ_ONLY',403);
   const cutoff=await notificationInboxCutoff(env,organizationId);
   if (cutoff===null) throw notificationError('TICKET_NOTIFICATIONS_DISABLED');
