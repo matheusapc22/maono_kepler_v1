@@ -68,7 +68,7 @@ const deltas = {
       "count": 1
     },
     {
-      "after": "      if (!contextIsCurrent()) return;\n      const status = Number((requestFailure as { status?: number })?.status);\n      if (isRegionAccessDenied(requestFailure) || status === 404 || status === 409) {\n        revalidateProjects();\n        return;\n      }\n      favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite: previousFavorite, pending: false });\n",
+      "after": "      if (!contextIsCurrent()) return;\n      const status = Number((requestFailure as { status?: number })?.status);\n      // The favorites API returns 403 when only the action is denied.\n      // A missing/archived target returns 404 and must not be reinserted.\n      if ((status !== 403 && isRegionAccessDenied(requestFailure)) || status === 404 || status === 409) {\n        revalidateProjects();\n        setProjectActionError(normalizeUserError(requestFailure).message);\n        return;\n      }\n      favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite: previousFavorite, pending: false });\n",
       "before": "      if (!contextIsCurrent()) return;\n      favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite: previousFavorite, pending: false });\n",
       "count": 1
     },
@@ -137,8 +137,18 @@ const deltas = {
       "count": 1
     },
     {
-      "after": "\n  useEffect(() => {\n    if (status === \"denied\" || (status === \"conflict\" && !conflictProject)) onAccessLost?.();\n  }, [status, conflictProject, onAccessLost]);\n\n  useLayoutEffect(() => {\n    if (metadata && !denied && !busy && !suspended) nameInputRef.current?.focus();\n  }, [metadata, denied, busy, suspended]);\n\n",
+      "after": "      setNotice(normalizeUserError(requestFailure).message);\n      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();\n    } finally {\n",
+      "before": "      setNotice(normalizeUserError(requestFailure).message);\n    } finally {\n",
+      "count": 1
+    },
+    {
+      "after": "\n  useLayoutEffect(() => {\n    if (metadata && !denied && !busy && !suspended) nameInputRef.current?.focus();\n  }, [metadata, denied, busy, suspended]);\n\n",
       "before": "\n  useLayoutEffect(() => {\n    if (metadata && !denied && !busy) nameInputRef.current?.focus();\n  }, [metadata, denied, busy]);\n\n",
+      "count": 1
+    },
+    {
+      "after": "      setNotice(normalizeUserError(requestFailure).message);\n      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();\n    }\n  }, [applyMetadata, onAccessLost, project]);\n\n",
+      "before": "      setNotice(normalizeUserError(requestFailure).message);\n    }\n  }, [applyMetadata, project]);\n\n",
       "count": 1
     },
     {
@@ -149,6 +159,11 @@ const deltas = {
     {
       "after": "\nfunction MetadataDialog({ project: selection, suspended, onAccessLost, onClose, onUpdated, onView, canEdit, returnFocusRef }: DialogProps) {\n  // The list receives a fresh object after PATCH. Only opening a new dialog starts a GET.\n",
       "before": "\nfunction MetadataDialog({ project: selection, onClose, onUpdated, onView, canEdit, returnFocusRef }: DialogProps) {\n  // The list receives a fresh object after PATCH. Only opening a new dialog starts a GET.\n",
+      "count": 1
+    },
+    {
+      "after": "\n// Archiving hides the project behind a 404. A denied metadata action or an\n// inconsistent response must keep the dialog, draft and original card intact.\nfunction requiresCatalogRefresh(error: unknown) {\n  return error instanceof ProjectMetadataApiError && (error.status === 401 || error.status === 404);\n}\n\nfunction ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {\n",
+      "before": "\nfunction ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {\n",
       "count": 1
     },
     {

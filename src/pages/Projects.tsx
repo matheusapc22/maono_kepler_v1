@@ -789,8 +789,11 @@ const ProjectsPage: React.FC = () => {
     } catch (requestFailure) {
       if (!contextIsCurrent()) return;
       const status = Number((requestFailure as { status?: number })?.status);
-      if (isRegionAccessDenied(requestFailure) || status === 404 || status === 409) {
+      // The favorites API returns 403 when only the action is denied.
+      // A missing/archived target returns 404 and must not be reinserted.
+      if ((status !== 403 && isRegionAccessDenied(requestFailure)) || status === 404 || status === 409) {
         revalidateProjects();
+        setProjectActionError(normalizeUserError(requestFailure).message);
         return;
       }
       favoriteOverridesRef.current.set(project.slug, { organizationKey: requestOrganizationKey, favorite: previousFavorite, pending: false });

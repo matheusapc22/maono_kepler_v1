@@ -88,6 +88,12 @@ function accessLost(error: unknown) {
   return error instanceof ProjectMetadataApiError && [401, 403, 404].includes(error.status);
 }
 
+// Archiving hides the project behind a 404. A denied metadata action or an
+// inconsistent response must keep the dialog, draft and original card intact.
+function requiresCatalogRefresh(error: unknown) {
+  return error instanceof ProjectMetadataApiError && (error.status === 401 || error.status === 404);
+}
+
 function ProjectSummary({ metadata }: { metadata: ProjectMetadata }) {
   const active = metadata.active;
   return (
@@ -205,8 +211,9 @@ function MetadataDialog({ project: selection, suspended, onAccessLost, onClose, 
       if (controller.signal.aborted) return;
       setStatus(accessLost(requestFailure) ? "denied" : reconciling ? "conflict" : "error");
       setNotice(normalizeUserError(requestFailure).message);
+      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();
     }
-  }, [applyMetadata, project]);
+  }, [applyMetadata, onAccessLost, project]);
 
   // Native modal inertness also covers portalled menus and the map workspace.
   useLayoutEffect(() => {
@@ -232,10 +239,6 @@ function MetadataDialog({ project: selection, suspended, onAccessLost, onClose, 
     void loadMetadata();
     return () => requestControllerRef.current?.abort();
   }, [loadMetadata]);
-
-  useEffect(() => {
-    if (status === "denied" || (status === "conflict" && !conflictProject)) onAccessLost?.();
-  }, [status, conflictProject, onAccessLost]);
 
   useLayoutEffect(() => {
     if (metadata && !denied && !busy && !suspended) nameInputRef.current?.focus();
@@ -336,6 +339,7 @@ function MetadataDialog({ project: selection, suspended, onAccessLost, onClose, 
         setStatus(accessLost(requestFailure) ? "denied" : "error");
       }
       setNotice(normalizeUserError(requestFailure).message);
+      if (requiresCatalogRefresh(requestFailure)) onAccessLost?.();
     } finally {
       savingRef.current = false;
     }
