@@ -1,3 +1,4 @@
+import { deletionFlags } from "./project-deletion.js";
 import { sha256Hex } from "./auth.js";
 import { jsonResponse, methodNotAllowed } from "./http.js";
 import {
@@ -16,9 +17,12 @@ const receiptFields = `project_id AS projectId, organization_id_snapshot AS orga
 
 async function listTrash(admin, flags) {
   const fence = trashAdminFence(admin);
+  const deletion = flags.canPreviewDeletion
+    ? ", (SELECT d.state FROM project_deletions d WHERE d.project_id=t.project_id) AS deletionStatus"
+    : "";
   const { results } = await admin.db.prepare(`
     SELECT t.project_id AS projectId, t.organization_id AS organizationId, p.name,
-           t.version AS trashVersion, t.trashed_at AS trashedAt
+           t.version AS trashVersion, t.trashed_at AS trashedAt${deletion}
     FROM project_trash t JOIN projects p ON p.id = t.project_id
     WHERE t.organization_id = ? AND ${fence.sql}
     ORDER BY t.trashed_at DESC, t.project_id DESC`)
@@ -125,7 +129,7 @@ async function transition(env, request, admin, projectId, restore) {
     if (current.actorId !== admin.actorId || current.organizationId !== admin.organizationId) throw stale();
     const receipt = await replay(current, command);
     if (receipt) return receipt;
-    if (/PROJECT_TRASH_(VERSION_CONFLICT|COMMAND_REUSED|TARGET_INELIGIBLE)|ORGANIZATION_DELETION_LOCKED/.test(error?.message)) {
+    if (/PROJECT_DELETION_LOCKED|PROJECT_TRASH_(VERSION_CONFLICT|COMMAND_REUSED|TARGET_INELIGIBLE)|ORGANIZATION_DELETION_LOCKED/.test(error?.message)) {
       throw stale();
     }
     throw error;
@@ -143,7 +147,7 @@ export function trashRoute(action, method = "GET") {
       const admin = await requireTrashAdmin(env, request);
       if (new URL(request.url).search) throw invalid();
       const options = { headers: trashAdminHeaders };
-      if (action === "list") return jsonResponse(await listTrash(admin, { canRestore, canMove }), options);
+      if (action === "list") return jsonResponse(await listTrash(admin, { canRestore, canMove, ...deletionFlags(env) }), options);
       const id = Number(params.id);
       if (!Number.isSafeInteger(id) || id < 1 || String(id) !== String(params.id)) throw invalid();
       const data = method === "GET"

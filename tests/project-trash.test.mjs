@@ -18,7 +18,8 @@ test('RF-02 SQLite • transition contract', async (t) => {
   await runTrashContract(t, env.DB);
 });
 
-const { before, schema, migration } = schemaMigration('0049_project_trash.sql');
+const { before: schema } = schemaMigration('0053_project_permanent_deletion.sql');
+const { before, migration } = schemaMigration('0049_project_trash.sql');
 const catalog = (db) =>
   db
     .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name")

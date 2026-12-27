@@ -7,8 +7,20 @@ import { invalidateSection } from "../../../lib/section-cache";
 import { activateProjectThumbnailCacheContext } from "../../Projects/components/project-card-utils";
 
 export type ProjectIdentity = { projectId: number; organizationId: number; name: string };
-type TrashItem = ProjectIdentity & { trashVersion: number; trashedAt: string };
-type Inventory = { organizationId: number; projects: TrashItem[]; canMove: boolean; canRestore: boolean };
+export type DeletionState = "PENDING" | "RUNNING" | "PAUSED";
+export type TrashItem = ProjectIdentity & {
+  trashVersion: number;
+  trashedAt: string;
+  deletionStatus?: DeletionState | null;
+};
+type Inventory = {
+  organizationId: number;
+  projects: TrashItem[];
+  canMove: boolean;
+  canRestore: boolean;
+  canPreviewDeletion?: boolean;
+  canDelete?: boolean;
+};
 export type Selection = (ProjectIdentity & { action: "trash" }) | (TrashItem & { action: "restore" });
 export type Confirmation = ProjectIdentity & {
   organizationName: string;
@@ -21,14 +33,22 @@ type Receipt = Omit<ProjectIdentity, "name"> & { version: number; eventType: str
 const base = "/api/admin/projects";
 const headers = { "X-Maono-UI-Route": "/admin", "X-Maono-Management": "1" };
 const validVersion = (value: number) => Number.isSafeInteger(value) && value >= 0;
-function read<T>(path: string, signal: AbortSignal) {
+export function readProject<T>(path: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(20_000);
   return requestJson<T>(base + path, {
-    headers, cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    headers, cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+}
+
+export function postProject<T>(path: string, key: string, body: object) {
+  return requestJson<T>(base + path, {
+    method: "POST", cache: "no-store", headers: { ...headers, "Idempotency-Key": key },
+    signal: AbortSignal.timeout(45_000), body: JSON.stringify(body),
   });
 }
 
 export async function confirmSelection(target: Selection, signal: AbortSignal) {
-  const data = await read<Confirmation>(`/${target.projectId}/${target.action}/confirmation`, signal);
+  const data = await readProject<Confirmation>(`/${target.projectId}/${target.action}/confirmation`, signal);
   if (data?.projectId !== target.projectId || data.organizationId !== target.organizationId ||
       data.name !== target.name || !data.name || !data.organizationName ||
       !validVersion(data.trashVersion) || !validVersion(data.metadataVersion) ||
@@ -40,14 +60,10 @@ export async function confirmSelection(target: Selection, signal: AbortSignal) {
 }
 
 export async function sendTransition(action: Selection["action"], data: Confirmation, confirmationName: string, key: string) {
-  const receipt = await requestJson<Receipt>(`${base}/${data.projectId}/${action}`, {
-    method: "POST", cache: "no-store", headers: { ...headers, "Idempotency-Key": key },
-    signal: AbortSignal.timeout(45_000),
-    body: JSON.stringify({
-      organizationId: data.organizationId, confirmationName,
-      expectedTrashVersion: data.trashVersion, expectedMetadataVersion: data.metadataVersion,
-      expectedConfigRevision: data.configRevision, reasonCode: action === "trash" ? "USER_REQUEST" : "USER_RECOVERY",
-    }),
+  const receipt = await postProject<Receipt>(`/${data.projectId}/${action}`, key, {
+    organizationId: data.organizationId, confirmationName,
+    expectedTrashVersion: data.trashVersion, expectedMetadataVersion: data.metadataVersion,
+    expectedConfigRevision: data.configRevision, reasonCode: action === "trash" ? "USER_REQUEST" : "USER_RECOVERY",
   });
   if (receipt?.projectId !== data.projectId || receipt.organizationId !== data.organizationId ||
       receipt.version !== data.trashVersion + 1 || !Number.isFinite(Date.parse(receipt.createdAt)) ||
@@ -77,12 +93,13 @@ export function useProjectTrash(user: MaonoUser | null, ready: boolean, onRefres
     }
     const controller = new AbortController();
     const signal = controller.signal;
-    void read<Inventory>("/trash", signal).then(snapshot => {
+    void readProject<Inventory>("/trash", signal).then(snapshot => {
       if (signal.aborted) return;
       if (snapshot?.organizationId !== organizationId || !Array.isArray(snapshot.projects) ||
           typeof snapshot.canMove !== "boolean" || typeof snapshot.canRestore !== "boolean" ||
           snapshot.projects.some(item => item.organizationId !== organizationId ||
             !Number.isSafeInteger(item.projectId) || item.projectId <= 0 || typeof item.name !== "string" || !item.name ||
+            (item.deletionStatus != null && !["PENDING", "RUNNING", "PAUSED"].includes(item.deletionStatus)) ||
             !validVersion(item.trashVersion) || item.trashVersion % 2 !== 1)) {
         throw new Error("Lixeira incompatível com a sessão.");
       }
