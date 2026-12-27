@@ -32,3 +32,26 @@ Ao restaurar, o servidor confere o arquivo publicado, a revisão e o vínculo. N
 Suspender movimentações em caso de exposição, divergência de versões, operação tardia ou falta de recibo. Antes do primeiro evento, é possível voltar ao código anterior mantendo o esquema aditivo. Após qualquer evento, manter diário, filtros e proteção em Pages e nos dois Workers. Desligar comandos e suspender rotas afetadas se necessário. Não reverter para leitores antigos, remover estruturas ou modificar o diário. Recuperar apenas por RESTORED autorizado. Conferir o ledger antes de repetir operação de resultado incerto.
 
 O controle local de RF-04/05 está em `tests/project-trash-admin.test.mjs`. A preparação usa SQLite em memória e provedor simulado. O aceite funcional e a situação real do D1 continuam pendentes.
+
+## RF-08 a RF-12 • Exclusão permanente
+
+A entrega definitiva depende da [PR #353](https://github.com/matheusapc22/maono_kepler_v1/pull/353). Revisar apenas o incremento na branch empilhada. Depois da integração da #353, reconciliar a base com `mano_kepler_v1`, confirmar a numeração e verificar o CI aplicável ao produto. Não integrar na branch de trabalho da #353.
+
+### Instalação e habilitação separadas
+
+1. Preservar a 0049 e confirmar sua instalação, a restauração e o aceite RF-07. O produto consultado tem os dois arquivos 0050 da Central e termina em 0052. M-02 é `0053_project_permanent_deletion.sql`, SHA-256 `f43fc738bdcd0d45f88714ff93369b91f26e79683880b266f95e32d4aba094db`. A disponibilidade do número no Git não comprova o ledger remoto.
+2. Repetir o processo protegido descrito acima para **uma nova auditoria e uma nova aprovação**. O analisador local classifica M-01 como MEDIUM e M-02 como HIGH pela substituição do gatilho `project_trash_preserve_project`. A instalação não inicia operações nem remove registros existentes. Pós-validar o gatilho substituído, os bloqueios de restauração e de novos vínculos, operações, itens, tentativas, eventos, vínculos de auditoria e integridade do D1. Não remover o gatilho manualmente.
+3. Manter a proteção da lixeira nos três serviços. Após autorização, liberar somente `PROJECT_DELETION_PREVIEW_V1=true` em Pages. A interface usa o build de RF-06. Conferir escopo e classificação na plataforma. A validação de RF-12 usa DP-01 a DP-08 da planilha, sem autorização implícita para exclusão real.
+4. A execução exige outra decisão específica para `PROJECT_PERMANENT_DELETION_V1=true` em Pages. As duas chaves vêm desligadas. A permissão é exclusiva de Super Admin ativo com acesso ao Admin e à organização selecionada. A liberação não inicia nenhuma operação automática, em massa ou por prazo.
+
+### Inventário, execução e interrupção
+
+Na lixeira, **Ver impacto da exclusão** consulta o projeto, seus vínculos, documentos, revisões, operações e objetos físicos, incluindo segmentos, manifestos e miniaturas. A interface só recebe totais e motivos. Preservar documentos comuns, origens de importação e itens compartilhados. Bloquear histórico de solicitações de alteração, fila não terminal, referência desconhecida, objetos incertos, versão antiga ou provedor indisponível. A identificação de legado sem revisão ou hash confiável exige reconciliação antes de nova prévia.
+
+O comando exige nome exato, ciência de irreversibilidade, organização, versão e hash do inventário. A API refaz a prévia e fixa o plano em D1 com ID estável. O ator original processa até cinco itens exclusivos por solicitação. Em caso de interrupção, consultar o andamento pelo ID do projeto e retomar a mesma operação. Um processamento em curso mantém uma reserva renovável de 180 segundos. Um item em trânsito exige conferência por ID e caminho antes de qualquer nova tentativa.
+
+O executor usa `files/delete_v2` por ID com `parent_rev`. Não remove pastas. O Dropbox mantém sua própria política de recuperação e backups. A conclusão exige confirmação de ausência, reconferência do diretório, das dependências e da autorização. O lote D1 final retira o alvo e, quando aplicável, sua reserva virtual exclusiva. São preservados os eventos da lixeira, a trilha da operação, a associação com a auditoria, os recibos existentes e os arquivos compartilhados.
+
+**Para interromper**, desligar a execução. Manter a prévia e a consulta de andamento, os bloqueios e o diário. Uma solicitação já em curso pode terminar. Se o provedor ou as dependências divergirem, manter a operação pausada e conferir os recibos e versões. Nunca restaurar um alvo em exclusão, forçar remoção por caminho, apagar controles ou iniciar outro comando para contornar uma pausa. A restauração do banco por si só não recompõe objetos externos. Qualquer recuperação excepcional requer autorização e coordenação com o provedor.
+
+A verificação focal em `tests/project-permanent-deletion.test.mjs` usa banco em memória e transporte simulado, incluindo interrupção após a remoção simulada e antes do recibo, retomada, auditoria, controle externo, compartilhamento e histórico protegido. Não equivale ao aceite na plataforma.

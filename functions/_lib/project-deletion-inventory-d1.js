@@ -52,6 +52,12 @@ export async function readDependencies(env, admin, project, items) {
   const target = targetQuery(db, admin, id);
   const queries = {
     target,
+    // Unknown references could cascade or fail only after Dropbox has been
+    // touched. Reject extensions until their ownership policy is reviewed.
+    references: db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type='table'
+      AND lower(sql) LIKE '%references%' AND (lower(sql) LIKE '%projects%'
+        OR lower(sql) LIKE '%organization_files%' OR lower(sql) LIKE '%project_config_revisions%')
+      ORDER BY name`),
     revisions: byProject(`SELECT revision,status,storage_provider,storage_ref,storage_provider_version,
       storage_provider_hash,size_bytes,checksum,checksum_algorithm,save_operation_id,published_at
       FROM project_config_revisions WHERE project_id=? ORDER BY revision`),
@@ -107,6 +113,12 @@ export async function readDependencies(env, admin, project, items) {
   }
 
   const blockers = new Set();
+  const knownRefs = new Set(["organization_files", "projects", "project_config_revisions", "user_projects",
+    "organization_resource_reservations", "audit_logs", "project_change_requests", "user_permissions", "favorite_projects"]);
+  if (rows.references.some(({ name, sql }) => !knownRefs.has(name) &&
+      /\bREFERENCES\s+["`\[']?(projects|organization_files|project_config_revisions)\b/i.test(sql))) {
+    blockers.add("INVENTORY_INCOMPLETE");
+  }
   if (rows.changes.length) blockers.add("CHANGE_HISTORY");
   if (rows.projects.length || rows.aliases.length || rows.sourceAliases.length) blockers.add("UNCERTAIN_OWNERSHIP");
   const pendingOperations =
