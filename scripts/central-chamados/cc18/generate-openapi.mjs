@@ -33,21 +33,25 @@ const schemas={
 const parameter=(name,loc,description,required=false,schema=str())=>({name,in:loc,description,required,schema});
 const hdr=(name,description,required=true)=>parameter(name,'header',description,required);
 const ref=name=>({$ref:'#/components/schemas/'+name});
-const spec={openapi:'3.0.3',info:{title:'Maõno — Central de Chamados / API interna',version:'cc18-v1.1',description:'Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.1 descreve a entrega direta ou segmentada da revisão-base no contrato de revisão 2. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição.'},servers:[{url:'/',description:'Mesmo origin autenticado; não há URL produtiva embutida.'}],security:[{Session:[]}],paths:{},components:{securitySchemes:{Session:{type:'apiKey',in:'cookie',name:'maono_session',description:'Sessão gerenciada pela aplicação; nunca copiar cookie para exemplos/artifacts.'}},schemas}};
+const spec={openapi:'3.0.3',info:{title:'Maõno — Central de Chamados / API interna',version:'cc18-v1.2',description:'Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.2 descreve os três transportes da revisão-base no contrato de revisão 2. Com a proteção da lixeira ativa, toda entrega passa pela aplicação autenticada. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição.'},servers:[{url:'/',description:'Mesmo origin autenticado; não há URL produtiva embutida.'}],security:[{Session:[]}],paths:{},components:{securitySchemes:{Session:{type:'apiKey',in:'cookie',name:'maono_session',description:'Sessão gerenciada pela aplicação; nunca copiar cookie para exemplos/artifacts.'}},schemas}};
 const reviewPath='/api/projects/{slug}/change-requests/{id}/review';
 const positive={type:'integer',minimum:1};
 const deliveryFields={projectId:positive,revision:positive,sizeBytes:positive};
 const reviewSchemas={
  ReviewWorkspace:{
   ...obj({ok:{type:'boolean',enum:[true]},review:{
-   ...obj({contractVersion:{type:'integer',enum:[2]},base:{
+   ...obj({contractVersion:{type:'integer',enum:[2]},project:{
+    ...obj({id:positive,trashVersion:{type:'integer',minimum:0,multipleOf:2,description:'Versão de origem para aplicação da proposta quando a proteção da lixeira está ativa.'}}),required:['id'],
+   },base:{
     ...obj({revision:positive,sizeBytes:positive,delivery:{oneOf:[
      {...obj({...deliveryFields,transport:{type:'string',enum:['direct']},downloadUrl:{type:'string',format:'uri'}}),
-      required:[...Object.keys(deliveryFields),'transport','downloadUrl'],description:'URL HTTPS temporária do JSON completo. O cliente omite credenciais.'},
+      required:[...Object.keys(deliveryFields),'transport','downloadUrl'],description:'Arquivo único com a proteção da lixeira desligada. O cliente omite credenciais ao acessar a URL HTTPS temporária.'},
      {...obj({...deliveryFields,transport:{type:'string',enum:['assembled']}}),
-      required:[...Object.keys(deliveryFields),'transport'],not:{required:['downloadUrl']},description:'Revisão segmentada. Buscar o JSON na mesma rota com delivery=assembled.'},
+      required:[...Object.keys(deliveryFields),'transport'],not:{required:['downloadUrl']},description:'Revisão segmentada. Usar delivery=assembled na mesma origem com verificação de partes (verified-parts).'},
+     {...obj({...deliveryFields,transport:{type:'string',enum:['guarded-stream']}}),
+      required:[...Object.keys(deliveryFields),'transport'],not:{required:['downloadUrl']},description:'Arquivo único com a proteção da lixeira ativa. Usar delivery=assembled na mesma origem com conferência de tamanho ao final (server-eof-byte-count).'},
     ]}}),required:['revision','sizeBytes','delivery'],
-   }}),required:['contractVersion','base'],
+   }}),required:['contractVersion','project','base'],
   }}),required:['ok','review'],
  },
  ReviewBaseConfig:{
@@ -62,24 +66,24 @@ function documentReview(op,method){
  success.headers={'Cache-Control':{schema:{type:'string',enum:['private, no-store, max-age=0']}}};
  success.content['application/json'].schema=ref('ReviewWorkspace');
  if(method!=='GET')return;
- op.description='Requer sessão, acesso ao projeto e edição do mapa. Sem parâmetros, devolve o contexto da revisão. A segunda leitura revalida o vínculo da solicitação à organização e ao projeto e recupera a revisão-base histórica.';
+ op.description='Exige sessão, project.view, acesso ao editor e project.map.edit. Sem parâmetros, devolve o contexto da revisão. Com PROJECT_TRASH_WRITE_GUARD_V1 ativo, o servidor revalida o revisor, o vínculo, a versão da lixeira e a identidade da revisão após consultar o provedor e antes de entregar o corpo.';
  op.parameters=[
-  parameter('delivery','query','Usar apenas se review.base.delivery.transport for assembled.',false,{type:'string',enum:['assembled']}),
+  parameter('delivery','query','Usar o valor assembled quando review.base.delivery.transport for assembled ou guarded-stream. Manter sessão na mesma origem e recusar redirecionamentos.',false,{type:'string',enum:['assembled']}),
   parameter('X-Maono-Expected-Project-Id','header','Obrigatório com delivery=assembled. Copiar review.base.delivery.projectId.',false,positive),
   parameter('X-Maono-Expected-Config-Revision','header','Obrigatório com delivery=assembled. Copiar review.base.delivery.revision.',false,positive),
  ];
- success.description='Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem, em fluxo com verificação de cada parte.';
+ success.description='Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem. Conferir transporte, modo de integridade, projeto, revisão e tamanho em bytes antes de usar o conteúdo.';
  success.content['application/json'].schema={oneOf:[ref('ReviewWorkspace'),ref('ReviewBaseConfig')]};
  for(const [name,schema] of Object.entries({
-  'X-Maono-Config-Transport':{type:'string',enum:['assembled']},
-  'X-Maono-Stream-Integrity-Mode':{type:'string',enum:['verified-parts']},
+  'X-Maono-Config-Transport':{type:'string',enum:['assembled','guarded-stream']},
+  'X-Maono-Stream-Integrity-Mode':{type:'string',enum:['verified-parts','server-eof-byte-count'],description:'verified-parts para assembled e server-eof-byte-count para guarded-stream.'},
   'X-Maono-Project-Id':positive,'X-Maono-Config-Revision':positive,'X-Maono-Config-Size':positive,
   'X-Maono-Config-Schema':str(),'X-Maono-Config-Schema-Version':positive,
   'Cross-Origin-Resource-Policy':{type:'string',enum:['same-origin']},
  }))success.headers[name]={description:name==='X-Maono-Config-Size'?'Tamanho do JSON reconstruído em bytes.':'Na resposta com delivery=assembled.',schema};
  for(const [code,description] of Object.entries({
-  401:'Sessão ausente ou expirada.',403:'Acesso de revisão negado.',404:'Projeto ou solicitação indisponível neste contexto.',
-  409:'Identificadores ausentes ou divergentes no modo assembled (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.',
+  401:'Sessão ausente ou expirada.',403:'Acesso de revisão negado.',404:'Projeto ou solicitação indisponível neste contexto, inclusive quando o projeto está na lixeira.',
+  409:'Identificadores ausentes ou divergentes com delivery=assembled, mudança de identidade da revisão ou da versão da lixeira (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.',
   502:'Falha do provedor antes da resposta.',504:'Tempo excedido para iniciar o fluxo.',
  }))op.responses[code]={description,content:{'application/json':{schema:ref('Error')}}};
 }

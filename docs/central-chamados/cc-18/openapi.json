@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Maõno — Central de Chamados / API interna",
-    "version": "cc18-v1.1",
-    "description": "Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.1 descreve a entrega direta ou segmentada da revisão-base no contrato de revisão 2. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição."
+    "version": "cc18-v1.2",
+    "description": "Inventário das rotas de chamados e solicitações de alteração. A versão documental 1.2 descreve os três transportes da revisão-base no contrato de revisão 2. Com a proteção da lixeira ativa, toda entrega passa pela aplicação autenticada. A consulta GET de aplicação continua disponível e a publicação exige o contrato de cliente 2. O servidor reavalia sessão, organização, permissões e audiência em cada requisição."
   },
   "servers": [
     {
@@ -5358,7 +5358,7 @@
     },
     "/api/projects/{slug}/change-requests/{id}/review": {
       "x-source-file": "functions/api/projects/[slug]/change-requests/[id]/review.js",
-      "x-source-sha256": "7d1e6c16ee3e7d8353e7cdfff3ab2bfcde38a45906463e75ad050daeb4f22659",
+      "x-source-sha256": "b802aec6c6f73faaf6aa9b9e5c29393e8bee4536bd24b8c41378d3ead77de054",
       "parameters": [
         {
           "name": "slug",
@@ -5385,7 +5385,7 @@
         "tags": [
           "Change Requests"
         ],
-        "description": "Requer sessão, acesso ao projeto e edição do mapa. Sem parâmetros, devolve o contexto da revisão. A segunda leitura revalida o vínculo da solicitação à organização e ao projeto e recupera a revisão-base histórica.",
+        "description": "Exige sessão, project.view, acesso ao editor e project.map.edit. Sem parâmetros, devolve o contexto da revisão. Com PROJECT_TRASH_WRITE_GUARD_V1 ativo, o servidor revalida o revisor, o vínculo, a versão da lixeira e a identidade da revisão após consultar o provedor e antes de entregar o corpo.",
         "x-domain-sources": [
           "functions/_lib/organizations.js",
           "functions/api/projects/[slug]/config-stream.js",
@@ -5395,7 +5395,7 @@
           {
             "name": "delivery",
             "in": "query",
-            "description": "Usar apenas se review.base.delivery.transport for assembled.",
+            "description": "Usar o valor assembled quando review.base.delivery.transport for assembled ou guarded-stream. Manter sessão na mesma origem e recusar redirecionamentos.",
             "required": false,
             "schema": {
               "type": "string",
@@ -5427,7 +5427,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem, em fluxo com verificação de cada parte.",
+            "description": "Sem delivery, contexto da revisão. Com delivery=assembled, JSON do mapa na mesma origem. Conferir transporte, modo de integridade, projeto, revisão e tamanho em bytes antes de usar o conteúdo.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5456,7 +5456,8 @@
                 "schema": {
                   "type": "string",
                   "enum": [
-                    "assembled"
+                    "assembled",
+                    "guarded-stream"
                   ]
                 }
               },
@@ -5465,8 +5466,10 @@
                 "schema": {
                   "type": "string",
                   "enum": [
-                    "verified-parts"
-                  ]
+                    "verified-parts",
+                    "server-eof-byte-count"
+                  ],
+                  "description": "verified-parts para assembled e server-eof-byte-count para guarded-stream."
                 }
               },
               "X-Maono-Project-Id": {
@@ -5535,7 +5538,7 @@
             }
           },
           "404": {
-            "description": "Projeto ou solicitação indisponível neste contexto.",
+            "description": "Projeto ou solicitação indisponível neste contexto, inclusive quando o projeto está na lixeira.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5545,7 +5548,7 @@
             }
           },
           "409": {
-            "description": "Identificadores ausentes ou divergentes no modo assembled (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.",
+            "description": "Identificadores ausentes ou divergentes com delivery=assembled, mudança de identidade da revisão ou da versão da lixeira (CHANGE_REQUEST_BASE_REVISION_CHANGED), revisão indisponível ou integridade divergente.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6340,6 +6343,25 @@
                   2
                 ]
               },
+              "project": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "trashVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "multipleOf": 2,
+                    "description": "Versão de origem para aplicação da proposta quando a proteção da lixeira está ativa."
+                  }
+                },
+                "additionalProperties": true,
+                "required": [
+                  "id"
+                ]
+              },
               "base": {
                 "type": "object",
                 "properties": {
@@ -6387,7 +6409,7 @@
                           "transport",
                           "downloadUrl"
                         ],
-                        "description": "URL HTTPS temporária do JSON completo. O cliente omite credenciais."
+                        "description": "Arquivo único com a proteção da lixeira desligada. O cliente omite credenciais ao acessar a URL HTTPS temporária."
                       },
                       {
                         "type": "object",
@@ -6423,7 +6445,43 @@
                             "downloadUrl"
                           ]
                         },
-                        "description": "Revisão segmentada. Buscar o JSON na mesma rota com delivery=assembled."
+                        "description": "Revisão segmentada. Usar delivery=assembled na mesma origem com verificação de partes (verified-parts)."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "projectId": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "revision": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "sizeBytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "transport": {
+                            "type": "string",
+                            "enum": [
+                              "guarded-stream"
+                            ]
+                          }
+                        },
+                        "additionalProperties": true,
+                        "required": [
+                          "projectId",
+                          "revision",
+                          "sizeBytes",
+                          "transport"
+                        ],
+                        "not": {
+                          "required": [
+                            "downloadUrl"
+                          ]
+                        },
+                        "description": "Arquivo único com a proteção da lixeira ativa. Usar delivery=assembled na mesma origem com conferência de tamanho ao final (server-eof-byte-count)."
                       }
                     ]
                   }
@@ -6439,6 +6497,7 @@
             "additionalProperties": true,
             "required": [
               "contractVersion",
+              "project",
               "base"
             ]
           }

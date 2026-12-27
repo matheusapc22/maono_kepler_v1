@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { MaonoUser } from "../../../auth/session";
+import type { MaonoUser } from "../../../auth/session.ts";
 import { can } from "../../../access-control/can";
 import { requestJson } from "../../../lib/api-transport";
 import { isApiError } from "../../../lib/error-contract";
