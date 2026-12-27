@@ -1,4 +1,8 @@
 import {
+  assertFileStillUnlinked,
+  UNLINKED_PROJECT_FILE_SQL,
+} from "../../../_lib/project-file-protection.js";
+import {
   errorResponse,
   jsonResponse,
   methodNotAllowed,
@@ -109,82 +113,47 @@ async function updateOrganizationFile(env, current, body) {
     };
   }
 
+  const withdrawing = (current.active && !active) || (current.is_project && !isProject);
   const updated = await env.DB.prepare(
     `UPDATE organization_files
      SET name = ?, is_project = ?, active = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?
+     WHERE id = ? AND active IS ? AND is_project IS ?
+       ${withdrawing ? `AND ${UNLINKED_PROJECT_FILE_SQL}` : ""}
      RETURNING *`,
   )
-    .bind(name, isProject, active, fileId)
+    .bind(name, isProject, active, fileId, current.active, current.is_project)
     .first();
 
+  if (!updated) return { error: protectedFileConflict() };
   return { file: updated };
 }
 
-async function deactivateLinkedProjects(env, fileId) {
-  const { results } = await env.DB.prepare(
-    `SELECT id, name, slug
-     FROM projects
-     WHERE organization_file_id = ?
-       AND active = 1`,
-  )
-    .bind(fileId)
-    .all();
-
-  const linkedProjects = results || [];
-
-  if (!linkedProjects.length) {
-    return [];
-  }
-
-  await env.DB.batch([
-    ...linkedProjects.map((project) =>
-      env.DB.prepare(`DELETE FROM user_projects WHERE project_id = ?`).bind(
-        project.id,
-      ),
-    ),
-    ...linkedProjects.map((project) =>
-      env.DB.prepare(
-        `UPDATE projects
-         SET active = 0, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`,
-      ).bind(project.id),
-    ),
-  ]);
-
-  return linkedProjects;
+function protectedFileConflict() {
+  return errorResponse(
+    "O arquivo mudou ou está protegido por um projeto.",
+    409,
+    "ORGANIZATION_FILE_PROJECT_PROTECTED",
+  );
 }
 
 async function deleteOrganizationFile(env, current, hardDeleteDropbox) {
-  if (hardDeleteDropbox && isUnsafeDropboxDeletePath(current.dropbox_path)) {
-    return {
-      error: errorResponse(
-        "Não é permitido excluir a raiz do Dropbox.",
-        400,
-        "DROPBOX_ROOT_DELETE_BLOCKED",
-      ),
-    };
-  }
-
-  const fileId = current.id;
-  const deactivatedProjects = await deactivateLinkedProjects(env, fileId);
-
-  await env.DB.prepare(
+  const file = await env.DB.prepare(
     `UPDATE organization_files
      SET active = 0, is_project = 0, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
+     WHERE id = ? AND organization_id IS ? AND dropbox_path = ?
+       AND ${UNLINKED_PROJECT_FILE_SQL}
+     RETURNING *`,
   )
-    .bind(fileId)
-    .run();
+    .bind(current.id, current.organization_id, current.dropbox_path)
+    .first();
+
+  if (!file) return { error: protectedFileConflict() };
 
   if (hardDeleteDropbox) {
-    await deleteDropboxPath(env, current.dropbox_path);
+    await assertFileStillUnlinked(env.DB, file);
+    await deleteDropboxPath(env, file.dropbox_path);
   }
-
-  return {
-    file: current,
-    deactivatedProjects,
-  };
+  return { file };
 }
 
 export async function onRequest(context) {
@@ -303,7 +272,7 @@ export async function onRequest(context) {
         );
       }
 
-      const { file, deactivatedProjects, error } = await deleteOrganizationFile(
+      const { file, error } = await deleteOrganizationFile(
         env,
         currentFile,
         hardDeleteDropbox,
@@ -324,17 +293,13 @@ export async function onRequest(context) {
           fileName: file.file_name,
           fileType: file.file_type,
           hardDeleteDropbox,
-          deactivatedProjects: deactivatedProjects.map((project) => ({
-            id: project.id,
-            slug: project.slug,
-            name: project.name,
-          })),
+          deactivatedProjects: [],
         },
       });
 
       return jsonResponse({
         ok: true,
-        deactivatedProjects: deactivatedProjects.length,
+        deactivatedProjects: 0,
       });
     }
 
