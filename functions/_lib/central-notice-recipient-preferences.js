@@ -1,22 +1,43 @@
 import { getDb } from './organizations.js';
-import { pilotAssertion, pilotOrganization, pilotPolicy, pilotQueue, pilotWindow, requirePilot } from './central-337-pilot.js';
+import { customerPages, customerEnrollment, pilotAssertion, pilotOrganization, pilotPolicy, pilotQueue, pilotWindow, requirePilot } from './central-337-pilot.js';
 export { hasCentralRecipientPreferenceSchema } from './central-notice-activation.js';
 
 // Called in the delivery transaction as well as for candidate disposition.
 // The fixed recipient/event bindings cannot be supplied by the inbox caller.
-export const centralRecipientPreferenceFence=`EXISTS (
+const recipientFence = additional => `EXISTS (
   SELECT 1 FROM organization_users member
   JOIN users recipient ON recipient.id=member.user_id AND recipient.active=1
   JOIN ticket_command_outbox queued ON queued.organization_id=member.organization_id AND queued.id=?
   LEFT JOIN central_notice_recipient_preferences pref ON pref.membership_id=member.id
   JOIN ticket_notification_candidates candidate
     ON candidate.outbox_id=queued.id AND candidate.recipient_id=member.user_id
-  WHERE member.user_id=? AND candidate.state='pending'
+  WHERE member.user_id=? AND candidate.state='pending'${additional}
     AND (pref.membership_id IS NULL OR pref.enabled=1)
     AND CASE WHEN queued.event_type IN ('ticket.created','ticket.updated') THEN EXISTS (
       SELECT 1 FROM json_each(queued.payload,'$.centralRecipients') seen
       WHERE seen.key=CAST(member.id AS TEXT) AND seen.value=COALESCE(pref.resumed_at,'')
     ) ELSE pref.resumed_at IS NULL OR julianday(queued.created_at)>julianday(pref.resumed_at) END)`;
+
+export const centralRecipientPreferenceFence=recipientFence('');
+// Recheck both the original and the current assignee in the same transaction.
+// A reassignment followed by a return cannot bring an obsolete notice back.
+export const customerRecipientPreferenceFence=recipientFence(`
+    AND EXISTS (SELECT 1 FROM organization_tickets dest
+      JOIN ticket_events source ON source.id=queued.event_id AND source.ticket_id=dest.id
+        AND source.organization_id=dest.organization_id
+      WHERE dest.organization_id=queued.organization_id AND dest.id=queued.ticket_id
+        AND dest.assigned_to=member.user_id AND dest.active=1
+        AND json_extract(source.metadata,'$.after.assignedToId')=member.user_id
+        AND (source.event_type='ticket.created' OR EXISTS (
+          SELECT 1 FROM ticket_command_outbox opening
+          JOIN json_each(opening.payload,'$.centralOpeningPreferences') observed
+          WHERE opening.ticket_id=dest.id AND opening.organization_id=dest.organization_id
+            AND opening.event_type='ticket.created' AND observed.key=CAST(member.id AS TEXT)
+            AND observed.value=COALESCE(pref.resumed_at,'')))
+        AND NOT EXISTS (SELECT 1 FROM ticket_events later
+          WHERE later.organization_id=dest.organization_id AND later.ticket_id=dest.id
+            AND later.id>source.id AND later.event_type='ticket.updated'
+            AND json_extract(later.metadata,'$.after.assignedToId') IS NOT member.user_id))`);
 
 const member = `FROM organization_users member
     JOIN users u ON u.id=member.user_id AND u.active=1
@@ -32,8 +53,10 @@ export async function centralNoticePreference(env, organizationId, userId) {
 
 // Snapshot before checking ticket.view. A changed grant, membership, generation
 // or window must roll back BOTH the preference and any pending suppression.
-async function pilotPreferenceGuard(db, pilot, organizationId, userId) {
-  requirePilot(userId===pilot.recipientId);
+async function preferenceGuard(db, pilot, organizationId, userId) {
+  if (pilot) requirePilot(userId===pilot.recipientId);
+  const scope=pilot ? `${pilotWindow(pilot)}${pilotOrganization(pilot,'org')} AND member.access_level='owner'`
+    : customerEnrollment('org');
   const snapshot=await db.prepare(`SELECT s.authorization_revision, s.generation, o.central_notice_epoch,
       (SELECT MIN(expires_at) FROM user_permissions WHERE user_id=? AND active=1 AND permission='ticket.view'
         AND ((organization_id IS NULL AND project_id IS NULL) OR organization_id=?)
@@ -43,8 +66,7 @@ async function pilotPreferenceGuard(db, pilot, organizationId, userId) {
     .bind(userId,organizationId,new Date().toISOString(),organizationId).first();
   requirePilot(snapshot);
   return pilotAssertion(db,`EXISTS (SELECT 1 ${member}
-    AND ${pilotWindow(pilot)}${pilotOrganization(pilot,'org')}
-    AND member.access_level='owner' AND org.central_notice_epoch=?
+    AND ${scope} AND org.central_notice_epoch=?
     AND EXISTS (SELECT 1 FROM central_notice_settings WHERE id=1 AND enabled=1
       AND generation=? AND authorization_revision=?)
     AND (? IS NULL OR julianday(?)>julianday('now'))
@@ -63,8 +85,9 @@ export async function writeCentralNoticePreference(env, organizationId, userId, 
   const enabled=receivesNotices?1:0;
   const db=getDb(env);
   const pilot=env.MAONO_CENTRAL_337_PILOT_JSON===undefined ? null : pilotPolicy(env);
-  if (pilot) requirePilot(typeof authorize==='function' && typeof receivesNotices==='boolean');
-  const guard=pilot ? await pilotPreferenceGuard(db,pilot,organizationId,userId) : null;
+  const protectedWrite=pilot || customerPages(env);
+  if (protectedWrite) requirePilot(typeof authorize==='function' && typeof receivesNotices==='boolean');
+  const guard=protectedWrite ? await preferenceGuard(db,pilot,organizationId,userId) : null;
   if (authorize) await authorize();
   const change=db.prepare(`INSERT INTO central_notice_recipient_preferences(membership_id,enabled,resumed_at)
     SELECT member.id,?,NULL ${member}

@@ -1,0 +1,54 @@
+{
+  "review": "central-337-order-6",
+  "operationalApproval": false,
+  "productBase": "996d8cfca4e82dc4d2fdc913e45a8d66b7f94a38",
+  "supersedes": {
+    "review": "central-337-order-5",
+    "sha256": "260413344dcbc10d97799022215ec8f9683ba3946b2b63f18e85e73494bb3daf",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/central-337-pilot.js": {
+      "from": "01f252df48a94cc6aee871ee3e78ba40098b6ecf31b47352ae32217f7300bd07",
+      "to": "430fd482fad4f62a636af6bc586e260f3e4af8419f29afbf41f0f6ea72a6ac72"
+    },
+    "functions/_lib/central-notice-recipient-preferences.js": {
+      "from": "44a42527bee9ebd1af6afbb3098eb3e3029f475b624d785d919a62e553d04ec5",
+      "to": "440b4f56f93fe928a8fb821a42b15d17bdd0f304a231336603e43e489b2c0a3a"
+    },
+    "functions/_lib/ticket-notifications.js": {
+      "from": "6d1e042c4c6e39a96ef72caf540875b4ad9281ad1f0cd52010ab49c791d8b49e",
+      "to": "15b28bbea9808a8d318c869675d7926fd3b4a86bfb05979e0f2b377ddbbfbf6c"
+    },
+    "functions/_lib/ticket-commands.js": {
+      "from": "edd3a9fc793f67d9506badd96d80f2b2a061dc874def0a7b4283d009d5e13c09",
+      "to": "1da67e8f9327994f26e1f07e0d35a26e12e0dc8fc156d4c43616d989b70ab810"
+    }
+  },
+  "additions": {
+    "workers/central-customers.js": "c2d7ad6c834144b771499a1ef3edec97d37dd38e239567997b1ac89284a005bd"
+  },
+  "additionalRoots": [
+    "workers/central-customers.js"
+  ],
+  "serviceByMode": {
+    "publish": {
+      "from": "db97c3687de63633d43e5a96a302f9f716a7368236c4d32f7304bb0be7e7dff8",
+      "to": "750e64f3ca54c75c452545ad2d384c8aab5fb20234ba3549b38e8fa7828e8262"
+    },
+    "suspend": {
+      "from": "3d51fecf8bad5fd917d5e54081c024bf2291ec18c213e84b0858792974dbccd5",
+      "to": "2381d84f8ab4a572d583dfcdc6f10fa8366482c3b186c9ee1b623dc7d58df8ed"
+    }
+  },
+  "reviewedEffects": [
+    "Keep the CC07 and isolated pilot entry points distinct from the customer Worker.",
+    "Require an explicit customers-v1 production binding and mutually exclusive Pages and scheduled Worker configurations. No missing, expired or mixed pilot configuration selects rollout.",
+    "Accept only a new marked Super Admin creation, with the release and generation recorded server-side. Require the gate and original generation in the D1 reservation batch. Exclude control organizations and pre-existing customers.",
+    "Require the committed enrollment witness at opening. Only the new opening or its first assignment from unassigned in the same epochs may notify its authorized assignee, distinct from the actor. No messages, status changes, reassignments or general retry.",
+    "Keep the opt-in snapshot of unassigned openings private to the outbox. Recheck membership, recipient preferences, assignment history, current permissions, epochs and the D1 lease at delivery. Pause and resume cannot make older work eligible.",
+    "Limit the scheduled entry to one event per minute. Fence inserts, disposition and acknowledgement atomically. Keep the inbox in-app only, scoped to the current user and ticket access.",
+    "Preserve idempotent replay and completion of accepted operations when new marked reservations are suspended.",
+    "Preserve the historical V4 and V5 sources, the three earlier reviews and all supplementary files. This review grants no operational authority."
+  ]
+}

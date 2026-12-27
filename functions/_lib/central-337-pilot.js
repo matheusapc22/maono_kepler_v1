@@ -11,7 +11,46 @@ export function requirePilot(ok) {
   });
 }
 
+// This separate, trusted release binding is required on both sides. Absence
+// of a pilot, expiry, or a request field never selects permanent production.
+export function customerRelease(env) {
+  if (env.MAONO_CENTRAL_RELEASE === undefined) return false;
+  requirePilot(env.MAONO_CENTRAL_RELEASE === 'customers-v1' &&
+    env.MAONO_RUNTIME_ENV === 'production' &&
+    env.MAONO_CENTRAL_337_PILOT_JSON === undefined &&
+    env.MAONO_TICKET_NOTIFICATION_ACCEPTANCE_JSON === undefined &&
+    !env.MAONO_TICKET_NOTIFICATION_ORGANIZATION_IDS && !env.MAONO_TICKET_NOTIFICATION_START_AT &&
+    env.MAONO_TICKET_SELECTIVE_ACCESS_ENABLED === 'true' &&
+    env.MAONO_TICKET_NOTIFICATION_EPOCH_FENCE_ENABLED === 'true');
+  return true;
+}
+
+export function customerPages(env) {
+  if (!customerRelease(env)) return false;
+  requirePilot(env.MAONO_TICKET_NOTIFICATION_CONSUMER_ENABLED === 'false' &&
+    env.MAONO_TICKET_ONBOARDING_ENABLED === 'true' &&
+    env.MAONO_TICKET_NOTIFICATION_AUTO_ACTIVATE_ENABLED === 'true' &&
+    env.MAONO_TICKET_NOTIFICATIONS_ENABLED === 'true' &&
+    env.MAONO_TICKET_COMMANDS_ENABLED === 'true' && env.MAONO_TICKET_TRIAGE_ENABLED === 'true');
+  return true;
+}
+
+// Only the management service can add this marker to the reserved payload.
+// Bind the marker to the original operation, including after pause/resume.
+export const customerEnrollment = org => `EXISTS (SELECT 1 FROM organization_management_operations reg
+  WHERE reg.id=substr(${org}.management_create_key,1,instr(${org}.management_create_key,':')-1)
+    AND reg.id||':0'=${org}.management_create_key AND reg.kind='create'
+    AND NOT EXISTS (SELECT 1 FROM organization_deletions d WHERE d.organization_id=${org}.id)
+    AND json_array_length(reg.payload_json)=1
+    AND json_type(reg.payload_json,'$[0].centralCustomer')='true'
+    AND json_extract(reg.payload_json,'$[0].centralSetup')='activate'
+    AND json_extract(reg.payload_json,'$[0].centralRelease')='customers-v1'
+    AND json_type(reg.payload_json,'$[0].centralGeneration')='integer'
+    AND json_extract(reg.payload_json,'$[0].centralGeneration') BETWEEN 1 AND
+      (SELECT generation FROM central_notice_settings WHERE id=1))`;
+
 export function pilotPolicy(env) {
+  if (customerRelease(env)) return null;
   const raw = env.MAONO_CENTRAL_337_PILOT_JSON;
   if (raw === undefined && (env.MAONO_RUNTIME_ENV === 'local' ||
       (env.APP_ENV === 'local' && env.MAONO_RUNTIME_ENV === undefined))) return null;
@@ -80,7 +119,8 @@ export async function ticketPilot(db,env,organizationId) {
       WHERE po.id=? AND json_type(pm.payload_json,'$[0].centralCustomer')='true'
         AND json_extract(pm.payload_json,'$[0].centralSetup')='activate'`)
       .bind(organizationId).first();
-    requirePilot(!enrolled);
+    // Invalid rollout bindings must not interrupt ordinary, unenrolled tickets.
+    if (enrolled) requirePilot(customerPages(env));
     return null;
   }
   return pilotPolicy(env);

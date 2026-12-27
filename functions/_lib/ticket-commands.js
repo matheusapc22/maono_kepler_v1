@@ -325,6 +325,17 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
   // In the dedicated pilot version other new openings cannot acquire
   // proof for a future unrestricted consumer. Their commands still work.
   const openingProof=pilot && !target ? '0' : openingWitness;
+  // Unassigned intake has no candidate yet. Keep only the membership and
+  // opt-in revision visible at opening, privately in the outbox. Assignment
+  // after an individual pause cannot turn that interval into a new notice.
+  const openingPreferences=env.MAONO_CENTRAL_RELEASE==='customers-v1' && centralNotificationEpochEnabled(env)
+    ? `,'centralOpeningPreferences',json(CASE WHEN t.assigned_to IS NULL
+          AND json_extract(e.metadata,'$.centralOpeningV1')=1 THEN (
+        SELECT json_group_object(CAST(m.id AS TEXT),COALESCE(p.resumed_at,''))
+        FROM organization_users m
+        LEFT JOIN central_notice_recipient_preferences p ON p.membership_id=m.id
+        WHERE m.organization_id=t.organization_id AND COALESCE(p.enabled,1)=1
+      ) END)` : '';
   const statements = [
     db.prepare(`INSERT INTO ticket_commands(id,organization_id,actor_user_id,operation,idempotency_key,request_hash,result_json,response_status,created_at)
       VALUES (?,?,?,'ticket.created',?,?,'{}',201,?)`).bind(commandId, organizationId, user.id, key, fingerprint, timestamp),
@@ -344,7 +355,7 @@ export async function executeTicketCreate(env, organizationId, user, payload, re
       FROM organization_tickets WHERE organization_id = ? AND last_command_id = ?`).bind(user.id, commandId, timestamp, organizationId, commandId),
     db.prepare(`INSERT INTO ticket_command_outbox(id,command_id,organization_id,ticket_id,event_id,event_type,payload,status,created_at)
       SELECT ?,?,t.organization_id,t.id,e.id,e.event_type,json_object('eventId',e.id,'ticketId',t.id,'version',t.version
-        ${centralNotificationEpochEnabled(env) ? `,'centralEnrollment',(SELECT management_create_key FROM organizations WHERE id=t.organization_id)` : ''}),'pending',?
+        ${centralNotificationEpochEnabled(env) ? `,'centralEnrollment',(SELECT management_create_key FROM organizations WHERE id=t.organization_id)` : ''}${openingPreferences}),'pending',?
       FROM organization_tickets t JOIN ticket_events e ON e.command_id = ? AND e.ticket_id = t.id
       WHERE t.organization_id = ? AND t.last_command_id = ?`).bind(uuid(), commandId, timestamp, commandId, organizationId, commandId),
   ];

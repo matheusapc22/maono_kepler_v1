@@ -72,8 +72,8 @@ for(const [version,contractHash] of [
  assert.equal(oldBinding.contractSha256,contractHash);
  assert.equal(current.profile,'historical-deletion-operation-v5');
  assert.equal(current.runtime.operationalApproval,false);
- assert.equal(current.runtime.review,'central-337-order-5');
- assert.equal(current.runtime.parentReviewSha256,'4c124ddc759de55f9cd74c4c5b7d094219e7b7be8a7f9e4ccc567e31013037e9');
+ assert.equal(current.runtime.review,'central-337-order-6');
+ assert.equal(current.runtime.parentReviewSha256,'260413344dcbc10d97799022215ec8f9683ba3946b2b63f18e85e73494bb3daf');
  assert.notEqual(oldBinding.sourceDigest,current.sourceDigest);
  const previousDigest=sha256Text(JSON.stringify(oldBinding));assert.notEqual(current.digest,previousDigest);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
@@ -83,22 +83,44 @@ for(const [version,contractHash] of [
  assert.equal(current.candidateSha256,'b04a164e85fe09d292dd8e81ac744ce4deec8927290d38cff326c77e030354fa');
 });
 
-test('Central order 5 rejects order 4 evidence and approval under identical V5 inputs',t=>{
+test('Central orders 4, 5 and 6 reject prior evidence and approval under identical V5 inputs',t=>{
  const current=evaluateHistoricalOperation(evidence(db(t)),context);
  const hash=value=>sha256Text(JSON.stringify(value));
- const {active,runtime}=verifiedDeletionSources(read);
- const previous={...active};
- const delta=JSON.parse(read('scripts/migrations/references/central-337-preference-review.json'));
- for(const [path,change] of Object.entries(delta.replacements))previous[path]=change.from;
- const oldRuntime={...runtime,review:'central-337-order-4',reviewSha256:runtime.parentReviewSha256,
-  parentReviewSha256:'7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',activeSourceDigest:hash(previous)};
+ const {active,runtime,review}=verifiedDeletionSources(read);
+ const rollout=JSON.parse(read('scripts/migrations/references/central-337-rollout-review.json'));
+ const preference=JSON.parse(read('scripts/migrations/references/central-337-preference-review.json'));
+ // Recover the two exact pre-rollout source maps, including their insertion order.
+ // Orders 4 and 5 shared the service pair and had no customer Worker.
+ const sources5={...active};
+ delete sources5['workers/central-customers.js'];
+ for(const [path,change] of Object.entries(rollout.replacements))sources5[path]=change.from;
+ sources5[review.variantPath]=rollout.serviceByMode[runtime.mode].from;
+ const sources4={...sources5};
+ for(const [path,change] of Object.entries(preference.replacements))sources4[path]=change.from;
+ assert.equal(Object.keys(sources5).length,162);
+ assert.equal(hash(sources4),{
+  publish:'59f733f4a11af0e84ff565cee8cc7322acbf3df78326ccc2ca1b446643404c38',
+  suspend:'59cafd2ff2c08809a708068caf89115f4c767de3860126c03d604e02d8035529',
+ }[runtime.mode]);
+ assert.equal(hash(sources5),{
+  publish:'8fadd22b9072a046ae56904821a9be3fcfe87a7f34c42d34824b505e6b82fd1f',
+  suspend:'08fa5b5788801a7c36aad6b1d2c17984409f9da29df21338a1ce8550b8672a70',
+ }[runtime.mode]);
+ const order4={...runtime,review:'central-337-order-4',reviewSha256:preference.supersedes.sha256,
+  parentReviewSha256:'7233eae497142cc74509b54ea5b83a50ae3dc898871c3b7380136fd78025cba4',activeSourceDigest:hash(sources4)};
+ const order5={...runtime,review:'central-337-order-5',reviewSha256:runtime.parentReviewSha256,
+  parentReviewSha256:order4.reviewSha256,activeSourceDigest:hash(sources5)};
  const binding=Object.fromEntries(['profile','phase','migration','candidateSha256','contractSha256','sourceDigest',
   'runtime','metadataDigest','ledgerDigest','gitSha','pendingDigest'].map(k=>[k,current[k]]));
  assert.equal(hash(binding),current.digest);
- binding.runtime=oldRuntime;
- binding.sourceDigest=hash({contractSha256:current.contractSha256,runtime:oldRuntime});
- assert.notEqual(binding.sourceDigest,current.sourceDigest);
+ const bind=runtime=>({...binding,runtime,sourceDigest:hash({contractSha256:current.contractSha256,runtime})});
+ assert.deepEqual(bind(runtime),binding);
  const args={migration:name,migrationSha256:current.candidateSha256,gitSha:context.gitSha,pendingDigest:context.pendingDigest};
- const old=buildApproval({...args,evidenceDigest:hash(binding)}),fresh=buildApproval({...args,evidenceDigest:current.digest});
- assert.throws(()=>assertApprovalToken(old.token,fresh.token),{code:'PRODUCTION_AUTHORIZATION_MISMATCH'});
+ for(const [earlier,later] of [[order4,order5],[order4,runtime],[order5,runtime]]){
+  const before=bind(earlier),after=bind(later);
+  assert.notEqual(before.sourceDigest,after.sourceDigest);
+  assert.notEqual(hash(before),hash(after));
+  const old=buildApproval({...args,evidenceDigest:hash(before)}),fresh=buildApproval({...args,evidenceDigest:hash(after)});
+  assert.throws(()=>assertApprovalToken(old.token,fresh.token),{code:'PRODUCTION_AUTHORIZATION_MISMATCH'});
+ }
 });
