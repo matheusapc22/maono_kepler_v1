@@ -44,9 +44,10 @@ test("storage físico de revisão gerenciada não muda por PATCH de metadata", (
   );
 });
 
-test("soft deactivate legado não cria estado implícito fora da máquina S03", () => {
+test("a rota administrativa preserva o conflito de lifecycle sem excluir projetos ou acessos", () => {
   assert.match(adminProject, /PROJECT_LIFECYCLE_DEACTIVATION_UNSUPPORTED/);
-  assert.match(adminProject, /!hardDelete && isLifecycleManagedProject\(current\)/);
+  assert.match(adminProject, /PROJECT_DELETION_DISABLED/);
+  assert.doesNotMatch(adminProject, /DELETE\s+FROM\s+(?:projects|user_projects)\b/i);
 });
 
 test("flag de organization_file usa lifecycle ACTIVE e fallback legado somente NULL", () => {

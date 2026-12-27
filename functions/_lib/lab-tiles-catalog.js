@@ -1,7 +1,7 @@
 import { labRequest, labEnvironment, labOrganization } from "./lab-tiles-environment.js";
 import { SESSION_COOKIE_NAME, sha256Hex, normalizeRole } from "./auth.js";
 import { getCookie } from "./http.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import { getMapPanelFeatures } from "./map-panel-service.js";
 import { resolveEffectiveProjectMapRoute } from "./project-map-route-policy.js";
 import { decideProjectGeoJsonAccess } from "./geojson-access.js";
@@ -121,7 +121,7 @@ async function catalogForEditor(env,user,project) {
   if (!grant) return {status:404};
   const allowed = registered(env.LAB_TILES_DATASETS_JSON,project.organization_id,project.id);
   if (!allowed) return {status:200, datasets:[]};
-  return {status:200, datasets:[IBGE_PILOT], scope:{
+  return {status:200, datasets:[IBGE_PILOT], trashVersion:project.trash_version, scope:{
     actor:String(user.id), org:String(project.organization_id), project:String(project.id),
     session:user.sessionBinding, dataset:IBGE_PILOT.dataset, revision:IBGE_PILOT.revision,
   }};

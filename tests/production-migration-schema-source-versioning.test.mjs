@@ -13,6 +13,7 @@ const v3Path = 'scripts/migrations/references/deletion-historical-safety-v3.json
 const v4Path = 'scripts/migrations/references/deletion-historical-safety-v4.json';
 const v5Path = 'scripts/migrations/references/deletion-historical-safety-v5.json';
 const preferencePath = 'scripts/migrations/references/central-337-preference-review.json';
+const trashPath = 'scripts/migrations/references/central-337-project-trash-review.json';
 const viewPath = 'scripts/migrations/references/central-337-view-review.json';
 const rolloutPath = 'scripts/migrations/references/central-337-rollout-review.json';
 const customerWorker = 'workers/central-customers.js';
@@ -33,13 +34,13 @@ test('the original historical contract, manifest, and M44 candidates remain byte
   for (const [path, hash] of Object.entries(originalPins)) assert.equal(sha256Text(read(path)), hash, path);
 });
 
-test('the immutable schema snapshot retains its hash and exact prefix before the additive M45, M46 and M50 bootstrap', () => {
+test('the immutable schema snapshot retains its hash and exact prefix before the additive M45, M46, M50 and M49 bootstrap', () => {
   const historical = read(ORGANIZATION_SCHEMA_SNAPSHOT.path), current = read('schema.sql');
   assert.equal(sha256Text(historical), '7016dbc64d6502af557bc9fd5cab9cc2be71770a1d56ff74d5c88219d61026fc');
   assert.equal(current.slice(0, historical.length), historical);
   assert.equal(current.slice(historical.length).trim(), ('-- Operation audit journal (migration 0045).\n' +
     read('migrations/0045_operation_audit_frames.sql') + '\n\n' + read('migrations/0046_roadmap_governance.sql') +
-    '\n\n' + read('migrations/0050_ticket_request_intake.sql')).trim());
+    '\n\n' + read('migrations/0050_ticket_request_intake.sql') + '\n' + read('migrations/0049_project_trash.sql')).trim());
   for (const [marker, hash] of [
     ['-- Organization management (migration 0042)', '870ca4640ca9e5d21b9515ddc7a60a67b0e56b178988c0428317f86d56e7841a'],
     ['-- Organization permanent deletion (migration 0044)', '4e7cddb23a4666624120d22dbff0fe81912710b9cc740d6773c490dc49c875c9'],
@@ -159,16 +160,21 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   for (const path of current.runtimeSources) assert.ok(deployed.includes(path), path);
   const previousRoots = review.additionalRoots.filter(path => path !== customerWorker);
   const previousModules = closure([...current.runtimeRoots, ...previousRoots], read);
-  assert.equal(previousModules.length, 150);
+  assert.equal(previousModules.length, 154);
   assert.deepEqual(deployed.filter(path => !previousModules.includes(path)), [customerWorker]);
-  assert.equal(deployed.length, 151);
+  assert.equal(deployed.length, 155);
   assert.ok(deployed.includes('workers/central-337-pilot.js'));
   assert.ok(deployed.includes('functions/_lib/central-337-pilot.js'));
-  assert.equal(Object.keys(active).length, 163);
-  assert.equal(runtime.review, 'central-337-order-7');
+  assert.equal(Object.keys(active).length, 167);
+  assert.equal(runtime.review, 'central-337-order-8');
   assert.equal(runtime.parentReviewSha256, review.supersedes.sha256);
-  assert.equal(runtime.reviewSha256, sha256Text(read(viewPath)));
+  assert.equal(runtime.reviewSha256, sha256Text(read(trashPath)));
   assert.deepEqual(review.supersedes, {
+    review: 'central-337-order-7',
+    sha256: 'd356901fcf6bd91023c8ba600209716148aa9261d78092df8c1ceeadca42de99',
+    previousEvidenceAndApprovalReusable: false,
+  });
+  assert.deepEqual(JSON.parse(read(viewPath)).supersedes, {
     review: 'central-337-order-6',
     sha256: 'f193540e63e8b3f7c1b801dbdbff7d38cf723f3a31aff066f7441d8ff7583dcc',
     previousEvidenceAndApprovalReusable: false,
@@ -192,7 +198,7 @@ test('Central review rejects isolated drift in each historical and active input 
   const {contract, runtime, active} = verifiedDeletionSources(read);
   const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
     'scripts/migrations/references/central-337-mode.txt', 'scripts/migrations/references/central-337-pilot-review.json',
-    preferencePath, rolloutPath, viewPath, ...Object.keys(active),
+    preferencePath, rolloutPath, viewPath, trashPath, ...Object.keys(active),
     ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
   for (const source of paths) {
     assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
@@ -247,6 +253,11 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
   const preference = JSON.parse(read(preferencePath));
   const rollout = JSON.parse(read(rolloutPath));
   const view = JSON.parse(read(viewPath));
+  const trash = JSON.parse(read(trashPath));
+  assert.equal(trash.supersedes.sha256, sha256Text(read(viewPath)));
+  assert.equal(trash.operationalApproval, false);
+  assert.deepEqual(Object.keys(trash.additions), ['project-file-protection', 'project-trash-visibility',
+    'project-trash-write-guard', 'visible-projects'].map(name => 'functions/_lib/'+name+'.js'));
   assert.equal(view.operationalApproval, false);
   assert.equal(view.productBase, '99f9d8b54cd73e2e7db41a7137cd324de129347b');
   assert.equal(view.supersedes.sha256, sha256Text(read(rolloutPath)));
@@ -292,7 +303,10 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
       assert.equal(current.from, order6);
       assert.notEqual(current.from, current.to);
     }
-    assert.equal(active[path], current?.to ?? order6, path);
+    const order7 = current?.to ?? order6;
+    const change = trash.replacements[path];
+    if (change) assert.equal(change.from, order7, path);
+    assert.equal(active[path], change?.to ?? order7, path);
   }
   assert.deepEqual(Object.keys(rollout.serviceByMode), ['publish', 'suspend']);
   for (const mode of ['publish', 'suspend']) {

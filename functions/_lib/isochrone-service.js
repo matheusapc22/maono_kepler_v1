@@ -6,7 +6,7 @@ import {
 import {
   getActiveOrganizationId,
   getAuthorizedProject,
-} from "./projects.js";
+} from "./visible-projects.js";
 import { getMapPanelFeatures } from "./map-panel-service.js";
 
 const GEOAPIFY_ISOLINE_URL =

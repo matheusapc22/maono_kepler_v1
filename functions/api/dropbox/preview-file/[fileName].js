@@ -1,3 +1,4 @@
+import { assertDropboxFileVisible } from "../../../_lib/project-file-protection.js";
 import { errorResponse, methodNotAllowed } from "../../../_lib/http.js";
 import { requireSession } from "../../../_lib/auth.js";
 import { downloadDropboxTextFile } from "../../../_lib/dropbox.js";
@@ -36,7 +37,9 @@ export async function onRequest(context) {
     if (isProjectInternalFile(fileName)) {
       return errorResponse("Arquivo não encontrado.", 404, "DROPBOX_PATH_NOT_FOUND");
     }
+    await assertDropboxFileVisible(env, rootPath, fileName);
     const text = await downloadDropboxTextFile(env, rootPath, fileName);
+    await assertDropboxFileVisible(env, rootPath, fileName);
 
     return new Response(text, {
       status: 200,

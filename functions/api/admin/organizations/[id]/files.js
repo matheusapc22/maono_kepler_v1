@@ -1,3 +1,4 @@
+import { visibleFileSql, visibleDropboxEntries } from "../../../../_lib/project-file-protection.js";
 import {
   errorResponse,
   errorResponseFromError,
@@ -143,7 +144,7 @@ async function listOrganizationFiles(env, organizationId) {
       projects.active AS project_active
      FROM organization_files
      LEFT JOIN projects ON projects.organization_file_id = organization_files.id
-     WHERE organization_files.organization_id = ?
+     WHERE organization_files.organization_id = ?${visibleFileSql(env)}
      ORDER BY
       organization_files.active DESC,
       organization_files.file_type ASC,
@@ -317,7 +318,7 @@ export async function onRequest(context) {
           storage: publicOrganizationStorageReadiness(storage),
         },
         files: files.map(publicOrganizationFile),
-        dropboxEntries: (dropbox.entries || []).filter(visibleDropboxEntry).map(publicAdminDropboxEntry),
+        dropboxEntries: (await visibleDropboxEntries(env, dropbox.entries?.filter(visibleDropboxEntry) || [])).map(publicAdminDropboxEntry),
       });
     }
 

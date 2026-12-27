@@ -1,3 +1,5 @@
+import { visibleProjectSql, visibilityDb, versionColumn, visibleRow, projectUnavailable } from "./project-trash-visibility.js";
+import { writeFence } from "./project-trash-write-guard.js";
 import {
   getActiveOrganizationId,
   PROJECT_PUBLICATION_SQL,
@@ -141,7 +143,7 @@ export function recentProjectExpiry(project) {
 
 async function listFavoriteIdsForUser(env, userId) {
   try {
-    const { results, success } = await env.DB.prepare(
+    const { results, success } = await visibilityDb(env).prepare(
       `SELECT project_id
        FROM favorite_projects
        WHERE user_id = ?`,
@@ -173,7 +175,7 @@ async function withMetadataAccess(env, user, projects, favoriteIds) {
     all = false;
     try {
       // Same scopes and expiry checks as hasScopedProjectPersistencePermission.
-      const { results } = await env.DB.prepare(`
+      const { results } = await visibilityDb(env).prepare(`
         SELECT organization_id, project_id, expires_at FROM user_permissions
         WHERE user_id = ? AND permission = 'project.edit' AND active = 1
           AND (expires_at IS NULL OR expires_at > ?)
@@ -215,7 +217,7 @@ async function readCatalogRows(env, query, bindings, revisionOnly) {
   const sql = revisionOnly
     ? `SELECT json_array(${REVISION_FIELDS.join(",")}) AS payload FROM (${query})`
     : query;
-  const { results, success } = await env.DB.prepare(sql).bind(...bindings).all();
+  const { results, success } = await visibilityDb(env).prepare(sql).bind(...bindings).all();
   if (success === false || !Array.isArray(results)) throw new Error("Incomplete project list");
   if (!revisionOnly) return results;
   return results.map(({ payload }) => {
@@ -263,7 +265,7 @@ export async function listProjectsForActiveOrganization(env, user, { revisionOnl
          ON organizations.id = projects.organization_id
         AND organizations.active = 1
        ${ACTOR_JOINS}
-       WHERE ${PROJECT_PUBLICATION_SQL}
+       WHERE ${PROJECT_PUBLICATION_SQL}${visibleProjectSql(env)}
          AND projects.organization_id = ?
        ORDER BY projects.updated_at DESC, projects.name ASC`,
       [activeOrganizationId], revisionOnly,
@@ -286,7 +288,7 @@ export async function listProjectsForActiveOrganization(env, user, { revisionOnl
       AND organization_users.user_id = user_projects.user_id
      ${ACTOR_JOINS}
      WHERE user_projects.user_id = ?
-       AND ${PROJECT_PUBLICATION_SQL}
+       AND ${PROJECT_PUBLICATION_SQL}${visibleProjectSql(env)}
        AND projects.organization_id = ?
      ORDER BY projects.updated_at DESC, projects.name ASC`,
     [user.id, activeOrganizationId], revisionOnly,
@@ -308,6 +310,11 @@ export async function listFavoriteProjectsForActiveOrganization(env, user) {
   );
 }
 
+function favoriteTarget(row, ids) {
+  const project = visibleRow(row) && publicSafeProject(row, ids);
+  return project ? { ...project, trashVersion: row.trash_version } : null;
+}
+
 export async function getAccessibleProjectBySlug(env, user, slug) {
   const normalizedSlug = String(slug || "").trim();
 
@@ -325,9 +332,9 @@ export async function getAccessibleProjectBySlug(env, user, slug) {
   const favoriteIds = await listFavoriteIdsForUser(env, user.id);
 
   if (role === "super_admin") {
-    const project = await env.DB.prepare(
+    const project = await visibilityDb(env).prepare(
       `SELECT
-        ${PUBLIC_PROJECT_COLUMNS},
+        ${PUBLIC_PROJECT_COLUMNS}, ${versionColumn(env)}
         ${await previewProjectSelect(env)},
         'owner' AS access_level
        FROM projects
@@ -343,12 +350,12 @@ export async function getAccessibleProjectBySlug(env, user, slug) {
       .bind(normalizedSlug, activeOrganizationId)
       .first();
 
-    return project ? publicSafeProject(project, favoriteIds) : null;
+    return favoriteTarget(project, favoriteIds);
   }
 
-  const project = await env.DB.prepare(
+  const project = await visibilityDb(env).prepare(
     `SELECT
-      ${PUBLIC_PROJECT_COLUMNS},
+      ${PUBLIC_PROJECT_COLUMNS}, ${versionColumn(env)}
         ${await previewProjectSelect(env)},
       user_projects.access_level
      FROM user_projects
@@ -369,7 +376,7 @@ export async function getAccessibleProjectBySlug(env, user, slug) {
     .bind(user.id, normalizedSlug, activeOrganizationId)
     .first();
 
-  return project ? publicSafeProject(project, favoriteIds) : null;
+  return favoriteTarget(project, favoriteIds);
 }
 
 export function canFavoriteProject(user, project) {
@@ -404,31 +411,44 @@ export function canCreateProject(user) {
   return false;
 }
 
-export async function markProjectFavorite(env, user, project) {
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO favorite_projects (user_id, project_id, created_at)
-     VALUES (?, ?, ?)`,
-  )
-    .bind(user.id, project.id, nowIso())
-    .run();
+async function setFavorite(env, user, target, favorite) {
+  const { trashVersion, ...project } = target;
+  const db = visibilityDb(env);
+  const fence = writeFence(env, project.id, trashVersion);
+  const insert = "INSERT OR IGNORE INTO favorite_projects (user_id, project_id, created_at)";
+  const remove = "DELETE FROM favorite_projects WHERE user_id = ? AND project_id = ?";
+  const args = [user.id, project.id];
+  if (favorite) args.push(nowIso());
 
-  return {
-    ...project,
-    favorite: true,
-  };
+  if (!fence.sql) {
+    await db.prepare(favorite ? `${insert} VALUES (?, ?, ?)` : remove).bind(...args).run();
+  } else {
+    // Check the same predicate in the mutation and in the atomic receipt.
+    // Zero affected rows alone cannot distinguish idempotence from revocation.
+    const supervisor = normalizeRole(user.role) === "super_admin";
+    const allowed = `SELECT 1 FROM projects
+      JOIN organizations o ON o.id = projects.organization_id AND o.active = 1
+      JOIN users u ON u.id = ? AND u.active = 1
+      WHERE projects.id = ? AND projects.organization_id = ? AND ${PROJECT_PUBLICATION_SQL}
+        AND ${supervisor ? "u.role = 'super_admin'" : `EXISTS (
+          SELECT 1 FROM user_projects up JOIN organization_users ou ON ou.user_id = up.user_id
+          WHERE up.project_id = projects.id AND up.user_id = u.id
+            AND ou.organization_id = projects.organization_id)`}${fence.sql}`;
+    const scope = [user.id, project.id, getActiveOrganizationId(user), ...fence.args];
+    const sql = favorite ? `${insert} SELECT ?, ?, ? WHERE` : `${remove} AND`;
+    const [, receipt] = await db.batch([
+      db.prepare(`${sql} EXISTS (${allowed})`).bind(...args, ...scope),
+      db.prepare(allowed).bind(...scope),
+    ]);
+    if (!receipt.results?.length) throw projectUnavailable();
+  }
+  return { ...project, favorite };
 }
 
-export async function unmarkProjectFavorite(env, user, project) {
-  await env.DB.prepare(
-    `DELETE FROM favorite_projects
-     WHERE user_id = ?
-       AND project_id = ?`,
-  )
-    .bind(user.id, project.id)
-    .run();
+export function markProjectFavorite(env, user, project) {
+  return setFavorite(env, user, project, true);
+}
 
-  return {
-    ...project,
-    favorite: false,
-  };
+export function unmarkProjectFavorite(env, user, project) {
+  return setFavorite(env, user, project, false);
 }

@@ -1,3 +1,4 @@
+import { UNLINKED_PROJECT_FILE_SQL } from "./project-file-protection.js";
 import { getDb } from "./organizations.js";
 import { isInternalOrganizationFile } from "./project-internal-files.js";
 import { requireDocumentFoldersSchema } from "./organization-file-folders.js";
@@ -86,6 +87,7 @@ export async function trashOrganizationFile(
           updated_at = ?
       WHERE id = ?
         AND organization_id = ?
+        AND ${UNLINKED_PROJECT_FILE_SQL}
         AND deleted_at IS NULL
         AND (active = 1 OR active IS NULL)
     `)

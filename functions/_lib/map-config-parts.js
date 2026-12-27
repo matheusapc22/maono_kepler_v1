@@ -64,7 +64,7 @@ async function readPart(env, project, part) {
 // A single-block Dropbox content_hash is SHA-256(SHA-256(bytes)). A successful
 // metadata lookup avoids both uploading and downloading an unchanged dataset.
 // The publication worker also reads back and validates the complete document.
-async function putImmutable(env, project, name, bytes, digest, pending = null) {
+async function putImmutable(env, project, name, bytes, digest, checkWrite, pending = null) {
   const root = project.dropbox_root_path;
   const contentHash = await dropboxContentHashFromBlockDigestsHex([digest]);
   async function verified(metadata) {
@@ -77,6 +77,9 @@ async function putImmutable(env, project, name, bytes, digest, pending = null) {
   }
   try { return await verified(await getDropboxMetadata(env, root, name)); }
   catch (error) { if (!missing(error)) throw error; }
+  // A metadata read can span an archive and restore. Check the original
+  // operation again before starting a session or committing a new object.
+  await checkWrite();
   if (pending) {
     // Bytes from an unvalidated document must never become visible files.
     // The local development adapter has no sessions and caps maps at 8 MiB.
@@ -101,9 +104,10 @@ async function putImmutable(env, project, name, bytes, digest, pending = null) {
   return verified(result);
 }
 
-async function finishPart(env, project, item) {
-  if (item.bytes) return putImmutable(env, project, item.name, item.bytes, item.digest);
+async function finishPart(env, project, item, checkWrite) {
+  if (item.bytes) return putImmutable(env, project, item.name, item.bytes, item.digest, checkWrite);
   const root = project.dropbox_root_path;
+  await checkWrite();
   let metadata;
   try {
     metadata = await finishLargeDropboxUploadSession(env, item.sessionId, item.size,
@@ -115,7 +119,7 @@ async function finishPart(env, project, item) {
   if (metadata?.content_hash !== item.contentHash || Number(metadata.size) !== item.size) throw integrity();
 }
 
-export function createMapConfigPartsWriter(env, project, baseRef, manifest) {
+export function createMapConfigPartsWriter(env, project, baseRef, manifest, checkWrite) {
   const name = manifestName(project, baseRef);
   const parts = [], boundaries = [], pending = [];
   const known = new Set();
@@ -142,7 +146,7 @@ export function createMapConfigPartsWriter(env, project, baseRef, manifest) {
       const digest = await dropboxContentHashBlockDigest(bytes);
       const sha256 = hex(digest);
       if (!known.has(sha256)) {
-        await putImmutable(env, project, partName(project, sha256), bytes, digest, validated ? null : pending);
+        await putImmutable(env, project, partName(project, sha256), bytes, digest, checkWrite, validated ? null : pending);
         known.add(sha256);
       }
       parts.push({ sha256, size: used });
@@ -176,7 +180,7 @@ export function createMapConfigPartsWriter(env, project, baseRef, manifest) {
 
   async function commit({ finalBlock, offset }) {
     validated = true;
-    for (const item of pending) await finishPart(env, project, item);
+    for (const item of pending) await finishPart(env, project, item, checkWrite);
     await block(finalBlock, offset);
     await flush();
     if (boundaries.length) throw integrity();
@@ -185,7 +189,7 @@ export function createMapConfigPartsWriter(env, project, baseRef, manifest) {
     }));
     if (bytes.length > MAX_MANIFEST) throw integrity();
     const digest = await dropboxContentHashBlockDigest(bytes);
-    const metadata = await putImmutable(env, project, name, bytes, digest);
+    const metadata = await putImmutable(env, project, name, bytes, digest, checkWrite);
     return { storageRef: baseRef + "/parts-v1/" + hex(digest), metadata };
   }
   return { boundary, block, commit };

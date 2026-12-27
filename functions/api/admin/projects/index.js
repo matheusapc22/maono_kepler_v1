@@ -1,3 +1,4 @@
+import { visibleProjectSql, visibilityDb } from "../../../_lib/project-trash-visibility.js";
 import {
   errorResponse,
   jsonResponse,
@@ -172,16 +173,17 @@ async function listAdminProjects(env, { organizationId = null } = {}) {
     ? `SELECT ${selectColumns}
       FROM projects
       ${joins}
-      WHERE projects.organization_id = ?
+      WHERE projects.organization_id = ?${visibleProjectSql(env)}
       GROUP BY projects.id
       ORDER BY projects.updated_at DESC, projects.name ASC`
     : `SELECT ${selectColumns}
       FROM projects
       ${joins}
+      WHERE 1=1${visibleProjectSql(env)}
       GROUP BY projects.id
       ORDER BY projects.updated_at DESC, projects.name ASC`;
 
-  const statement = env.DB.prepare(sql);
+  const statement = visibilityDb(env).prepare(sql);
   const result = scopedOrganizationId
     ? await statement.bind(scopedOrganizationId).all()
     : await statement.all();

@@ -1,3 +1,4 @@
+import { assertDropboxFileVisible } from "../../_lib/project-file-protection.js";
 import {
   errorResponse,
   jsonResponse,
@@ -189,7 +190,9 @@ export async function onRequest(context) {
     let text = "";
 
     try {
+      await assertDropboxFileVisible(env, rootPath, fileName);
       text = await downloadDropboxTextFile(env, rootPath, fileName);
+      await assertDropboxFileVisible(env, rootPath, fileName);
       validation.checks.fileExists = true;
     } catch (error) {
       if (isDropboxNotFound(error)) {

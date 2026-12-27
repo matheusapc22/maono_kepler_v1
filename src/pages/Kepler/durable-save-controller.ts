@@ -24,8 +24,8 @@ export async function runWithSaveStallNotice<T>({ operation, stallAfterMs = SAVE
   const timer = setTimeout(onStall, Math.max(1, stallAfterMs));
   try { return await operation(); } finally { clearTimeout(timer); }
 }
-export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug, config, expectedConfigRevision, editorSessionId, editGeneration, creation, transport, labTilesRemoved }: {
-  attempt: ClientSaveAttempt; scope: SaveScope; projectSlug: string; config: any; expectedConfigRevision: number;
+export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug, config, expectedConfigRevision, trashVersion, editorSessionId, editGeneration, creation, transport, labTilesRemoved }: {
+  attempt: ClientSaveAttempt; scope: SaveScope; projectSlug: string; config: any; expectedConfigRevision: number; trashVersion?: number;
   labTilesRemoved?: boolean; editorSessionId: string; editGeneration: number; creation?: DurableSaveSnapshot["creation"]; transport?: SerializedMapConfigTransport;
 }): Promise<DurableSaveSnapshot> {
   if (labTilesRemoved && (attempt.operation !== "update" || creation || !scope.projectId ||
@@ -46,6 +46,7 @@ export async function prepareProjectUpdateSnapshot({ attempt, scope, projectSlug
       schemaName: "legacy-kepler", schemaVersion: 1, configVersion: String(config?.version || "").slice(0, 80), datasetCount: Array.isArray(config?.datasets) ? config.datasets.length : 0,
       ...(labTilesRemoved ? { labTilesRemoved: true as const } : {}),
       ...(attempt.operation === "update" && config?.maono?.labTiles?.version === 1 ? { labTilesVersion: 1 as const } : {}),
+      ...(trashVersion !== undefined ? { trashVersion } : {}),
       ...(creation ? { creationKey: creation.idempotencyKey } : {}),
     },
     serialized: { ...serialized, body }, editorSessionId, editGeneration, createdAt: Date.now(), expiresAt: Date.now() + LOCAL_SAVE_RETENTION_MS, localState: "pending", ...(creation ? { creation } : {}),

@@ -1,3 +1,4 @@
+import { restoreProjectTrashVisibility } from './helpers/project-trash-visibility-preservation.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -10,14 +11,15 @@ for (const [path, expected] of Object.entries(projectsSession.baseHashes)) {
     const restored = restoreProjectsSession(path, source);
     assert.equal(createHash('sha256').update(restored).digest('hex'), expected);
     assert.equal(restoreProjectsSession(path, source + '// unrelated drift'), restored + '// unrelated drift');
+    const sessionSource = restoreProjectTrashVisibility(path, source);
     for (const { after } of projectsSession.changes[path]) {
-      const changed = source.replace(after, '/* missing edit */');
+      const changed = sessionSource.replace(after, '/* missing edit */');
       if (projectsSession.changes[path].length > 1) {
         assert.throws(() => restoreProjectsSession(path, changed), /exact projects session change/);
       } else {
         assert.notEqual(createHash('sha256').update(restoreProjectsSession(path, changed)).digest('hex'), expected);
       }
-      assert.throws(() => restoreProjectsSession(path, source + after), /exact projects session change/);
+      assert.throws(() => restoreProjectsSession(path, sessionSource + after), /exact projects session change/);
     }
   });
 }

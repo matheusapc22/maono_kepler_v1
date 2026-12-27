@@ -2,6 +2,7 @@
 export const PREVIEW_RENDERER_VERSION = "maono-png-v2";
 export type PreviewIdentity = {
   operationId: string;
+  trashVersion?: number;
   saveOperationId: string;
   organizationId: string;
   projectId: string;
@@ -19,6 +20,7 @@ export type PreviewManifest = PreviewIdentity & {
 export type PreviewOperationState = "WAITING_CAPTURE" | "RECEIVING" | "PAYLOAD_STORED" | "PROCESSING" | "RETRY_WAIT" | "READY" | "FAILED_FINAL" | "SUPERSEDED";
 export type PreviewReceipt = {
   operationId: string;
+  trashVersion?: number;
   saveOperationId: string;
   organizationId: number | string;
   projectId: number | string;
@@ -39,6 +41,7 @@ export type PreviewOperation = {
 export function previewReceiptMatches(manifest: PreviewManifest, receipt: PreviewReceipt | null | undefined) {
   return Boolean(receipt && receipt.operationId === manifest.operationId && receipt.saveOperationId === manifest.saveOperationId &&
     String(receipt.organizationId) === manifest.organizationId && String(receipt.projectId) === manifest.projectId &&
+    (receipt.trashVersion ?? 0) === (manifest.trashVersion ?? 0) &&
     receipt.revision === manifest.revision && receipt.configChecksum === manifest.configChecksum &&
     receipt.imageChecksum === manifest.imageChecksum && receipt.sizeBytes === manifest.sizeBytes && receipt.artifactId);
 }

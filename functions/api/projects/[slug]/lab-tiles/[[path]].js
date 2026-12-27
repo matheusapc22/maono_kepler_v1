@@ -92,6 +92,13 @@ export async function onRequest({env,request,params}) {
     const revision=response.headers.get("x-dataset-revision");
     if (revision!==IBGE_PILOT.revision) { await response.body?.cancel(); return denied(502); }
     const data=await bounded(response,xyz?4194304:2097152);
+    if (decision.trashVersion !== undefined) {
+      // The remote dataset request may have outlived the original grant.
+      const current=await authorizeLabProject(env,request,slug);
+      if (current.status!==200 || current.trashVersion!==decision.trashVersion ||
+          current.scope?.session!==decision.scope.session || current.scope?.actor!==decision.scope.actor ||
+          current.scope?.project!==decision.scope.project || current.scope?.org!==decision.scope.org) return denied(404);
+    }
     const headers={...noStore,"X-Dataset-Revision":revision};
     if (xyz) {
       const count=response.headers.get("x-feature-count");

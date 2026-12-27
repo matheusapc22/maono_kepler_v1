@@ -429,6 +429,7 @@ async function requestMapContext(
     capabilities,
     project,
     organization,
+    ...(Number.isSafeInteger(context.trashVersion) ? { trashVersion: context.trashVersion } : {}),
     version: Number.isFinite(Number(context.version))
       ? Number(context.version)
       : undefined,

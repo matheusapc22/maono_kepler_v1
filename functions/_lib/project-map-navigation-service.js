@@ -1,9 +1,10 @@
+import { projectWriteContext } from "./project-trash-write-guard.js";
 import { requireSession } from "./auth.js";
 import { can, recordAuditLog } from "./permissions.js";
 import {
   getAuthorizedProject,
   publicProject,
-} from "./projects.js";
+} from "./visible-projects.js";
 import {
   buildMapCapabilities,
   getMapPanelFeatures,
@@ -386,6 +387,7 @@ export async function resolveCanonicalExistingProjectMapNavigation(
     project: publicProject(project),
     organization: await getSafeOrganization(env, project.organization_id),
     version: Number(project.config_revision || 0),
+    ...(await projectWriteContext(env, project.id)),
     features,
   };
 }

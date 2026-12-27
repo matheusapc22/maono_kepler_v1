@@ -3,7 +3,7 @@ import {resolveChangeProjectContext} from './change-project-context.js';
 import { requireSession } from "./auth.js";
 import { getDb } from "./organizations.js";
 import { can, recordAuditLog } from "./permissions.js";
-import { getAuthorizedProject } from "./projects.js";
+import { getAuthorizedProject } from "./visible-projects.js";
 import {
   PROJECT_MAP_ROUTE_MODES,
   resolveEffectiveProjectMapRoute,

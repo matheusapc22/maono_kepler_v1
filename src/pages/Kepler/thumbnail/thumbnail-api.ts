@@ -59,7 +59,7 @@ export async function requestPreview(slug: string, suffix: string, init: Request
     const code = String(data?.error?.code || data?.operation?.errorCode || data?.code || "PROJECT_THUMBNAIL_REQUEST_FAILED");
     throw new ProjectThumbnailRequestError("Não foi possível processar a prévia do projeto.", { status: response.status, code,
       retryable: [408, 429].includes(response.status) || response.status >= 500 || (response.status === 409 && code === "PROJECT_PREVIEW_UPLOAD_BUSY"),
-      stale: response.status === 409 && /STALE|SUPERSEDED/.test(code), retryAfterMs: retryAfterMilliseconds(response.headers.get("Retry-After")) });
+      stale: response.status === 409 && /STALE|SUPERSEDED|PROJECT_TRASH_VERSION_CONFLICT/.test(code), retryAfterMs: retryAfterMilliseconds(response.headers.get("Retry-After")) });
   }
   return data;
   };

@@ -1,10 +1,11 @@
 import { labRequest, labOrganization } from "./lab-tiles-environment.js";
 import { authorizeLabProject } from "./lab-tiles-catalog.js";
+import { assertOperationVersion } from "./project-trash-write-guard.js";
 import {createSaveTrace} from "./save-observability.js";
 import {getOrCreateCorrelationId} from "./maono-error.js";
 import { requireSession } from "./auth.js";
 import { can } from "./permissions.js";
-import { getAuthorizedProject, getActiveOrganizationId, publicProject } from "./projects.js";
+import { getAuthorizedProject, getActiveOrganizationId, publicProject } from "./visible-projects.js";
 import { getProjectLifecycleRow, publicProjectLifecycle } from "./project-lifecycle.js";
 import { assertProjectPersistenceRoute } from "./project-map-route-policy.js";
 import { authorizeProjectCreation, hasProjectCreationContext } from "./project-creation-reservation.js";
@@ -46,7 +47,7 @@ async function authorizedContext(env,request,slug,{write=false}={}) {
     creation=await authorizeProjectCreation(env,request,user,slug);
     project=creation.project;
   } else {
-    project=await getAuthorizedProject(env,user,slug);
+    project=await getAuthorizedProject(env,user,slug,{durableWrite:write});
     if (!project) throw httpError("Projeto não encontrado.",404,"PROJECT_NOT_FOUND");
     const lifecycle=await getProjectLifecycleRow(env,{projectId:project.id,organizationId:project.organization_id});
     project={...project,...lifecycle};
@@ -68,6 +69,7 @@ async function requireLabSession(env, request, user, project) {
 }
 
 async function responseFor(env,operation,project,deployment,status=200) {
+  await assertOperationVersion(env, operation);
   const current=await getProjectLifecycleRow(env,{projectId:project.id,organizationId:project.organization_id});
   const head={...project,...current};
   const result=publicProjectSaveOperation(operation,head);
@@ -114,13 +116,13 @@ export async function handleProjectSaveOperation(context,action) {
       operation=await registerProjectSaveOperation(env,{
         ...scope,actor:user,project,operationId:input.operationId,
         kind:creation ? "create" : "update",
-        expectedConfigRevision:input.expectedConfigRevision,
+        expectedConfigRevision:input.expectedConfigRevision, trashVersion:input.trashVersion,
         manifest:{checksumAlgorithm:input.checksumAlgorithm,checksum:input.contentHash,sizeBytes:input.payloadBytes,
           serializationVersion:input.serializationVersion,schemaName:input.schemaName,schemaVersion:input.schemaVersion,
           configVersion:input.configVersion,datasetCount:input.datasetCount,contentType:"application/json; charset=utf-8"},
         domain:creation ? {reservationId:project.reservation_id || project.organization_file_id,quotaReservationId:creation.quotaReservationId,creationKey:creation.idempotencyKey}:lab ? {labTilesVersion:1}:removal ? {labTilesRemoved:true}:null,
       });
-      return responseFor(env,operation,project,deployment,201);
+      return await responseFor(env,operation,project,deployment,201);
     }
     const operationId=decodeRouteParameter(params?.operationId,"PROJECT_SAVE_OPERATION_ID_INVALID");
     // Match registration's identifier grammar, including its length bound.
@@ -134,14 +136,14 @@ export async function handleProjectSaveOperation(context,action) {
       else if (env.MAONO_RUNTIME_ENV !== "local" && !labOrganization(labRequest(env,request),project.organization_id))
         throw httpError("Consulta indisponível.",403,"LAB_PROJECT_DENIED");
     }
-    if (action==="status") return responseFor(env,operation,project,deployment);
-    if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return responseFor(env,operation,project,deployment);
-    if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return responseFor(env,operation,project,deployment,202);
+    if (action==="status") return await responseFor(env,operation,project,deployment);
+    if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return await responseFor(env,operation,project,deployment);
+    if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return await responseFor(env,operation,project,deployment,202);
     const contentType=String(request.headers.get("content-type") || "").toLowerCase();
     if (!contentType.startsWith("application/json") && !contentType.startsWith("application/vnd.maono.map-config+json")) throw httpError("Envie os bytes JSON do mapa.",415,"SAVE_PAYLOAD_CONTENT_TYPE_INVALID");
     operation=await acquireProjectSaveUpload(env,{operation});
-    if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return responseFor(env,operation,project,deployment);
-    if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return responseFor(env,operation,project,deployment,202);
+    if (["PUBLISHED","CONFLICT","FAILED_FINAL"].includes(operation.state)) return await responseFor(env,operation,project,deployment);
+    if (["PAYLOAD_STORED","PROCESSING","RETRY_WAIT"].includes(operation.state)) return await responseFor(env,operation,project,deployment,202);
     const repository=resolveMapConfigRepository(env);
     let artifact;
     try { artifact=await trace.stage("WRITE",()=>repository.uploadOperationPayload({project,operation,body:request.body})); }
@@ -156,6 +158,6 @@ export async function handleProjectSaveOperation(context,action) {
       console.warn("[Maono save] immediate processor deferred",{operationId:operation.operation_id,code:error?.code || "SAVE_PROCESS_DEFERRED"});
       operation=await getProjectSaveOperation(env,{...scope,operationId:operation.operation_id}) || operation;
     }
-    return responseFor(env,operation,project,deployment,operation.state==="PUBLISHED" ? 200:202);
+    return await responseFor(env,operation,project,deployment,operation.state==="PUBLISHED" ? 200:202);
   } catch(error) { trace.fail(error); return errorResponseFromError(error,{headers:trace.responseHeaders()}); }
 }

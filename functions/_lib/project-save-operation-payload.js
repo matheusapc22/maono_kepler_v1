@@ -1,3 +1,4 @@
+import { assertOperationVersion } from "./project-trash-write-guard.js";
 import { downloadDropboxBinaryFile, ensureDropboxFolder, getDropboxMetadata, uploadDropboxBinaryFile } from "./dropbox.js";
 import { dropboxContentHashBlockDigest, dropboxContentHashFromBlockDigestsHex } from "./dropbox-content-hash.js";
 import { DROPBOX_STREAM_BLOCK_BYTES, appendLargeDropboxUploadSession, finishLargeDropboxUploadSession, startLargeDropboxUploadSession } from "./dropbox-large-upload.js";
@@ -156,8 +157,9 @@ async function waitForRetry(error) {
   if (!Number.isFinite(delay) || delay < 0 || delay > 5000) return false;
   await new Promise(resolve => setTimeout(resolve, delay)); return true;
 }
-async function appendBlock(env, sessionId, offset, block) {
+async function appendBlock(env, operation, sessionId, offset, block) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assertOperationVersion(env, operation);
     try { await appendLargeDropboxUploadSession(env, sessionId, offset, block); return; }
     catch (error) {
       if (error?.code === "DROPBOX_UPLOAD_SESSION_OFFSET_CONFLICT" && Number(error?.details?.correctOffset) === offset + block.byteLength) return;
@@ -171,8 +173,9 @@ async function reconcileFinishMetadata(env, project, fileName, manifest) {
     metadataIntegrity(metadata, manifest); return metadata;
   } catch (error) { if (notFound(error)) return null; throw error; }
 }
-async function finishSession(env, { project, sessionId, fileName, finalBlock, offset, manifest }) {
+async function finishSession(env, { operation, project, sessionId, fileName, finalBlock, offset, manifest }) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assertOperationVersion(env, operation);
     try {
       const metadata = await finishLargeDropboxUploadSession(env, sessionId, offset, project.dropbox_root_path, fileName, finalBlock, { writeMode: "create" });
       metadataIntegrity(metadata, manifest); return metadata;
@@ -187,6 +190,7 @@ async function finishSession(env, { project, sessionId, fileName, finalBlock, of
 }
 
 export async function uploadProjectSaveOperationPayload(env, { project, operation, body }) {
+  await assertOperationVersion(env, operation);
   const manifest = manifestOf(operation);
   const storageRef = createProjectSaveOperationStorageRef({ project, operation });
   const fileName = resolveMapConfigStorageFileName({ project, storageRef });
@@ -195,12 +199,13 @@ export async function uploadProjectSaveOperationPayload(env, { project, operatio
     try { await body?.cancel?.(); } catch { /* A receipt does not depend on downstream cancellation. */ }
     return existing;
   }
+  await assertOperationVersion(env, operation);
   await ensureDropboxFolder(env, project.dropbox_root_path);
   if (isLocalStorageMode(env) && manifest.sizeBytes > LARGE_CONFIG_THRESHOLD_BYTES) {
     throw saveError("O storage local de blobs não suporta mapas grandes; use o adaptador Dropbox.", 413, "PROJECT_CONFIG_LOCAL_STREAM_UNSUPPORTED");
   }
   if (operation.stage === "UPLOAD_PARTS_V1") {
-    const writer = createMapConfigPartsWriter(env, project, storageRef, manifest);
+    const writer = createMapConfigPartsWriter(env, project, storageRef, manifest, () => assertOperationVersion(env, operation));
     const result = await validateProjectSavePayloadStream(body, manifest, writer.block, writer.boundary);
     const committed = await writer.commit(result);
     // The logical hash is the hash of the original JSON, not the index.
@@ -215,14 +220,16 @@ export async function uploadProjectSaveOperationPayload(env, { project, operatio
     const bytes = new Uint8Array(manifest.sizeBytes);
     const result = await validateProjectSavePayloadStream(body, manifest, (block, offset) => { bytes.set(block, offset); });
     bytes.set(result.finalBlock, result.offset);
+    await assertOperationVersion(env, operation);
     try { await uploadDropboxBinaryFile(env, project.dropbox_root_path, fileName, bytes, LARGE_CONFIG_CONTENT_TYPE, { writeMode: "create" }); }
     catch (error) { if (error?.code !== "LOCAL_STORAGE_PATH_CONFLICT") throw error; }
     return verifyStoredProjectSaveOperation(env, { project, operation });
   }
+  await assertOperationVersion(env, operation);
   const started = await startLargeDropboxUploadSession(env);
   const sessionId = String(started?.session_id || "");
   if (!sessionId) throw saveError("Sessão Dropbox inválida.", 502, "DROPBOX_UPLOAD_SESSION_FAILED");
-  const result = await validateProjectSavePayloadStream(body, manifest, (block, offset) => appendBlock(env, sessionId, offset, block));
-  const metadata = await finishSession(env, { project, sessionId, fileName, manifest, ...result });
+  const result = await validateProjectSavePayloadStream(body, manifest, (block, offset) => appendBlock(env, operation, sessionId, offset, block));
+  const metadata = await finishSession(env, { operation, project, sessionId, fileName, manifest, ...result });
   return artifactOf(env, manifest, storageRef, metadata, { idempotent: false });
 }

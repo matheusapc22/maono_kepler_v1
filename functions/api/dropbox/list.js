@@ -1,3 +1,4 @@
+import { visibleDropboxEntries } from "../../_lib/project-file-protection.js";
 import { errorResponse, jsonResponse, methodNotAllowed } from "../../_lib/http.js";
 import { requireSession } from "../../_lib/auth.js";
 import { listDropboxFolderAll } from "../../_lib/dropbox.js";
@@ -24,7 +25,7 @@ export async function onRequest(context) {
     return jsonResponse({
       ok: true,
       path,
-      entries: (result.entries || []).filter(visibleDropboxEntry).map((entry) => ({
+      entries: (await visibleDropboxEntries(env, result.entries?.filter(visibleDropboxEntry) || [])).map((entry) => ({
         tag: entry[".tag"],
         name: entry.name,
         pathLower: entry.path_lower,

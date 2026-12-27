@@ -1,3 +1,4 @@
+import { restoreProjectTrashVisibility } from './project-trash-visibility-preservation.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -6,6 +7,7 @@ import { readFileSync } from 'node:fs';
 export const projectsSession = JSON.parse(readFileSync(new URL('../fixtures/projects-session.json', import.meta.url), 'utf8'));
 assert.equal(projectsSession.base, 'd0c9813a2d0fa3f6f19375ee4eb21f4dc389dd9b');
 export function restoreProjectsSession(path, source) {
+  source = restoreProjectTrashVisibility(path, source);
   const changes = projectsSession.changes[path];
   if (!changes) return source;
   source = source.replace(/\r\n/g, '\n');
