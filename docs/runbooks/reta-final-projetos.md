@@ -21,7 +21,7 @@ Ao restaurar, o servidor confere o arquivo publicado, a revisão e o vínculo. N
 
 ## Sequência controlada de publicação
 
-1. Revisar a PR consolidada e o CI na base do produto. Obter autorização de merge separada. Manter as chaves abaixo desligadas. A proteção de exclusão legada é independente. O marcador de commit pede ao Pages que omita o Preview.
+1. A [PR #353](https://github.com/matheusapc22/maono_kepler_v1/pull/353) foi integrada em 27/12/2026 no [commit 6acd06e2](https://github.com/matheusapc22/maono_kepler_v1/commit/6acd06e23979733651df97b72bfd72fb57d5d1a5). A árvore de produto é idêntica à revisão `2f505938`, com 32/32 fluxos aprovados no GitHub. O merge usou o marcador `[CF-Pages-Skip]`. A autorização cobriu apenas a integração da #353. Manter as chaves desligadas. A proteção de exclusão legada é independente.
 2. Com autorização para a operação de produção, conferir o SHA integrado e seguir [AGENTS.md](../../AGENTS.md). Usar o operador protegido `production-d1-migration-operator.yml` a partir de `main`, ambiente `production-d1-migrations`, modo `audit`. D1 `maono_maps`, UUID `5bc4dc32-f3bd-4c92-bbd1-cbda63e467db`. Conferir 0044 e o ledger completo pelos nomes, inclusive 0047/0048 e os dois arquivos 0050. Não renumerar, presumir instalação nem aplicar pendências em bloco.
 3. M-01 é `0049_project_trash.sql`, SHA-256 `4931092339fb4c09af5c748d07ecea2a579d451438113b8e7475869cb7baf4b5`. **Migration pendente de confirmação em produção.** Apresentar relatório, identidade, SHA Git, hash SQL, risco, pendências e digest, integridade, bookmark Time Travel e texto de aprovação. Parar. Só após autorização humana específica para o hash vigente, executar o modo `apply` isolado. Divergência exige nova auditoria. Verificar ledger, data, `quick_check`, `foreign_key_check`, objetos e bookmark. Parar novamente.
 4. Coordenar publicação autorizada do cliente, Pages e Workers de salvamento e miniaturas. Antes do primeiro evento, confirmar M-01, ligar `PROJECT_TRASH_WRITE_GUARD_V1=true` nos três serviços autorizados e conferir versões, filas antigas e expiração ou revogação de links temporários. Manter as proteções de escrita de Preview.
@@ -35,7 +35,7 @@ O controle local de RF-04/05 está em `tests/project-trash-admin.test.mjs`. A pr
 
 ## RF-08 a RF-12 • Exclusão permanente
 
-A entrega definitiva depende da [PR #353](https://github.com/matheusapc22/maono_kepler_v1/pull/353). Revisar apenas o incremento na branch empilhada. Depois da integração da #353, reconciliar a base com `mano_kepler_v1`, confirmar a numeração e verificar o CI aplicável ao produto. Não integrar na branch de trabalho da #353.
+A [PR #354](https://github.com/matheusapc22/maono_kepler_v1/pull/354) foi direcionada para `mano_kepler_v1` após o merge da #353. Os 8/8 fluxos em `cef7b9ed` pertencem à base anterior. Os três arquivos da correção final de favoritos e RF-20 não fazem parte dos 23 arquivos da #354. Conferir o CI do incremento sobre o produto e obter autorização própria para o merge. A auditoria, a aplicação da 0053 e a liberação continuam separadas.
 
 ### Instalação e habilitação separadas
 
