@@ -43,3 +43,6 @@
 .project-trash-form { overflow-wrap: anywhere; }
 .project-trash-form strong { white-space: pre-wrap; }
 .project-trash-form input { font-size: 16px; }
+.project-trash-dependencies { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px 20px; margin: 0; }
+.project-trash-dependencies div { display: flex; gap: 8px; justify-content: space-between; border-bottom: 1px solid var(--aog-border); padding-bottom: 4px; }
+.project-trash-dependencies dd { margin: 0; font-variant-numeric: tabular-nums; }

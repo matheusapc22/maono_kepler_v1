@@ -29,7 +29,7 @@ test('RF-02 local D1 • M-01 upgrade and guarded journal', { timeout: 120000 },
   await setup(migration);
   await t.test('LT-01 / LT-15 • clean bootstrap equals upgrade, partial catalog detected', async (sub) => {
     const clean = await localTrashD1(sub);
-    await clean.setup(schemaMigration('0049_project_trash.sql').schema);
+    await clean.setup(schemaMigration('0053_project_permanent_deletion.sql').before);
     const upgraded = await snapshot(db);
     assert.ok(upgraded.some((row) => row.type === 'view' && row.name === 'project_trash'));
     assert.deepEqual(await snapshot(clean.db), upgraded);

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { isApiError } from "../../../lib/error-contract";
 import { formatMetadataDate } from "../../Projects/components/project-date";
 import { Dialog, Notice } from "../organizations/OrganizationDialogs";
-import { confirmSelection, sendTransition, type Confirmation, type Selection, type useProjectTrash } from "./project-trash";
+import { confirmSelection, sendTransition, type Confirmation, type Selection, type TrashItem, type useProjectTrash } from "./project-trash";
+import ProjectDeletionDialog from "./ProjectDeletionDialog";
 
 type Trash = ReturnType<typeof useProjectTrash>;
 
@@ -92,6 +93,13 @@ export default function ProjectTrash({ trash, organizationName }: { trash: Trash
   const { inventory, target, select, failed, message, reload, finish } = trash;
   const result = useRef<HTMLParagraphElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [deletion, setDeletion] = useState<TrashItem | null>(null);
+
+  function complete(notice: string) {
+    setDeletion(null);
+    finish(notice);
+    requestAnimationFrame(() => (result.current ?? document.getElementById("admin-projects-title"))?.focus());
+  }
 
   return <>
     {message && <p role="status" tabIndex={-1} ref={result} className="admin-projects-context">{message}</p>}
@@ -104,15 +112,20 @@ export default function ProjectTrash({ trash, organizationName }: { trash: Trash
           <div><strong>{item.name}</strong> #{item.projectId}
             <span className="admin-projects-secondary">Movido em {formatMetadataDate(item.trashedAt)} · Versão {item.trashVersion}</span>
           </div>
-          {inventory.canRestore && <button type="button" className="mm-btn" aria-haspopup="dialog"
-            onClick={() => select({ ...item, action: "restore" })}>Restaurar<span className="admin-projects-sr-only"> {item.name} #{item.projectId}</span></button>}
+          <div className="admin-projects-filter-actions">
+            {!item.deletionStatus && inventory.canRestore && <button type="button" className="mm-btn" aria-haspopup="dialog"
+              onClick={() => select({ ...item, action: "restore" })}>Restaurar<span className="admin-projects-sr-only"> {item.name} #{item.projectId}</span></button>}
+            {(item.deletionStatus || inventory.canPreviewDeletion === true) && <button type="button" className="mm-btn" aria-haspopup="dialog"
+              onClick={() => setDeletion(item)}>
+              {item.deletionStatus ? "Acompanhar exclusão" : "Ver impacto da exclusão"}<span className="admin-projects-sr-only"> {item.name} #{item.projectId}</span>
+            </button>}
+          </div>
         </li>)}
       </ul>}
       <button className="mm-btn" type="button" onClick={reload}>Atualizar lixeira</button>
     </details>}
-    {target && inventory && <TransitionDialog target={target} onCancel={() => select(null)} onFinish={notice => {
-      finish(notice);
-      requestAnimationFrame(() => (result.current ?? document.getElementById("admin-projects-title"))?.focus());
-    }} />}
+    {target && inventory && <TransitionDialog target={target} onCancel={() => select(null)} onFinish={complete} />}
+    {deletion && inventory?.projects.includes(deletion) && <ProjectDeletionDialog
+      item={deletion} canDelete={inventory.canDelete === true} onCancel={() => setDeletion(null)} onFinish={complete} />}
   </>;
 }
