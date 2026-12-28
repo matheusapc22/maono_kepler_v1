@@ -124,6 +124,10 @@ test('details preserve filters, page, table position and keyboard focus; technic
   await expect(page.locator('.admin-audit tbody tr')).toHaveCount(25);
   await page.getByRole('button', { name: 'Registros anteriores' }).click();
   await expect.poll(() => fixture.auditRequests.at(-1)).toContain('before=cursor_older_76');
+  // The cursor mounts the back button even on error. Wait for the new table in the same panel.
+  await page.locator('.admin-audit').filter({
+    has: page.getByRole('button', { name: 'Registros mais recentes', exact: true }),
+  }).locator('.audit-details-trigger').nth(8).waitFor({ state: 'visible' });
   const trigger = page.locator('.audit-details-trigger').nth(8);
   await trigger.scrollIntoViewIfNeeded(); await trigger.focus();
   const scroll = await page.evaluate(() => window.scrollY);

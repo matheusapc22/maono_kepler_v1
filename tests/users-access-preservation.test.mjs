@@ -1,3 +1,4 @@
+import { restoreRoadmapAccess, restoreStrategyImport, strategyRoutes } from './helpers/roadmap-access-preservation.mjs';
 import { restoreOrganizationManagementDomain } from './helpers/organization-management-preservation.mjs';
 import { restoreOperationAuditReceipts } from './helpers/operation-audit-preservation.mjs';
 import { isRegionAccessDenied, isRegionAuthenticationError } from "../src/components/loading/region-loading-policy.ts";
@@ -41,9 +42,23 @@ const baselineModel = modelFor(usersAccessBaseline.source);
 test('redesigned overview preserves independently pinned helpers, gates, filters, metrics and manager wiring', () => {
   assertUsersAccessPreserved(source);
 });
+test('E1-B import inverse rejects other modules, duplicate imports and changed authorization', () => {
+  for (const path of strategyRoutes.keys()) {
+    const source = read(path);
+    assert.throws(() => restoreStrategyImport(path, source.replace('roadmap-strategy-access', 'organizations')));
+    assert.throws(() => restoreStrategyImport(path, source.slice(0, source.indexOf('\n') + 1) + source));
+    const mutated = source.replace('await requireOrganizationPermission(', 'await other(')
+      .replace('await authorizeOrganizationPermissionMutation(', 'await other(');
+    assert.notEqual(mutated, source);
+    assert.notEqual(digest(restoreStrategyImport(path, mutated)), digest(restoreStrategyImport(path, source)));
+  }
+});
+
 for (const [path, expected] of Object.entries(usersAccessBaseline.unchangedFiles)) {
-  test(`domain source preserves 158e2b3 outside the reviewed password fix: ${path}`, () => {
-    let value=restorePasswordManagement(path, restoreOrganizationManagementDomain(path, restoreLintModuleExtraction(path, restoreOperationAuditReceipts(path, read(path)))));
+  test(`domain source preserves 158e2b3 outside reviewed changes: ${path}`, () => {
+    const reviewed = restoreRoadmapAccess(path, restoreStrategyImport(path, read(path)));
+    let value = restorePasswordManagement(path, restoreOrganizationManagementDomain(path,
+      restoreLintModuleExtraction(path, restoreOperationAuditReceipts(path, reviewed))));
     if (path === "functions/api/organizations/[id]/users/[userId]/map-access.js") {
       // RF-03B adds only these two scoped predicates. Verify exact positions,
       // then compare the remaining source against the original digest.

@@ -1,0 +1,18 @@
+.horizon-decision .horizon-current {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--mm-bg, #14161a);
+}
+.horizon-decision .horizon-current strong { color: var(--gold); }
+.horizon-decision .horizon-current small { margin-left: auto; }
+.horizon-decision summary { cursor: pointer; padding-block: 6px; font-weight: 550; }
+.horizon-decision details { max-height: 13rem; overflow: auto; overflow-wrap: anywhere; }
+.horizon-decision article { border-top: 1px solid var(--line); padding: 10px 0; }
+.horizon-decision article p { margin: 3px 0; white-space: pre-wrap; }
+.horizon-decision article p + p { color: inherit; font-size: 13px; }

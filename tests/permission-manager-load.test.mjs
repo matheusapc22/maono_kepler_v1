@@ -1,3 +1,4 @@
+import { restoreRoadmapAccess } from './helpers/roadmap-access-preservation.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -138,7 +139,7 @@ test("only the active permission dialog starts a read and its cleanup aborts it"
 
 test("the mount change alone reverses to the exact component at 46b1a48", () => {
   const path = "src/components/access/OrganizationPermissionManager.tsx";
-  const source = read(path);
+  const source = restoreRoadmapAccess(path, read(path));
   const restored = restorePermissionManagerMount(path, source);
   assert.equal(createHash("sha256").update(restored).digest("hex"),
     "8631e1900d9c8c2a74bf875d7f28a574c1c99bc19b1febb6fb949dbd99ce689b");
@@ -150,7 +151,7 @@ test("the mount change alone reverses to the exact component at 46b1a48", () => 
 test("the reviewed modal change restores its predecessor exactly and detects unrelated edits", () => {
   const fixture = JSON.parse(read("tests/fixtures/permission-manager-load.json"));
   const path = "src/components/access/OrganizationPermissionManager.tsx";
-  const source = restorePermissionManagerMount(path, read(path));
+  const source = restorePermissionManagerMount(path, restoreRoadmapAccess(path, read(path)));
   const restored = restorePermissionManagerLoad(path, source);
   assert.equal(createHash("sha256").update(restored).digest("hex"), fixture.baseHashes[path]);
   for (const { after } of fixture.changes[path]) {
