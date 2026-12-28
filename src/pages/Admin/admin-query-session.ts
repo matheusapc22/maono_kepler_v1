@@ -1,4 +1,5 @@
 const filterKeys = {
+  roadmapPanel: [], roadmapAccess: [],
   projects: ['projectSearch', 'projectOrganization', 'projectLifecycle', 'organizationSlug'],
   organizations: ['org_q', 'org_status', 'org_plan', 'org_sort'],
   audit: ['audit_from', 'audit_to', 'audit_result', 'audit_org', 'organizationSlug'],
@@ -10,6 +11,7 @@ type Section = keyof typeof filterKeys;
 // These fields are valid for a specific history entry, never as a default
 // for the next visit or in a shared query.
 const transientKeys: Record<Section, readonly string[]> = {
+  roadmapPanel: ["search", "org", "plan", "managerId", "from", "to", "page", "detail", "history"], roadmapAccess: [],
   projects: ['projectPage', 'projectPageSize'],
   organizations: ['org_page', 'org_size', 'org_id', 'org_tab', 'org_mode', 'org_operation', 'org_deletion', 'org_delete_key', 'org_resolver'],
   audit: ['audit_before', 'audit_event', 'audit_operation', 'audit_deletion'],

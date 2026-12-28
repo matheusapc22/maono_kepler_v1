@@ -94,3 +94,12 @@ test('user administration links retain return context only for the corresponding
   assert.equal(back.get('org_q'), 'test');
   assert.equal(back.has('organization'), false);
 });
+
+test('P1 keeps panel filters and history within one Admin entry and separates grants', () => {
+  const panel = read('section=roadmapPanel&org=5&detail=8&history=2&search=qa');
+  assert.equal(adminPath(panel), '/admin?section=roadmapPanel');
+  assert.deepEqual(restoreAdminQuery(read('section=roadmapPanel'), panel.toString(), null), adminEntry(panel));
+  assert.equal(adminEntry(panel).get('detail'), '8');
+  assert.equal(adminFilters(panel).toString(), 'section=roadmapPanel');
+  assert.equal(restoreAdminQuery(read('section=roadmapAccess'), panel.toString(), null).toString(), 'section=roadmapAccess');
+});

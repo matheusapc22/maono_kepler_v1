@@ -1,3 +1,4 @@
+import { restorePanelNavigation } from './roadmap-panel-preservation.mjs';
 import assert from 'node:assert/strict';
 import {restoreApprovedNoticeIntegration} from './notice-board-preservation.mjs';
 import { restoreApprovedProjectsHeader } from './project-header-preservation.mjs';
@@ -508,6 +509,7 @@ const initialStageChanges = {
 };
 
 export function restoreAdminProjectsProgressiveLoading(path, source) {
+  if (path === 'src/pages/ProjectsSidebar.tsx') source = restorePanelNavigation(path, source);
   // Admin now has a complete pinned predecessor including the original staged
   // loading. Keep all older component baselines unchanged and protect the full
   // Admin controller with the strict presentation-only inverse.

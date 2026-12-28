@@ -1,0 +1,19 @@
+{
+  "review": "central-337-order-9",
+  "operationalApproval": false,
+  "productBase": "6acd06e23979733651df97b72bfd72fb57d5d1a5",
+  "supersedes": {
+    "review": "central-337-order-8",
+    "sha256": "38f8eaad9bc74ac09e1dab8aa6d29326e438d39a73520b7becc17974e80ca44d",
+    "previousEvidenceAndApprovalReusable": false
+  },
+  "replacements": {
+    "functions/_lib/organization-permanent-deletion.js": {
+      "from": "1db6318f7836765e063fea04c2b8f7bacfd864ee4ede9bc049adac3961e77a49",
+      "to": "0909ae3419325566db5bd3fabd97d7a5001129961a4a3a138561151bb3a4df2b"
+    }
+  },
+  "reviewedEffects": [
+    "Retain immutable roadmap_panel_events on organization deletion. Membership removal invalidates grants. Business data and unknown dependencies still block deletion."
+  ]
+}

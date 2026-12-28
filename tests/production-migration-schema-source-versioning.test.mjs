@@ -13,6 +13,7 @@ const v3Path = 'scripts/migrations/references/deletion-historical-safety-v3.json
 const v4Path = 'scripts/migrations/references/deletion-historical-safety-v4.json';
 const v5Path = 'scripts/migrations/references/deletion-historical-safety-v5.json';
 const preferencePath = 'scripts/migrations/references/central-337-preference-review.json';
+const roadmapPath = 'scripts/migrations/references/central-337-roadmap-review.json';
 const trashPath = 'scripts/migrations/references/central-337-project-trash-review.json';
 const viewPath = 'scripts/migrations/references/central-337-view-review.json';
 const rolloutPath = 'scripts/migrations/references/central-337-rollout-review.json';
@@ -166,10 +167,13 @@ test('V5 runtime pins cover exactly the complete local import closure of the unc
   assert.ok(deployed.includes('workers/central-337-pilot.js'));
   assert.ok(deployed.includes('functions/_lib/central-337-pilot.js'));
   assert.equal(Object.keys(active).length, 167);
-  assert.equal(runtime.review, 'central-337-order-8');
+  assert.equal(runtime.review, 'central-337-order-9');
   assert.equal(runtime.parentReviewSha256, review.supersedes.sha256);
-  assert.equal(runtime.reviewSha256, sha256Text(read(trashPath)));
+  assert.equal(runtime.reviewSha256, sha256Text(read(roadmapPath)));
   assert.deepEqual(review.supersedes, {
+    review: 'central-337-order-8', sha256: sha256Text(read(trashPath)), previousEvidenceAndApprovalReusable: false,
+  });
+  assert.deepEqual(JSON.parse(read(trashPath)).supersedes, {
     review: 'central-337-order-7',
     sha256: 'd356901fcf6bd91023c8ba600209716148aa9261d78092df8c1ceeadca42de99',
     previousEvidenceAndApprovalReusable: false,
@@ -198,7 +202,7 @@ test('Central review rejects isolated drift in each historical and active input 
   const {contract, runtime, active} = verifiedDeletionSources(read);
   const paths = new Set([v4Path, v5Path, 'scripts/migrations/references/central-337-runtime.json',
     'scripts/migrations/references/central-337-mode.txt', 'scripts/migrations/references/central-337-pilot-review.json',
-    preferencePath, rolloutPath, viewPath, trashPath, ...Object.keys(active),
+    preferencePath, rolloutPath, viewPath, trashPath, roadmapPath, ...Object.keys(active),
     ...Object.keys(contract.sourcePins).map(path => runtime.historicalLocations[path] ?? path)]);
   for (const source of paths) {
     assert.throws(() => verifiedDeletionSources(p => read(p) + (p === source ? '\n' : '')),
@@ -253,6 +257,8 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
   const preference = JSON.parse(read(preferencePath));
   const rollout = JSON.parse(read(rolloutPath));
   const view = JSON.parse(read(viewPath));
+  const roadmap = JSON.parse(read(roadmapPath));
+  assert.deepEqual(Object.keys(roadmap.replacements), ["functions/_lib/organization-permanent-deletion.js"]);
   const trash = JSON.parse(read(trashPath));
   assert.equal(trash.supersedes.sha256, sha256Text(read(viewPath)));
   assert.equal(trash.operationalApproval, false);
@@ -306,7 +312,10 @@ test('337 reviews preserve the pilot, add only the customer Worker and reject cr
     const order7 = current?.to ?? order6;
     const change = trash.replacements[path];
     if (change) assert.equal(change.from, order7, path);
-    assert.equal(active[path], change?.to ?? order7, path);
+    const order8 = change?.to ?? order7;
+    const retention = roadmap.replacements[path];
+    if (retention) assert.equal(retention.from, order8, path);
+    assert.equal(active[path], retention?.to ?? order8, path);
   }
   assert.deepEqual(Object.keys(rollout.serviceByMode), ['publish', 'suspend']);
   for (const mode of ['publish', 'suspend']) {
