@@ -11,7 +11,7 @@ const all = async (env, sql, ...args) => (await env.DB.prepare(sql).bind(...args
 const statement = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const quote = name => { check(/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name), 'Schema desconhecido.',503,'ORGANIZATION_DELETE_SCHEMA_REQUIRED'); return `"${name}"`; };
 const removable = new Set(['roadmap_governance','organization_access_delegations','organization_users','user_permission_denials','user_permissions']);
-const retained = new Set(['roadmap_governance_events','organization_management_events','organization_deletions','organization_deleted_management_events','audit_operation_frames','organization_operation_reconciliations']);
+const retained = new Set(['roadmap_panel_events','roadmap_governance_events','organization_management_events','organization_deletions','organization_deleted_management_events','audit_operation_frames','organization_operation_reconciliations']);
 export const automaticDeletionEnabled = env => String(env.ORGANIZATION_DELETE_AUTOMATIC_ENABLED)==='true';
 export const automaticDeletionBlocked = row => row.state!=='completed' && (
   (Number(row.attempts)>=3 && !(row.lease_token && Date.parse(row.lease_until)>Date.now())) ||

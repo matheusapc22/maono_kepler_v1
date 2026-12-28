@@ -25,6 +25,7 @@ export type ProjectSidebarSection =
   | "files"
   | "requests"
   | "roadmap"
+  | "roadmapPanel"
   | "users"
   | "organization"
   | "limits"
@@ -40,6 +41,7 @@ type ProjectsSidebarProps = {
   activeProjectsCount: number | null;
   projectsUnavailable?: boolean;
   searchQuery: string;
+  panelAvailable?: boolean;
   sidebarSection: ProjectSidebarSection;
   onSearchQueryChange: (value: string) => void;
   onSidebarSectionChange: (section: ProjectSidebarSection) => void;
@@ -324,6 +326,7 @@ function createSidebarGroups(activeProjectsCount: number | null): SidebarGroup[]
           icon: "◫",
           permission: PERMISSION.ROADMAP_VIEW,
         },
+        { key: "roadmapPanel", label: "Roadmaps consolidados", icon: "▥" },
       ],
     },
     {
@@ -457,6 +460,7 @@ const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
   searchQuery,
   sidebarSection,
   onSearchQueryChange,
+  panelAvailable,
   onSidebarSectionChange,
   onOrganizationSwitch,
   onDismissOrganizationSwitchError,
@@ -482,11 +486,11 @@ const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
       .map((group) => ({
         ...group,
         items: group.items.filter((item) =>
-          canShowItem(user, item, permissionContext),
+          (item.key !== "roadmapPanel" || panelAvailable === true) && canShowItem(user, item, permissionContext),
         ),
       }))
       .filter((group) => group.items.length > 0);
-  }, [activeProjectsCount, permissionContext, user]);
+  }, [activeProjectsCount, permissionContext, user, panelAvailable]);
 
   return (
     <aside

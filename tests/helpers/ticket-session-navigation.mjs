@@ -1,3 +1,4 @@
+import { restorePanelNavigation } from './roadmap-panel-preservation.mjs';
 import { restoreSectionSession } from './section-session-preservation.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,6 +9,7 @@ const fixture = JSON.parse(readFileSync(new URL('../fixtures/ticket-session-navi
 assert.equal(fixture.base, 'f4fd5433be2089ebe9e1e66587aa7935ef5192b1');
 export function restoreRoadmapNavigation(path, source) {
   if (path === 'src/pages/Projects.tsx') {
+    source = restorePanelNavigation(path, source);
     // Only the reviewed read-only E2 entry may precede the existing organization gate.
     const entry = `            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
               <PausedRoadmapLink key={JSON.stringify([user?.id, activeOrganizationId, directRoadmap.org, directRoadmap.plan])}

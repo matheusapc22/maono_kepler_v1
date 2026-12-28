@@ -1,3 +1,4 @@
+import { historicalExecutionSchema } from './helpers/deletion-historical-execution.mjs';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -428,4 +429,26 @@ test('RF-02 LT-12 • one live archived project alone prevents a claim and provi
   assert.equal((await runScheduledOrganizationDeletion(f.env)).checked,0);
   assert.equal(f.removeCount(),0);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM project_trash').get().n,1);
+});
+
+test('Roadmap 0047/0048 with project trash: deletion invalidates the grant and retains the journal', async t => {
+  const f = fixture(t, { hooks: { schemaSql: historicalExecutionSchema() } });
+  const { db } = f;
+  for (const name of ['0049_project_trash', '0046_roadmap_governance', '0047_roadmap_strategy', '0048_roadmap_panel']) {
+    db.exec(readFileSync(new URL('../migrations/' + name + '.sql', import.meta.url), 'utf8'));
+  }
+  db.exec(`UPDATE users SET role='admin' WHERE id=2;
+    INSERT INTO organization_users(organization_id,user_id,access_level) VALUES(3,2,'viewer');
+    INSERT INTO roadmap_panel_events(organization_id,user_id,membership_id,action,actor_id)
+      SELECT 3,2,id,'grant',1 FROM organization_users WHERE organization_id=3 AND user_id=2;`);
+  assert.equal(db.prepare('SELECT granted FROM roadmap_panel_members WHERE organization_id=3 AND user_id=2').get().granted, 1);
+  const preview = await f.call("/organizations/3/deletion-preview");
+  assert.equal(preview.data.eligible, true, JSON.stringify(preview.data.blockers));
+  const deletion = await f.start();
+  assert.equal((await f.step(deletion)).state, 'completed');
+  assert.deepEqual(db.prepare('SELECT action FROM roadmap_panel_events WHERE organization_id=3 ORDER BY id').all().map(row => row.action),
+    ['grant', 'invalidate']);
+  assert.equal(db.prepare('SELECT * FROM roadmap_panel_members WHERE organization_id=3').get(), undefined);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
 });

@@ -1,0 +1,73 @@
+.rm-panel {
+  color: var(--mm-text, #192d44);
+  padding: clamp(12px, 2vw, 28px);
+  overflow: auto;
+  max-height: 100%;
+  overflow-wrap: anywhere;
+}
+.rm-panel header {
+  margin-bottom: 18px;
+}
+.rm-panel h2,
+.rm-panel h3 {
+  margin: 12px 0;
+}
+.rm-panel form {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.rm-panel label,
+.rm-panel article {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.rm-panel label {
+  font-size: 13px;
+  flex: 1 1 155px;
+}
+.rm-panel input,
+.rm-panel button {
+  border: 1px solid #cad5df;
+  border-radius: 7px;
+  background: white;
+  padding: 8px 12px;
+  min-height: 38px;
+  min-width: 0;
+  max-width: 100%;
+  color: #153651;
+}
+.rm-panel button {
+  cursor: pointer;
+}
+.rm-panel button:hover,
+.rm-panel button:focus-visible {
+  border-color: #1669ae;
+  background: #edf6ff;
+}
+.rm-panel button[type="submit"] {
+  background: #145496;
+  color: white;
+}
+.rm-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 14px;
+}
+.rm-panel article {
+  background: white;
+  border: 1px solid #dbe4ef;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+.rm-panel strong {
+  font-size: 17px;
+}
+.rm-panel small {
+  color: #47627b;
+}
