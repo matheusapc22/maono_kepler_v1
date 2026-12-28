@@ -1,0 +1,104 @@
+name: RF-07 · Lixeira e restauração
+run-name: RF-07 · ${{ inputs.mode }} · 6acd06e2
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Operação no ambiente protegido'
+        required: true
+        type: choice
+        options:
+          - inspect
+          - protect
+          - move
+          - pause
+      isolated_at:
+        description: 'Somente move · UTC da última emissão possível após isolar APIs antigas (AAAA-MM-DDThh:mm:ssZ)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: maono-production-acceptance
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'matheusapc22/maono_kepler_v1' &&
+      github.ref == 'refs/heads/main' && github.actor == 'matheusapc22' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6acd06e23979733651df97b72bfd72fb57d5d1a5
+          path: .tmp/product
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Conferir revisões e proteção do ambiente
+        env:
+          GH_READ: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          ISOLATED_AT: ${{ inputs.isolated_at }}
+        run: node scripts/rf07/refs.mjs
+      - name: Compilar o Worker conjunto sem credenciais
+        run: |
+          npm ci --prefix scripts/project-save-worker --ignore-scripts --no-audit --no-fund
+          cd .tmp/product
+          ../../scripts/project-save-worker/node_modules/.bin/esbuild workers/project-save-operations.js --bundle --platform=browser --format=esm --target=es2022 --outfile=../rf07/project-save-operations.js
+          cd ../..
+          sha256sum --check scripts/rf07/bundle.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rf07-${{ github.run_id }}
+          path: .tmp/rf07/project-save-operations.js
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  rollout:
+    needs: prepare
+    if: github.run_attempt == '1'
+    environment: production-project-save-worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6acd06e23979733651df97b72bfd72fb57d5d1a5
+          path: .tmp/product
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: rf07-${{ github.run_id }}
+          path: .tmp/rf07
+      - run: sha256sum --check scripts/rf07/bundle.sha256
+      - name: Executar apenas a etapa aprovada
+        env:
+          GH_READ: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          ISOLATED_AT: ${{ inputs.isolated_at }}
+          PAGES_TOKEN: ${{ secrets.MAONO_RF07_PAGES_TOKEN }}
+          EDGE_TOKEN: ${{ secrets.MAONO_RF07_EDGE_TOKEN }}
+          WORKER_TOKEN: ${{ secrets.MAONO_PROJECT_SAVE_WORKER_DEPLOY_API_TOKEN }}
+        run: node scripts/rf07/release.mjs
