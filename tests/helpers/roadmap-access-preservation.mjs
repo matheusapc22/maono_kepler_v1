@@ -63,3 +63,24 @@ ${levels}`, levels);
 
 ${branch}`, branch);
 }
+
+// E1-B moves only these three imports out of the shared historical runtime.
+// Reconstruct the old import at its exact position before the existing digest.
+// The HTTP guards, payloads and call sites remain covered byte for byte.
+export const strategyRoutes = new Map([
+  ['functions/api/organizations/[id]/users.js', ['listOrganizationUsers', '../../../', 'jsonResponse']],
+  ['functions/api/organizations/[id]/users/[userId]/permissions.js',
+    ['grantOrganizationPermission', '../../../../../', 'getRouteParam']],
+  ['functions/api/organizations/[id]/users/[userId]/permissions/[permission].js',
+    ['revokeOrganizationPermission', '../../../../../../', 'parsePositiveInteger']],
+]);
+export function restoreStrategyImport(path, source) {
+  if (!strategyRoutes.has(path)) return source;
+  const [symbol, prefix, previous] = strategyRoutes.get(path);
+  const line = `import { ${symbol} } from "${prefix}_lib/roadmap-strategy-access.js";\n`;
+  const anchor = `  ${previous},\n`;
+  assert.ok(source.startsWith(line), 'exact E1-B import: ' + path);
+  assert.equal(source.split(line).length, 2);
+  assert.equal(source.split(anchor).length, 2);
+  return source.slice(line.length).replace(anchor, anchor + `  ${symbol},\n`);
+}

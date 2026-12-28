@@ -1,3 +1,4 @@
+import { restoreStrategyImport } from './helpers/roadmap-access-preservation.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { managementSession, restoreManagementSession } from './helpers/managemen
 
 for (const [path, expected] of Object.entries(managementSession.baseHashes)) {
   test(`management session inverse preserves the predecessor and detects drift: ${path}`, () => {
-    const source = readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const source = restoreStrategyImport(path, readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
     const restored = restoreManagementSession(path, source);
     assert.equal(createHash('sha256').update(restored).digest('hex'), expected);
     assert.equal(restoreManagementSession(path, source + '// unrelated drift'), restored + '// unrelated drift');

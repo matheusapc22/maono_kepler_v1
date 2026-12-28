@@ -1,4 +1,4 @@
-import { restoreRoadmapAccess } from './helpers/roadmap-access-preservation.mjs';
+import { restoreRoadmapAccess, restoreStrategyImport, strategyRoutes } from './helpers/roadmap-access-preservation.mjs';
 import { restoreOrganizationManagementDomain } from './helpers/organization-management-preservation.mjs';
 import { restoreOperationAuditReceipts } from './helpers/operation-audit-preservation.mjs';
 import { isRegionAccessDenied, isRegionAuthenticationError } from "../src/components/loading/region-loading-policy.ts";
@@ -42,27 +42,6 @@ const baselineModel = modelFor(usersAccessBaseline.source);
 test('redesigned overview preserves independently pinned helpers, gates, filters, metrics and manager wiring', () => {
   assertUsersAccessPreserved(source);
 });
-// E1-B moves only these three imports out of the shared historical runtime.
-// Reconstruct the old import at its exact position before the existing digest.
-// The HTTP guards, payloads and call sites remain covered byte for byte.
-const strategyRoutes = new Map([
-  ['functions/api/organizations/[id]/users.js', ['listOrganizationUsers', '../../../', 'jsonResponse']],
-  ['functions/api/organizations/[id]/users/[userId]/permissions.js',
-    ['grantOrganizationPermission', '../../../../../', 'getRouteParam']],
-  ['functions/api/organizations/[id]/users/[userId]/permissions/[permission].js',
-    ['revokeOrganizationPermission', '../../../../../../', 'parsePositiveInteger']],
-]);
-function restoreStrategyImport(path, source) {
-  if (!strategyRoutes.has(path)) return source;
-  const [symbol, prefix, previous] = strategyRoutes.get(path);
-  const line = `import { ${symbol} } from "${prefix}_lib/roadmap-strategy-access.js";\n`;
-  const anchor = `  ${previous},\n`;
-  assert.ok(source.startsWith(line), 'exact E1-B import: ' + path);
-  assert.equal(source.split(line).length, 2);
-  assert.equal(source.split(anchor).length, 2);
-  return source.slice(line.length).replace(anchor, anchor + `  ${symbol},\n`);
-}
-
 test('E1-B import inverse rejects other modules, duplicate imports and changed authorization', () => {
   for (const path of strategyRoutes.keys()) {
     const source = read(path);
