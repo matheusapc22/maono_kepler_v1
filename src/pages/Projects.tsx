@@ -39,6 +39,8 @@ import { ManagementBoundary } from "../lib/ManagementBoundary";
 import { SectionBoundary } from "../lib/SectionBoundary";
 import { invalidateSection, useSectionCache } from "../lib/section-cache";
 import DocumentsSection from "./Projects/components/DocumentsSection";
+import PausedRoadmapLink from "./Projects/components/PausedRoadmapLink";
+import { useRoadmapLinkSection } from "./Projects/components/roadmap-board-navigation";
 import RoadmapSection from "./Projects/components/RoadmapSection";
 import LimitsPlansSection from "./Projects/components/LimitsPlansSection";
 import OrganizationSection from "./Projects/components/OrganizationSection";
@@ -311,6 +313,7 @@ const ProjectsPage: React.FC = () => {
     [activeOrganization?.id, organizationContext],
   );
   const location = useLocation();
+  const directRoadmap = useRoadmapLinkSection(setSidebarSection, sidebarSection, organizationTransitionPending);
   useEffect(() => {
     if (loading || !authenticated) return;
     const { url } = currentTicketEntry(activeOrganizationId, user?.id);
@@ -882,7 +885,10 @@ const ProjectsPage: React.FC = () => {
           /> : null}
 
           <div className="mm-projects-content">
-            {!activeOrganization ? (
+            {directRoadmap && (!activeOrganization || directRoadmap.org !== Number(activeOrganization.id)) ?
+              <PausedRoadmapLink key={JSON.stringify([user?.id, activeOrganizationId, directRoadmap.org, directRoadmap.plan])}
+                onExit={() => setSidebarSection("all")} /> :
+            !activeOrganization ? (
               <section className="mm-empty-state">
                 <div>◇</div>
                 <h2>Nenhuma organização disponível</h2>

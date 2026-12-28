@@ -1,3 +1,4 @@
+import { restoreRoadmapNavigation } from './helpers/ticket-session-navigation.mjs';
 import { restoreProjectTrashVisibility } from './helpers/project-trash-visibility-preservation.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -7,7 +8,7 @@ import { projectsSession, restoreProjectsSession } from './helpers/projects-sess
 
 for (const [path, expected] of Object.entries(projectsSession.baseHashes)) {
   test(`projects session inverse preserves the predecessor and detects drift: ${path}`, () => {
-    const source = readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const source = restoreRoadmapNavigation(path, readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
     const restored = restoreProjectsSession(path, source);
     assert.equal(createHash('sha256').update(restored).digest('hex'), expected);
     assert.equal(restoreProjectsSession(path, source + '// unrelated drift'), restored + '// unrelated drift');

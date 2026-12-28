@@ -1,4 +1,5 @@
 import { requireOrganizationPermission } from "../../../../_lib/permissions.js";
+import { strategyHints } from "../../../../_lib/roadmap-board.js";
 import { getRouteParam, jsonResponse, methodNotAllowed, parsePositiveInteger, readJsonBody } from "../../../../_lib/organizations.js";
 import { assertRoadmapSchema, getRoadmapBundle, roadmapErrorResponse, updateRoadmap } from "../../../../_lib/roadmaps.js";
 
@@ -14,7 +15,10 @@ export async function onRequest(context) {
     await assertRoadmapSchema(env);
     const url = new URL(request.url);
     const filters = Object.fromEntries(["status", "priority", "assigneeId", "phaseId", "search", "periodStart", "periodEnd"].map((key) => [key, url.searchParams.get(key) || ""]));
-    return jsonResponse({ ok: true, ...(await getRoadmapBundle(env, organizationId, roadmapId, filters)) });
+    const bundle = await getRoadmapBundle(env, organizationId, roadmapId, filters);
+    return jsonResponse({ ok: true, ...bundle, ...await strategyHints(context) }, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch (error) { return roadmapErrorResponse(error, request); }
 }
 

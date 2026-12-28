@@ -1,3 +1,4 @@
+import { listOrganizationUsers } from "../../../_lib/roadmap-strategy-access.js";
 import { withRequestSchema } from "../../../_lib/request-schema.js";
 import { checkManagementAccess } from "../../../_lib/management-revision.js";
 import { requireOrganizationPermission } from "../../../_lib/permissions.js";
@@ -6,7 +7,6 @@ import {
   getRouteParam,
   handleApiError,
   jsonResponse,
-  listOrganizationUsers,
   methodNotAllowed,
   parsePositiveInteger,
   readJsonBody,
